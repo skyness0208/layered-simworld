@@ -363,7 +363,9 @@ MEMORY_KEYS = frozenset(
         "paradox_visible_to",
     }
 )
-MEMORY_UPDATE_KEYS = MEMORY_KEYS | frozenset({"erased", "alteration_reason"})
+MEMORY_UPDATE_KEYS = MEMORY_KEYS | frozenset(
+    {"erased", "alteration_reason", "permission_id", "actor_entity_id"}
+)
 RELATIONSHIP_KEYS = frozenset(
     {
         "relationship_id",
@@ -2631,6 +2633,8 @@ class SimEngineDB:
         now: str,
         context: str = "memory_updates",
         allow_system_visibility: bool = True,
+        turn_permission_id: str | None = None,
+        turn_actor_entity_id: str | None = None,
     ) -> str:
         _validate_dict_keys(data, MEMORY_UPDATE_KEYS, context=context)
         memory_id = data.get("memory_id")
@@ -2647,7 +2651,8 @@ class SimEngineDB:
             )
         cur = dict(row)
         has_effective = any(
-            k not in ("memory_id", "alteration_reason") and v is not None
+            k not in ("memory_id", "alteration_reason", "permission_id", "actor_entity_id")
+            and v is not None
             for k, v in data.items()
         )
         if not has_effective:
@@ -2754,12 +2759,41 @@ class SimEngineDB:
                             details={"memory_id": memory_id, "owner_entity_id": cur["owner_entity_id"]},
                         )
                 elif _is_t3_implanted_memory(cur_tags, cur.get("source_basis")):
+                    # T3 implanted memory is an Out-chat-level construct (§7.3 [T3]):
+                    # natural Sim-chat powers CANNOT alter/erase it — requires an Out-chat-granted
+                    # `sim_reality_edit_granted` permission covering memory/mind/reality AND `alteration_reason`.
+                    mem_perm_id = data.get("permission_id") or turn_permission_id
+                    if not mem_perm_id:
+                        raise T3GuardrailError(
+                            f"Rejected: Memory '{memory_id}' is an Out-chat T3 implanted memory (§7.3 [T3]). "
+                            "Natural Sim-chat powers cannot alter or erase it; requires an active Out-chat-granted "
+                            "'sim_reality_edit_granted' permission covering memory/mind (plus 'alteration_reason'), "
+                            "or a direct Out-chat command.",
+                            details={"memory_id": memory_id, "owner_entity_id": cur["owner_entity_id"]},
+                        )
+                    try:
+                        self._validate_sim_rule_permission(
+                            conn,
+                            world_id=world_id,
+                            rule_update=data,
+                            turn_permission_id=turn_permission_id,
+                            turn_actor_entity_id=turn_actor_entity_id,
+                            for_memory=True,
+                        )
+                    except PermissionDeniedError as perm_exc:
+                        raise T3GuardrailError(
+                            f"Rejected T3 memory alteration for '{memory_id}': {perm_exc}",
+                            details={
+                                "memory_id": memory_id,
+                                "owner_entity_id": cur["owner_entity_id"],
+                                **(perm_exc.details or {}),
+                            },
+                        ) from perm_exc
                     if not alteration_reason:
                         raise T3GuardrailError(
                             f"Rejected: Memory '{memory_id}' is a T3 implanted meta-memory. Per §7.3 [T3], "
-                            "do NOT auto-erase or soften it to smooth the story. If a genuine in-world "
-                            "mind-altering/erasure power acted on the host, pass 'alteration_reason' "
-                            "explaining the in-world cause (or use Out-chat).",
+                            "do NOT auto-erase or soften it to smooth the story. Pass 'alteration_reason' "
+                            "explaining how the Out-chat-granted power alters/erases this memory.",
                             details={"memory_id": memory_id, "owner_entity_id": cur["owner_entity_id"]},
                         )
 
@@ -3367,15 +3401,21 @@ class SimEngineDB:
         turn_actor_entity_id: str | None,
         for_ontology: bool = False,
         for_thread: bool = False,
+        for_memory: bool = False,
     ) -> dict[str, Any]:
-        if not for_ontology and not for_thread and rule_update.get("rule_kind") == "outchat_premise":
+        if (
+            not for_ontology
+            and not for_thread
+            and not for_memory
+            and rule_update.get("rule_kind") == "outchat_premise"
+        ):
             raise PermissionDeniedError(
                 "Sim-chat cannot create new 'outchat_premise' rules; use apply_outchat_command "
                 "(or use rule_kind='amendment' with a valid sim_reality_edit_granted permission and premise_override_basis)."
             )
         existing_target = (
             None
-            if (for_ontology or for_thread)
+            if (for_ontology or for_thread or for_memory)
             else self._lookup_existing_target_rule(
                 conn, world_id=world_id, rule_update=rule_update
             )
@@ -3479,6 +3519,31 @@ class SimEngineDB:
                         f"Permission '{perm_id}' target_scope='{target_scope}' does not cover world ontology.",
                         details={"permission_id": perm_id, "target_scope": target_scope},
                     )
+        elif for_memory:
+            wildcard_mem = {
+                "*",
+                "all",
+                "global",
+                "memories",
+                "memory",
+                "t3",
+                "t3_implanted",
+                "mind",
+                "world_rules",
+                "rules",
+            }
+            if target_scope.lower() not in wildcard_mem:
+                allowed_targets = {t.strip().lower() for t in target_scope.split(",") if t.strip()}
+                mid = str(rule_update.get("memory_id") or "").lower()
+                candidates = {
+                    x for x in (mid, f"memory:{mid}", "memories", "memory", "t3", "t3_implanted", "*") if x
+                }
+                if not (allowed_targets & candidates):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' target_scope='{target_scope}' does not cover "
+                        f"T3 implanted memory '{mid}'.",
+                        details={"permission_id": perm_id, "target_scope": target_scope, "memory_id": mid},
+                    )
         elif for_thread:
             wildcard_thr = {"*", "all", "global", "threads", "active_threads", "outchat_premise", "premises", "world_rules", "rules"}
             if target_scope.lower() not in wildcard_thr:
@@ -3563,6 +3628,16 @@ class SimEngineDB:
                         f"all ontology_patch keys {ont_keys}.",
                         details={"permission_id": perm_id, "domain_scope": domain_scope, "ontology_keys": ont_keys},
                     )
+            elif for_memory:
+                if not (
+                    _domains_match("memory", domain_scope)
+                    or _domains_match("reality", domain_scope)
+                ):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' domain_scope='{domain_scope}' does not cover "
+                        "memory/mind/reality alteration for T3 implanted memories.",
+                        details={"permission_id": perm_id, "domain_scope": domain_scope},
+                    )
             elif not for_thread:
                 if not rule_domain:
                     raise PermissionDeniedError(
@@ -3615,7 +3690,12 @@ class SimEngineDB:
                         "permission_id": perm_id,
                     },
                 )
-        if not for_ontology and not for_thread and rule_update.get("priority_tier") is not None:
+        if (
+            not for_ontology
+            and not for_thread
+            and not for_memory
+            and rule_update.get("priority_tier") is not None
+        ):
             req_prio = _opt_int(rule_update, "priority_tier", 50, context="rule_updates")
             if req_prio <= 10 and not premise_override_basis:
                 raise PermissionDeniedError(
@@ -4184,6 +4264,8 @@ class SimEngineDB:
                         now=now,
                         context="memory_updates",
                         allow_system_visibility=False,
+                        turn_permission_id=permission_id,
+                        turn_actor_entity_id=actor_entity_id,
                     )
                     for mu in memory_edit_list
                 ]
@@ -5457,8 +5539,15 @@ class SimEngineDB:
                     now=now,
                 )
                 updated_session = self._get_session_row(conn, world_id)
+                sensitive_scope_warnings: list[dict[str, Any]] = []
+                if applied["permissions"]:
+                    sensitive_scope_warnings = self._collect_sensitive_scope_warnings(
+                        conn,
+                        world_id=world_id,
+                        granted_permission_ids=applied["permissions"],
+                    )
 
-            return {
+            out_result: dict[str, Any] = {
                 "revision_id": new_rev_id,
                 "parent_revision_id": current_head,
                 "branch_id": world["active_branch_id"],
@@ -5468,6 +5557,175 @@ class SimEngineDB:
                 "applied": applied,
                 "user_session_state": self._format_session(updated_session),
             }
+            if sensitive_scope_warnings:
+                out_result["sensitive_scope_warnings"] = sensitive_scope_warnings
+            return out_result
+
+    def _collect_sensitive_scope_warnings(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        granted_permission_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        """Surface existing sensitive Out-chat protections when granting a broad reality-edit permission.
+
+        Non-blocking reminder so AI can alert the user about older premises, core laws, or T3 hosts
+        they may have forgotten, letting the user make the final decision on exclusions (`limits`).
+        """
+        broad_targets = {
+            "*",
+            "all",
+            "global",
+            "world_rules",
+            "rules",
+            "outchat_premise",
+            "premises",
+            "ontology",
+            "memories",
+            "memory",
+            "t3",
+        }
+        broad_domains = {"", "*", "all", "global", "tất cả", "toàn bộ"}
+        sensitive_domains = ("reality", "causality", "memory", "identity", "time")
+
+        flagged_perms: list[dict[str, Any]] = []
+        for pid in granted_permission_ids:
+            perm, _ = self._lookup_permission_record(conn, world_id=world_id, permission_id=pid)
+            if perm is None:
+                continue
+            if (
+                perm.get("status") != "active"
+                or perm.get("effective_layer") != "sim_reality_edit_granted"
+            ):
+                continue
+            t_scope = str(perm.get("target_scope") or "").strip().lower()
+            d_scope = str(perm.get("domain_scope") or "").strip().lower()
+            is_broad = (
+                t_scope in broad_targets
+                or d_scope in broad_domains
+                or any(_domains_match(sd, d_scope) for sd in sensitive_domains)
+            )
+            if is_broad:
+                flagged_perms.append(
+                    {
+                        "permission_id": perm["permission_id"],
+                        "holder_entity_id": perm["holder_entity_id"],
+                        "target_scope": perm.get("target_scope", "*"),
+                        "domain_scope": perm.get("domain_scope", "*"),
+                        "conditions": perm.get("conditions", ""),
+                        "limits": perm.get("limits", ""),
+                    }
+                )
+        if not flagged_perms:
+            return []
+
+        w_row = conn.execute(
+            "SELECT metadata_json FROM worlds WHERE world_id = ?", (world_id,)
+        ).fetchone()
+        floor_seq = _get_reset_floor_seq(dict(w_row)) if w_row is not None else 0
+
+        premise_rules = [
+            {
+                "rule_id": r["rule_id"],
+                "rule_key": r["rule_key"],
+                "title": r["title"],
+                "content": str(r["content"])[:120],
+                "created_at_seq": int(r["seq_no"]) if r["seq_no"] is not None else None,
+            }
+            for r in conn.execute(
+                """
+                SELECT wr.rule_id, wr.rule_key, wr.title, wr.content, rv.seq_no
+                FROM world_rules wr
+                LEFT JOIN revisions rv ON rv.revision_id = wr.created_at_revision
+                WHERE wr.world_id = ? AND wr.status = 'active' AND wr.rule_kind = 'outchat_premise'
+                  AND COALESCE(rv.seq_no, 0) >= ?
+                ORDER BY wr.priority_tier ASC, wr.created_at ASC
+                """,
+                (world_id, floor_seq),
+            ).fetchall()
+        ]
+        premise_threads = [
+            {
+                "thread_id": t["thread_id"],
+                "title": t["title"],
+                "created_at_seq": int(t["seq_no"]) if t["seq_no"] is not None else None,
+            }
+            for t in conn.execute(
+                """
+                SELECT th.thread_id, th.title, rv.seq_no
+                FROM active_threads th
+                LEFT JOIN revisions rv ON rv.revision_id = th.created_at_revision
+                WHERE th.world_id = ? AND th.status = 'active' AND th.thread_kind = 'outchat_premise'
+                  AND COALESCE(rv.seq_no, 0) >= ?
+                ORDER BY th.priority ASC, th.created_at ASC
+                """,
+                (world_id, floor_seq),
+            ).fetchall()
+        ]
+        core_world_laws = [
+            {
+                "rule_id": r["rule_id"],
+                "rule_key": r["rule_key"],
+                "title": r["title"],
+                "created_at_seq": int(r["seq_no"]) if r["seq_no"] is not None else None,
+            }
+            for r in conn.execute(
+                """
+                SELECT wr.rule_id, wr.rule_key, wr.title, rv.seq_no
+                FROM world_rules wr
+                LEFT JOIN revisions rv ON rv.revision_id = wr.created_at_revision
+                WHERE wr.world_id = ? AND wr.status = 'active' AND wr.rule_kind = 'world_law'
+                  AND COALESCE(rv.seq_no, 0) >= ?
+                ORDER BY wr.priority_tier ASC, wr.created_at ASC
+                """,
+                (world_id, floor_seq),
+            ).fetchall()
+        ]
+        t3_entities: list[dict[str, Any]] = []
+        for er in conn.execute(
+            """
+            SELECT entity_id, name, state_json
+            FROM entities
+            WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')
+            """,
+            (world_id,),
+        ).fetchall():
+            st = _loads(er["state_json"], {})
+            if isinstance(st, dict) and (
+                st.get("t3_implanted") is True or st.get("possession_mode") == "T3"
+            ):
+                t3_entities.append(
+                    {
+                        "entity_id": er["entity_id"],
+                        "name": er["name"],
+                        "cutoff_revision": st.get("t3_implanted_meta_cutoff_revision")
+                        or st.get("implanted_meta_cutoff_revision"),
+                    }
+                )
+
+        if not (premise_rules or premise_threads or core_world_laws or t3_entities):
+            return []
+
+        return [
+            {
+                "code": "BROAD_REALITY_PERMISSION_SENSITIVE_ITEMS",
+                "message": (
+                    "Broad 'sim_reality_edit_granted' permission granted while sensitive Out-chat "
+                    "protections already exist in this world. If the user has not explicitly stated "
+                    "whether this permission may override or must exempt these items, briefly list "
+                    "them so the user makes the final decision and record any exemptions in 'limits'."
+                ),
+                "rulebook_ref": "luat_nen_goc.txt#L54-L60,L126-L152,L229-L277",
+                "granted_permissions": flagged_perms,
+                "existing_sensitive_items": {
+                    "outchat_premise_rules": premise_rules,
+                    "outchat_premise_threads": premise_threads,
+                    "core_world_laws": core_world_laws,
+                    "t3_implanted_entities": t3_entities,
+                },
+            }
+        ]
 
     def _stamp_entity_t3_implant(
         self,
@@ -7061,6 +7319,30 @@ class SimEngineDB:
                 active_threads=active_threads,
             )
 
+            # Resolve revision seq_no map for chronological §5 comparison (permissions vs premises)
+            chronology_rev_ids: set[str] = set()
+            for r in rules:
+                if r.get("status") == "active" and r.get("rule_kind") == "outchat_premise":
+                    if r.get("created_at_revision"):
+                        chronology_rev_ids.add(str(r["created_at_revision"]))
+            for th in active_threads:
+                if th.get("status") == "active" and th.get("thread_kind") == "outchat_premise":
+                    if th.get("created_at_revision"):
+                        chronology_rev_ids.add(str(th["created_at_revision"]))
+            for p in permissions:
+                if p.get("effective_layer") == "sim_reality_edit_granted":
+                    if p.get("granted_at_revision"):
+                        chronology_rev_ids.add(str(p["granted_at_revision"]))
+            rev_seq_map: dict[str, int] = {}
+            if chronology_rev_ids:
+                c_revs = sorted(chronology_rev_ids)
+                c_ph = ",".join("?" for _ in c_revs)
+                for rr in conn.execute(
+                    f"SELECT revision_id, seq_no FROM revisions WHERE world_id = ? AND revision_id IN ({c_ph})",
+                    (world_id, *c_revs),
+                ).fetchall():
+                    rev_seq_map[str(rr["revision_id"])] = int(rr["seq_no"])
+
             # Build automatic active_rule_alerts
             active_rule_alerts = self._build_active_rule_alerts(
                 world=world,
@@ -7073,6 +7355,7 @@ class SimEngineDB:
                 t4_erased_counts=t4_erased_counts,
                 memories_truncated_counts=memories_truncated_counts,
                 memories_per_entity_limit=memories_per_entity_limit,
+                rev_seq_map=rev_seq_map,
             )
 
             t2_observer_memories: list[dict[str, Any]] = []
@@ -7121,8 +7404,10 @@ class SimEngineDB:
         t4_erased_counts: dict[str, int],
         memories_truncated_counts: dict[str, int] | None = None,
         memories_per_entity_limit: int | None = None,
+        rev_seq_map: dict[str, int] | None = None,
     ) -> list[dict[str, Any]]:
         alerts: list[dict[str, Any]] = []
+        seq_lookup = rev_seq_map or {}
         sess_meta = _loads(session.get("session_meta_json"), {})
         if not isinstance(sess_meta, dict):
             sess_meta = {}
@@ -7279,14 +7564,23 @@ class SimEngineDB:
                 }
             )
 
-        # 3. Out-chat premise alert
+        # 3. Out-chat premise alert (with created_at_seq for §5 chronological precedence)
         premise_rules = [
-            {"rule_id": r["rule_id"], "rule_key": r["rule_key"], "title": r["title"]}
+            {
+                "rule_id": r["rule_id"],
+                "rule_key": r["rule_key"],
+                "title": r["title"],
+                "created_at_seq": seq_lookup.get(str(r.get("created_at_revision") or "")),
+            }
             for r in rules
             if r["status"] == "active" and r["rule_kind"] == "outchat_premise"
         ]
         premise_threads = [
-            {"thread_id": t["thread_id"], "title": t["title"]}
+            {
+                "thread_id": t["thread_id"],
+                "title": t["title"],
+                "created_at_seq": seq_lookup.get(str(t.get("created_at_revision") or "")),
+            }
             for t in active_threads
             if t["status"] == "active" and t["thread_kind"] == "outchat_premise"
         ]
@@ -7347,7 +7641,7 @@ class SimEngineDB:
                 }
             )
 
-        # 6. Sim reality-edit permission alert (always surface conditions & limits per §9!)
+        # 6. Sim reality-edit permission alert (always surface conditions, limits & granted_at_seq per §5/§9!)
         reality_perms = [
             {
                 "permission_id": p["permission_id"],
@@ -7356,21 +7650,31 @@ class SimEngineDB:
                 "domain_scope": p["domain_scope"],
                 "conditions": p.get("conditions", ""),
                 "limits": p.get("limits", ""),
+                "granted_at_revision": p.get("granted_at_revision", ""),
+                "granted_at_seq": seq_lookup.get(str(p.get("granted_at_revision") or "")),
             }
             for p in permissions
             if p.get("effective_layer") == "sim_reality_edit_granted"
         ]
         if reality_perms:
+            alert_refs: dict[str, Any] = {"permissions": reality_perms}
+            if premise_rules or premise_threads:
+                alert_refs["chronology_hint"] = (
+                    "Compare permission granted_at_seq vs premise created_at_seq per §5; "
+                    "if user has not explicitly clarified whether this permission may override "
+                    "sensitive premises in conditions/limits, warn the user before overriding."
+                )
             alerts.append(
                 {
                     "code": "SIM_REALITY_EDIT_PERMISSION_ACTIVE",
                     "severity": "info",
                     "message": (
                         "Active entity holds 'sim_reality_edit_granted' permission to modify "
-                        "scoped world_rules/ontology during Sim-chat — always check conditions & limits."
+                        "scoped world_rules/ontology during Sim-chat — always check conditions, "
+                        "limits, and §5 grant chronology."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L54-L60,L229-L277",
-                    "refs": {"permissions": reality_perms},
+                    "rulebook_ref": "luat_nen_goc.txt#L54-L60,L126-L152,L229-L277",
+                    "refs": alert_refs,
                 }
             )
 

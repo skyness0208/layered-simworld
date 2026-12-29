@@ -620,12 +620,39 @@ def _summarize_world_row(
 
     memory_count = 0
     if "memories_and_knowledge" in tables:
-        memory_count = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM memories_and_knowledge WHERE world_id = ?",
-                (world_id,),
-            ).fetchone()[0]
+        raw_wm = _safe_json_loads(w_row["metadata_json"], {})
+        r_floor = (
+            int(raw_wm["_reset_floor_seq"])
+            if isinstance(raw_wm, dict)
+            and isinstance(raw_wm.get("_reset_floor_seq"), int)
+            and not isinstance(raw_wm.get("_reset_floor_seq"), bool)
+            and raw_wm["_reset_floor_seq"] > 0
+            else 0
         )
+        if "revisions" in tables and "entities" in tables:
+            m_rows_sum = conn.execute(
+                """
+                SELECT m.tags_json
+                FROM memories_and_knowledge m
+                LEFT JOIN revisions r ON r.revision_id = m.created_at_revision
+                LEFT JOIN entities e ON e.entity_id = m.owner_entity_id AND e.world_id = m.world_id
+                WHERE m.world_id = ?
+                  AND COALESCE(r.seq_no, 0) >= ?
+                  AND (e.status IS NULL OR e.status != 'deleted')
+                """,
+                (world_id, r_floor),
+            ).fetchall()
+            for mr in m_rows_sum:
+                m_tags = _safe_json_loads(mr["tags_json"], [])
+                if not (isinstance(m_tags, list) and any(str(t) == "__erased__" for t in m_tags)):
+                    memory_count += 1
+        else:
+            memory_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM memories_and_knowledge WHERE world_id = ?",
+                    (world_id,),
+                ).fetchone()[0]
+            )
 
     audit_count = 0
     if "outchat_audit_log" in tables:

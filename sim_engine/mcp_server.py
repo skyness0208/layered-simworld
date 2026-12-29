@@ -369,7 +369,15 @@ def _memory_update_schema() -> dict[str, Any]:
     }
     schema["properties"]["alteration_reason"] = {
         "type": "string",
-        "description": "Required when editing/erasing a T3 implanted memory in Sim-chat: state the genuine in-world mind-alteration/erasure power/cause (do not auto-erase to smooth the plot per §7.3).",
+        "description": "Required alongside an Out-chat-granted sim_reality_edit_granted permission when altering/erasing a T3 implanted memory in Sim-chat (natural Sim-chat powers cannot alter T3 implanted memories).",
+    }
+    schema["properties"]["permission_id"] = {
+        "type": "string",
+        "description": "Optional per-memory sim_reality_edit_granted permission_id when altering/erasing a T3 implanted memory in Sim-chat; overrides turn permission_id.",
+    }
+    schema["properties"]["actor_entity_id"] = {
+        "type": "string",
+        "description": "Optional actor entity_id exercising the permission on a T3 implanted memory; overrides turn actor_entity_id.",
     }
     return schema
 

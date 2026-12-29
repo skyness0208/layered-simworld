@@ -4180,13 +4180,40 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertIn("m_imp", [m["memory_id"] for m in ctx_t1["memories_by_entity"]["e1"]])
         self.assertNotIn("m_post", [m["memory_id"] for m in ctx_t1["memories_by_entity"]["e1"]])
 
-        # Genuine in-world mind-wipe power erasing t3_implanted WITH alteration_reason SUCCEEDS & hides from FTS/load (rollback-safe!)
+        # Natural Sim-chat entity WITHOUT Out-chat permission CANNOT erase t3_implanted (even with alteration_reason)!
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=c3,
+                expected_parent_revision=h3,
+                actor_entity_id="e2",
+                memory_updates=[{"memory_id": "m_imp", "erased": True, "alteration_reason": "Thuật Tẩy Tâm tự nhiên"}],
+            )
+        # Once Out-chat explicitly grants e2 a sim_reality_edit_granted permission covering mind/memory -> SUCCEEDS (rollback-safe!)
+        p_mind = self.db.apply_outchat_command(
+            conversation_id=c3,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_mind_wipe",
+                "holder_entity_id": "e2",
+                "target_scope": "*",
+                "domain_scope": "ký ức",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        # Granting broad/memory permission while T3 entity exists automatically triggers sensitive_scope_warnings!
+        self.assertIn("sensitive_scope_warnings", p_mind)
+        self.assertEqual(
+            p_mind["sensitive_scope_warnings"][0]["existing_sensitive_items"]["t3_implanted_entities"][0]["entity_id"],
+            "e1",
+        )
+        h3 = p_mind["revision_id"]
         h3_before_erase = h3
         er = self.db.commit_sim_turn(
             conversation_id=c3,
             expected_parent_revision=h3,
             actor_entity_id="e2",
-            memory_updates=[{"memory_id": "m_imp", "erased": True, "alteration_reason": "B thi triển thuật Tẩy Tâm"}],
+            permission_id="p_mind_wipe",
+            memory_updates=[{"memory_id": "m_imp", "erased": True, "alteration_reason": "B dùng quyền Out-chat cấp để tẩy ký ức T3"}],
         )
         h3 = er["revision_id"]
         self.assertNotIn("m_imp", [m["memory_id"] for m in self.db.load_turn_context(conversation_id=c3)["memories_by_entity"]["e1"]])
@@ -4287,6 +4314,125 @@ class SimEngineTestSuite(unittest.TestCase):
         # Rollback before reset_world restores old world & old events/FTS cleanly!
         self.db.rollback_to_revision(conversation_id=c4, target_revision_id=rev_before_rst)
         self.assertEqual(len(self.db.search_world_records(conversation_id=c4, query="Rồng cổ đại")["events"]), 1)
+
+    # ------------------------------------------------------------------
+    # Scenario 25: Sensitive scope warnings, §5 grant chronology & strict T3 Out-chat frame
+    # ------------------------------------------------------------------
+    def test_25_sensitive_scope_warnings_chronology_and_strict_t3_outchat_frame(self) -> None:
+        # 1. Empty world (no sensitive protections) -> granting broad permission produces NO noisy warnings
+        c_empty = "conv_25_empty_perm"
+        self.db.init_sim_session(
+            conversation_id=c_empty,
+            world_name="Blank Canvas",
+            initial_entities=[{"entity_id": "e_god", "name": "Thần"}],
+        )
+        p_clean = self.db.apply_outchat_command(
+            conversation_id=c_empty,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_omni_clean",
+                "holder_entity_id": "e_god",
+                "target_scope": "*",
+                "domain_scope": "*",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        self.assertNotIn("sensitive_scope_warnings", p_clean)
+
+        # 2. World with Out-chat premise, core world_law, and T3 host -> broad grant triggers rich sensitive_scope_warnings
+        c_sens = "conv_25_sensitive_world"
+        self.db.init_sim_session(
+            conversation_id=c_sens,
+            world_name="Sensitive World",
+            initial_entities=[
+                {"entity_id": "e_t3", "name": "Kael"},
+                {"entity_id": "e_grav", "name": "Trọng Lực Sư"},
+                {"entity_id": "e_omni", "name": "Toàn Năng Giả"},
+            ],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c_sens,
+            command_type="upsert_rule",
+            payload={"rule_key": "no_mind_wipe", "rule_kind": "world_law", "title": "Không thể xóa ký ức", "content": "Không sinh vật nào tự xóa ký ức được."},
+        )
+        prem_res = self.db.apply_outchat_command(
+            conversation_id=c_sens,
+            command_type="set_outchat_premise",
+            payload={"rule_key": "ab_destiny", "title": "Định mệnh A-B", "content": "A và B chắc chắn đến với nhau.", "create_thread": True},
+        )
+        prem_seq = prem_res["seq_no"]
+        self.db.apply_outchat_command(
+            conversation_id=c_sens,
+            command_type="start_possession",
+            payload={
+                "host_entity_id": "e_t3",
+                "possession_mode": "T3",
+                "implanted_memories": [{"memory_id": "m_kael_t3", "content": "Ký ức tầng trên của Kael"}],
+            },
+        )
+
+        # Narrow non-sensitive permission (gravity only, specific rule) does NOT allow erasing T3 memory
+        p_grav = self.db.apply_outchat_command(
+            conversation_id=c_sens,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_grav",
+                "holder_entity_id": "e_grav",
+                "target_scope": "law_gravity",
+                "domain_scope": "gravity",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        self.assertNotIn("sensitive_scope_warnings", p_grav)
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=c_sens,
+                expected_parent_revision=p_grav["revision_id"],
+                actor_entity_id="e_grav",
+                permission_id="p_grav",
+                memory_updates=[{"memory_id": "m_kael_t3", "erased": True, "alteration_reason": "Thử vượt miền trọng lực"}],
+            )
+
+        # Granting omnipotent permission triggers sensitive_scope_warnings listing premise, world_law, and T3 host!
+        p_omni = self.db.apply_outchat_command(
+            conversation_id=c_sens,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_omni",
+                "holder_entity_id": "e_omni",
+                "target_scope": "*",
+                "domain_scope": "*",
+                "conditions": "Chờ người dùng chốt miễn trừ",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        omni_seq = p_omni["seq_no"]
+        self.assertIn("sensitive_scope_warnings", p_omni)
+        warn = p_omni["sensitive_scope_warnings"][0]
+        self.assertEqual(warn["code"], "BROAD_REALITY_PERMISSION_SENSITIVE_ITEMS")
+        items = warn["existing_sensitive_items"]
+        self.assertEqual([r["rule_key"] for r in items["outchat_premise_rules"]], ["ab_destiny"])
+        self.assertEqual(len(items["outchat_premise_threads"]), 1)
+        self.assertEqual([r["rule_key"] for r in items["core_world_laws"]], ["no_mind_wipe"])
+        self.assertEqual([e["entity_id"] for e in items["t3_implanted_entities"]], ["e_t3"])
+
+        # load_turn_context exposes §5 chronological seq_no on both OUTCHAT_PREMISE_ACTIVE and SIM_REALITY_EDIT_PERMISSION_ACTIVE
+        ctx = self.db.load_turn_context(conversation_id=c_sens)
+        prem_alert = next(a for a in ctx["active_rule_alerts"] if a["code"] == "OUTCHAT_PREMISE_ACTIVE")
+        perm_alert = next(a for a in ctx["active_rule_alerts"] if a["code"] == "SIM_REALITY_EDIT_PERMISSION_ACTIVE")
+        self.assertEqual(prem_alert["refs"]["premise_rules"][0]["created_at_seq"], prem_seq)
+        omni_ref = next(p for p in perm_alert["refs"]["permissions"] if p["permission_id"] == "p_omni")
+        self.assertEqual(omni_ref["granted_at_seq"], omni_seq)
+        self.assertGreater(omni_ref["granted_at_seq"], prem_alert["refs"]["premise_rules"][0]["created_at_seq"])
+        self.assertIn("chronology_hint", perm_alert["refs"])
+
+        # Direct Out-chat delete_memory ALWAYS works on T3 implanted memory without any permission needed
+        self.db.apply_outchat_command(
+            conversation_id=c_sens,
+            command_type="delete_memory",
+            payload={"memory_id": "m_kael_t3"},
+        )
+        self.assertEqual(self.db.load_turn_context(conversation_id=c_sens)["memories_by_entity"]["e_t3"], [])
 
 
 if __name__ == "__main__":
