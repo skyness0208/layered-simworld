@@ -5609,6 +5609,223 @@ class SimEngineTestSuite(unittest.TestCase):
                 ],
             )
 
+        # --- Round 2 red-team hardening (7 fixes) ---
+        # R2-1: Observer interacting with collapsed inanimate vessel MUST NOT be false-blocked!
+        c_obs_v1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="observer",
+            events=[
+                {
+                    "summary": "Quan sát viên dịch chuyển vỏ rỗng sang kho",
+                    "actor_entity_ids": ["observer", "v_empty"],
+                }
+            ],
+        )
+        c_obs_v2 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=c_obs_v1["revision_id"],
+            events=[
+                {
+                    "summary": "Quan sát viên đặt ấn lên vỏ rỗng",
+                    "actor_entity_ids": ["__observer__", "v_empty"],
+                }
+            ],
+        )
+        head = c_obs_v2["revision_id"]
+
+        # R2-2: Sim-chat CANNOT revive a pruned_by_rollback entity without sim_reality_edit_granted!
+        c_fut = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            entity_updates=[{"entity_id": "e_future_npc", "name": "Khách Tương Lai"}],
+            memories=[{"owner_entity_id": "e_future_npc", "content": "Ký ức ở nhánh tương lai"}],
+        )
+        rb_fut = self.db.rollback_to_revision(
+            conversation_id=conv_id,
+            target_revision_id=head,
+            reason="Tua ngược hủy nhánh tương lai",
+        )
+        head = rb_fut["active_head_revision_id"]
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                entity_updates=[{"entity_id": "e_future_npc", "location_ref": "hall"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                entity_updates=[{"entity_id": "e_future_npc", "status": "active"}],
+            )
+
+        # R2-3: Deleted or pruned_by_rollback entity CANNOT act as actor_entity_id (while 'dead' corpse/spirit CAN!)
+        r_del_hb = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_entity",
+            payload={"entity_id": "e_host_b"},
+            expected_parent_revision=head,
+        )
+        head = r_del_hb["revision_id"]
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_host_b",
+                summary="Thực thể đã xóa cố hành động",
+            )
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_future_npc",
+                summary="Thực thể pruned cố hành động",
+            )
+        # In-world 'dead' entity (e.g. ghost/spirit) remains allowed as actor & item holder!
+        c_dead_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            entity_updates=[{"entity_id": "e_host_a", "status": "dead"}],
+        )
+        c_ghost_acts = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=c_dead_ok["revision_id"],
+            actor_entity_id="e_host_a",
+            summary="Linh hồn Xác A thì thầm cảnh báo",
+            item_updates=[{"item_id": "i_active", "owner_or_holder": "e_host_a"}],
+        )
+        head = c_ghost_acts["revision_id"]
+
+        # R2-4: T3 guardrail catches details_json smuggling AND case-insensitive OUTCHAT_COMMAND tags/types!
+        r_t3_again = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_t3", "possession_mode": "T3"},
+            expected_parent_revision=head,
+        )
+        head = r_t3_again["revision_id"]
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_t3",
+                events=[
+                    {
+                        "summary": "Lách bằng details_json",
+                        "details_json": '{"executes_outchat_command": true}',
+                    }
+                ],
+            )
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_t3",
+                memories=[
+                    {
+                        "owner_entity_id": "e_t3",
+                        "content": "Lách bằng tag viết hoa",
+                        "tags": ["OUTCHAT_COMMAND"],
+                    }
+                ],
+            )
+        r_t3_det2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "admin"},
+            expected_parent_revision=head,
+        )
+        head = r_t3_det2["revision_id"]
+
+        # R2-5: NaN and Infinity in float fields raise clean ValidationError (never SQLite crash or Inf DB write!)
+        for bad_q in (float("nan"), float("inf"), float("-inf"), "NaN", "Infinity"):
+            with self.assertRaises(ValidationError):
+                self.db.commit_sim_turn(
+                    conversation_id=conv_id,
+                    expected_parent_revision=head,
+                    actor_entity_id="e_mage",
+                    item_updates=[
+                        {
+                            "name": "Số hỏng",
+                            "quantity": bad_q,
+                            "acquisition_basis": "neutral_minor_detail",
+                            "acquisition_reason": "test nan/inf",
+                        }
+                    ],
+                )
+
+        # R2-6: damaged -> operational requires acquisition_basis + reason (both via item_updates & blocked via item_usages!)
+        c_dmg = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            item_updates=[{"item_id": "i_active", "operational_state": "damaged"}],
+        )
+        head = c_dmg["revision_id"]
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[{"item_id": "i_active", "operational_state": "operational"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_usages=[
+                    {
+                        "item_id": "i_active",
+                        "consume_quantity": 0,
+                        "new_operational_state": "operational",
+                    }
+                ],
+            )
+        c_rep_dmg = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            item_updates=[
+                {
+                    "item_id": "i_active",
+                    "operational_state": "operational",
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Thợ rèn sửa lại chìa khóa bị nứt",
+                }
+            ],
+        )
+        head = c_rep_dmg["revision_id"]
+
+        # R2-7: Assigning item owner_or_holder to a deleted/pruned entity is blocked (freeform org strings still allowed!)
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[{"item_id": "i_active", "owner_or_holder": "e_host_b"}],
+            )
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[{"item_id": "i_active", "owner_or_holder": "e_future_npc"}],
+            )
+        # Freeform non-entity holder string succeeds cleanly!
+        c_free_holder = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            item_updates=[{"item_id": "i_active", "owner_or_holder": "Kho báu Hoàng gia"}],
+        )
+        head = c_free_holder["revision_id"]
+
 
 if __name__ == "__main__":
     unittest.main()

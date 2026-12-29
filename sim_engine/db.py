@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import sqlite3
 import uuid
@@ -800,11 +801,16 @@ def _opt_float(
             f"Field '{key}'{f' in {context}' if context else ''} must be a number, got boolean."
         )
     try:
-        return float(val)
+        num = float(val)
     except (TypeError, ValueError) as exc:
         raise ValidationError(
             f"Field '{key}'{f' in {context}' if context else ''} must be a number, got {val!r}."
         ) from exc
+    if not math.isfinite(num):
+        raise ValidationError(
+            f"Field '{key}'{f' in {context}' if context else ''} must be a finite number (NaN/Infinity not allowed), got {val!r}."
+        )
+    return num
 
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -1861,30 +1867,38 @@ class SimEngineDB:
         cur = dict(existing)
         was_pruned = cur["status"] == "pruned_by_rollback"
         was_deleted = cur["status"] == "deleted"
-        if from_sim and was_deleted:
+        if from_sim and (was_deleted or was_pruned):
+            cur_sys_status = cur["status"]
             req_status = data.get("status")
-            if req_status is None or str(req_status).strip().lower() == "deleted":
+            req_status_norm = str(req_status).strip().lower() if req_status is not None else ""
+            if req_status is None or req_status_norm == cur_sys_status:
                 raise NotFoundError(
-                    f"Entity '{entity_id}' is deleted and cannot be updated in Sim-chat.",
-                    details={"entity_id": entity_id, "status": "deleted"},
+                    f"Entity '{entity_id}' has system status '{cur_sys_status}' and cannot be updated in Sim-chat.",
+                    details={"entity_id": entity_id, "status": cur_sys_status},
                 )
-            if str(req_status).strip().lower() == "pruned_by_rollback":
+            if req_status_norm in ("deleted", "pruned_by_rollback"):
                 raise PermissionDeniedError(
-                    f"Sim-chat cannot set system status 'pruned_by_rollback' on entity '{entity_id}'.",
+                    f"Sim-chat cannot set system status '{req_status_norm}' on entity '{entity_id}'.",
                     details={
                         "entity_id": entity_id,
-                        "status": "pruned_by_rollback",
+                        "status": req_status_norm,
                         "rulebook_ref": "luat_nen_goc.txt#L126-L165",
                     },
                 )
             if not has_reality_edit_perm:
                 raise PermissionDeniedError(
-                    f"Cannot revive deleted entity '{entity_id}' in Sim-chat without an active "
+                    f"Cannot revive {cur_sys_status} entity '{entity_id}' in Sim-chat without an active "
                     "'sim_reality_edit_granted' permission (use status='dead'/'vanished' for normal "
                     "in-world death/disappearance, or restore via Out-chat).",
-                    details={"entity_id": entity_id, "status": "deleted"},
+                    details={
+                        "entity_id": entity_id,
+                        "status": cur_sys_status,
+                        "rulebook_ref": (
+                            "luat_nen_goc.txt#L483-L560" if was_pruned else "luat_nen_goc.txt#L126-L165"
+                        ),
+                    },
                 )
-        if from_sim and not was_deleted:
+        if from_sim and not was_deleted and not was_pruned:
             req_upd_status = str(data.get("status") or "").strip().lower()
             if req_upd_status in ("deleted", "pruned_by_rollback"):
                 cur_st_check = _loads(cur["state_json"], {})
@@ -2665,6 +2679,24 @@ class SimEngineDB:
             acq_basis_str = None
         acq_reason_clean = str(acq_reason or "").strip()
 
+        req_holder = data.get("owner_or_holder")
+        if req_holder is not None and str(req_holder).strip():
+            holder_row = conn.execute(
+                "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, str(req_holder).strip()),
+            ).fetchone()
+            if holder_row is not None and holder_row["status"] in ("deleted", "pruned_by_rollback"):
+                raise NotFoundError(
+                    f"Cannot assign item '{data.get('name') or data.get('item_id') or ''}' to entity "
+                    f"'{req_holder}' because its system status is '{holder_row['status']}' "
+                    "(deleted/pruned entities cannot hold items; freeform strings, None, or 'dead' corpses remain allowed).",
+                    details={
+                        "owner_or_holder": str(req_holder),
+                        "entity_status": holder_row["status"],
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    },
+                )
+
         item_id = data.get("item_id") or _new_id("item")
         existing = conn.execute(
             "SELECT * FROM items_and_resources WHERE world_id = ? AND item_id = ?",
@@ -2793,10 +2825,16 @@ class SimEngineDB:
                     "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                 },
             )
+        is_restoring_state = (
+            cur["operational_state"] in ("broken", "depleted", "disabled", "sealed")
+            and op_state in ("operational", "damaged")
+        ) or (
+            cur["operational_state"] == "damaged"
+            and op_state == "operational"
+        )
         if (
             from_sim
-            and cur["operational_state"] in ("broken", "depleted", "disabled", "sealed")
-            and op_state in ("operational", "damaged")
+            and is_restoring_state
             and (not acq_basis_str or not acq_reason_clean)
         ):
             raise ValidationError(
@@ -3006,10 +3044,14 @@ class SimEngineDB:
                     "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                 },
             )
-        if (
+        is_restoring_via_use = (
             cur["operational_state"] in ("broken", "depleted", "disabled", "sealed")
             and new_state in ("operational", "damaged")
-        ):
+        ) or (
+            cur["operational_state"] == "damaged"
+            and new_state == "operational"
+        )
+        if is_restoring_via_use:
             raise InvalidItemError(
                 f"Cannot restore/unseal item '{item_id}' ({cur['name']}) from '{cur['operational_state']}' "
                 f"to '{new_state}' via item_usages/operation='use'. Use item_updates with 'acquisition_basis' "
@@ -3935,10 +3977,21 @@ class SimEngineDB:
         # Universal Sim-chat stratification guardrails (T3 raises T3GuardrailError;
         # all other Sim-chat turns raise PermissionDeniedError)
         for ev in events or []:
-            ev_details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
+            ev_details: dict[str, Any] = {}
+            if isinstance(ev.get("details"), dict):
+                ev_details = ev["details"]
+            elif ev.get("details_json") is not None:
+                try:
+                    parsed_det = _loads(ev.get("details_json"), {})
+                    if isinstance(parsed_det, dict):
+                        ev_details = parsed_det
+                except Exception:
+                    ev_details = {}
+            ev_cause = _opt_str(ev, "cause_source", "").strip().lower()
+            ev_type = _opt_str(ev, "event_type", "").strip().lower()
             if (
-                ev.get("cause_source") == "outchat"
-                or ev.get("event_type") in ("outchat", "outchat_command")
+                ev_cause == "outchat"
+                or ev_type in ("outchat", "outchat_command")
                 or ev_details.get("executes_outchat_command") is True
             ):
                 if t3_context:
@@ -3962,10 +4015,11 @@ class SimEngineDB:
                 )
         for mem in memories or []:
             tags = mem.get("tags") if isinstance(mem.get("tags"), list) else []
-            source_basis = _opt_str(mem, "source_basis", "").lower()
+            tags_lower = {str(t).strip().lower() for t in tags}
+            source_basis = _opt_str(mem, "source_basis", "").strip().lower()
             if (
                 source_basis in ("outchat_command_execution", "outchat_execution")
-                or "outchat_command" in tags
+                or "outchat_command" in tags_lower
                 or mem.get("executes_outchat_command") is True
             ):
                 if t3_context:
@@ -4695,43 +4749,64 @@ class SimEngineDB:
 
                 session = self._get_session_row(conn, world_id)
 
-                # Guardrail 0: Collapsed empty vessel (status='inanimate' after T4 detach)
-                # cannot initiate autonomous actions in Sim-chat per §7.3B.
-                actor_is_living = False
-                if actor_entity_id and str(actor_entity_id).strip().lower() not in OBSERVER_HOLDER_IDS:
-                    act_row = conn.execute(
-                        "SELECT status, state_json FROM entities WHERE world_id = ? AND entity_id = ?",
-                        (world_id, str(actor_entity_id)),
-                    ).fetchone()
-                    if act_row is not None and act_row["status"] == "inanimate":
-                        raise PermissionDeniedError(
-                            f"Entity '{actor_entity_id}' is currently 'inanimate' (collapsed empty vessel "
-                            "after T4 detach) and cannot initiate autonomous actions in Sim-chat per §7.3B. "
-                            "Re-possess it via Out-chat or have an active actor animate/control it first.",
-                            details={
-                                "actor_entity_id": actor_entity_id,
-                                "status": "inanimate",
-                                "rulebook_ref": "luat_nen_goc.txt#L211-L214",
-                            },
-                        )
-                    if act_row is not None and act_row["status"] not in (
-                        "inanimate",
-                        "dead",
-                        "deleted",
-                        "pruned_by_rollback",
-                    ):
-                        actor_is_living = True
+                # Guardrail 0:
+                # - Deleted or pruned_by_rollback entities cannot act as actor_entity_id in Sim-chat.
+                # - Collapsed empty vessel (status='inanimate' after T4 detach) cannot initiate autonomous
+                #   actions in Sim-chat per §7.3B, while an active living actor OR Observer ('observer'/'__observer__')
+                #   interacting with/moving the empty vessel is allowed.
+                actor_is_active_controller = False
+                if actor_entity_id:
+                    actor_id_norm = str(actor_entity_id).strip().lower()
+                    if actor_id_norm in OBSERVER_HOLDER_IDS:
+                        actor_is_active_controller = True
+                    else:
+                        act_row = conn.execute(
+                            "SELECT status, state_json FROM entities WHERE world_id = ? AND entity_id = ?",
+                            (world_id, str(actor_entity_id)),
+                        ).fetchone()
+                        if act_row is not None and act_row["status"] in (
+                            "deleted",
+                            "pruned_by_rollback",
+                        ):
+                            raise NotFoundError(
+                                f"Entity '{actor_entity_id}' has system status '{act_row['status']}' "
+                                "and cannot act as actor_entity_id in Sim-chat.",
+                                details={
+                                    "actor_entity_id": actor_entity_id,
+                                    "status": act_row["status"],
+                                    "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                },
+                            )
+                        if act_row is not None and act_row["status"] == "inanimate":
+                            raise PermissionDeniedError(
+                                f"Entity '{actor_entity_id}' is currently 'inanimate' (collapsed empty vessel "
+                                "after T4 detach) and cannot initiate autonomous actions in Sim-chat per §7.3B. "
+                                "Re-possess it via Out-chat or have an active actor animate/control it first.",
+                                details={
+                                    "actor_entity_id": actor_entity_id,
+                                    "status": "inanimate",
+                                    "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                                },
+                            )
+                        if act_row is not None and act_row["status"] not in (
+                            "inanimate",
+                            "dead",
+                            "deleted",
+                            "pruned_by_rollback",
+                        ):
+                            actor_is_active_controller = True
 
-                # Also reject events whose sole listed actors are inanimate vessels when no active living actor leads the turn
-                if not actor_is_living and event_list:
+                # Also reject events whose sole listed actors are inanimate vessels when no active controller leads the turn
+                if not actor_is_active_controller and event_list:
                     for ev in event_list:
                         ev_actors = ev.get("actor_entity_ids")
                         if isinstance(ev_actors, list) and ev_actors:
-                            non_obs_ids = [
-                                str(aid)
+                            if any(
+                                aid and str(aid).strip().lower() in OBSERVER_HOLDER_IDS
                                 for aid in ev_actors
-                                if aid and str(aid).strip().lower() not in OBSERVER_HOLDER_IDS
-                            ]
+                            ):
+                                continue
+                            non_obs_ids = [str(aid) for aid in ev_actors if aid]
                             if not non_obs_ids:
                                 continue
                             ph = ",".join("?" for _ in non_obs_ids)
