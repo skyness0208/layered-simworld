@@ -1279,10 +1279,48 @@ class ViewerTestSuite(unittest.TestCase):
         st, _, raw = self._http_get(f"{base_url}/api/world/{conv_id}")
         self.assertEqual(st, 200)
         d = json.loads(raw.decode("utf-8"))
-        # Pre-reset revisions and events must NOT leak into revisions list or summary counts
+        # Pre-reset revisions and events must NOT leak into revisions list, detail counts, OR /api/worlds summary!
         self.assertEqual(len(d["revisions"]), 1)
         self.assertEqual(d["summary_counts"]["revisions_active"], 1)
         self.assertEqual(sum(len(rv.get("events", [])) for rv in d["revisions"]), 0)
+
+        st_w, _, raw_w = self._http_get(f"{base_url}/api/worlds")
+        self.assertEqual(st_w, 200)
+        w_list = json.loads(raw_w.decode("utf-8"))["worlds"]
+        w_entry = next(w for w in w_list if w["conversation_id"] == conv_id)
+        self.assertEqual(w_entry["revision_count"], 1)
+        self.assertEqual(w_entry["pruned_revision_count"], 0)
+
+        # Notes mentioning 'vòng lặp'/'phi tuyến' must NOT trigger false NONLINEAR_WORLD_ONTOLOGY alert,
+        # while actual non-standard keywords like 'timeless' / 'vòng lặp' in ontology axes DO trigger!
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {
+                    "time_model": "tuyến tính",
+                    "notes": "Thế giới cổ điển, không có vòng lặp hay phi tuyến",
+                },
+                "replace_ontology": True,
+            },
+        )
+        st_lin, _, raw_lin = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_lin, 200)
+        d_lin = json.loads(raw_lin.decode("utf-8"))
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_lin["active_rule_alerts"]})
+
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {"custom_axis": "vòng lặp thời gian vô hạn"},
+                "replace_ontology": True,
+            },
+        )
+        st_nl, _, raw_nl = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_nl, 200)
+        d_nl = json.loads(raw_nl.decode("utf-8"))
+        self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_nl["active_rule_alerts"]})
 
         # Verify Vietnamese UI labels & canonical pickFirst ordering
         _, _, html_bytes = self._http_get(f"{base_url}/")

@@ -8,7 +8,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Stdlib%20Only)-2ea44f)
 ![SQLite WAL + FTS5](https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-003B57?logo=sqlite&logoColor=white)
 ![MCP stdio](https://img.shields.io/badge/Protocol-MCP%20(JSON--RPC%202.0%20stdio)-6f42c1)
-![Tests](https://img.shields.io/badge/Tests-53%20Unit%20%26%20E2E%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-54%20Unit%20%26%20E2E%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ---
@@ -21,8 +21,8 @@ Long-running LLM roleplay and world simulations inevitably break down when state
 
 - **Strict Layer Separation & Flexible Authority Within Out-chat (`[Out-chat]` vs `[Sim-chat]`)**: Authoritative world setup/admin commands `(...)` are separated from in-world simulation turns (`Load → Reason → Commit → Narrate`).
   - **Locked Out-chat Axes vs. Open World Mechanisms (§5, §11–§12)**: Explicitly locked ontology axes (`locked_axes`), world laws, `outchat_premise` rules (auto-synced with their companion threads), and Out-chat `T3` implanted memories can ONLY be overridden in `[Sim-chat]` via an active Out-chat-granted `sim_reality_edit_granted` permission (with explicit `premise_override_basis` / `alteration_reason` and automatic **`sensitive_scope_warnings`** when granting broad powers). Open AI-inferred minimal defaults (`inferred_defaults` / `scope.origin="inferred_default"`) can evolve naturally via in-world powers with `world_mechanism_basis`.
-  - **Anti-Conjuring Item Guardrails (§15 & §17)**: Blocks using nonexistent, broken, or depleted items, and requires BOTH `acquisition_basis` (4 canonical origins) AND non-empty `acquisition_reason` (with a neutral capability self-check & `rulebook_ref`) whenever `[Sim-chat]` creates a new item, restores a `broken`/`depleted`/`disabled` item, or increases an item's `quantity`.
-- **Per-Entity Knowledge Isolation & Epistemic Integrity (§10)**: Separates **World Truth** (`entities`, `items_and_resources`, `sim_events`) from **Actor Knowledge** (`memories_and_knowledge` strictly isolated by `owner_entity_id` with 5 epistemic statuses: `confirmed`, `unverified`, `inferred`, `unknown`, `refuted`). Blocks raw `owner_entity_id` swaps and casual restoration of erased (`__erased__`) memories in `[Sim-chat]` while supporting legitimate mind-reading / memory-stealing via causal records.
+  - **Anti-Conjuring Item Guardrails (§15 & §17)**: Blocks using nonexistent, broken, sealed, or depleted items (and blocks restoring them via `item_usages`), rejects negative quantities or Sim-chat `deleted` status, and requires BOTH `acquisition_basis` (4 canonical origins) AND non-empty `acquisition_reason` (with a neutral capability self-check & `rulebook_ref`) whenever `[Sim-chat]` creates a new item, restores/unseals a `broken`/`depleted`/`disabled`/`sealed` item, or increases an item's `quantity`.
+- **Per-Entity Knowledge Isolation & Layered Memory Erasure (§10)**: Separates **World Truth** (`entities`, `items_and_resources`, `sim_events`) from **Actor Knowledge** (`memories_and_knowledge` strictly isolated by `owner_entity_id` with 5 epistemic statuses: `confirmed`, `unverified`, `inferred`, `unknown`, `refuted`). Blocks raw `owner_entity_id` swaps in `[Sim-chat]`, lets natural in-world magic restore Sim-chat-erased memories with `alteration_reason`, and strictly locks Out-chat-erased and `T3` implanted memories behind `sim_reality_edit_granted`.
 - **Four Possession Modes (`T1`–`T4`) & Observer Authority Enforced in Code**:
   - `T1`: Immersive roleplay (in-character knowledge only).
   - `T2`: Transcendent observer entity carrying synchronized cross-host `t2_observer_memories` & detached-host awareness tracking (plus dedicated `__observer__` permissions).
@@ -113,7 +113,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Confirm all **53 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
+   Confirm all **54 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
 
 4. **Prompt the user to finish activation in Antigravity**:
    - Open the cloned `SimWorld` folder as a **Project** (Workspace) in Antigravity.

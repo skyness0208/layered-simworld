@@ -59,7 +59,8 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
      không chiều người dùng, không tạo cứu nguy).
    - **Mục 7.3:** `T1` khóa meta; `T2` mang `t2_observer_memories` xuyên xác;
      **khóa cứng T3** (gọi lệnh nằm trong `"..."`/hành động, giữ `is_host_blind_spot`);
-     thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý.
+     thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý (vỏ rỗng gắn
+     `state.is_empty_vessel: true` để tự sụp `inanimate` khi thoát).
    - **Mục 10–13 & 15:** Cô lập ký ức (đọc/cướp tạo bản ghi mới + `source_basis`);
      soát `items_and_resources` trước khi dùng/đưa đồ — **tự suy luận năng lực
      thực tế của nhân vật** trước khi tạo/sửa đồ (bắt buộc `acquisition_basis` +

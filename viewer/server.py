@@ -193,7 +193,9 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
         elif isinstance(val, (dict, list)) and val:
             triggers.append(f"{key}=custom")
     scan_obj = {
-        k: v for k, v in ontology.items() if k not in ("locked_axes", "inferred_defaults")
+        k: v
+        for k, v in ontology.items()
+        if k not in ("locked_axes", "inferred_defaults", "note", "notes", "description")
     }
     serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
     for kw in (
@@ -201,11 +203,23 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
         "non-linear",
         "non_linear",
         "phi tuyến",
+        "phi tuyen",
         "time_loop",
         "timeloop",
-        "acausal",
-        "retrocausal",
+        "vòng lặp",
+        "vong lap",
         "branching_time",
+        "timeless",
+        "no_time",
+        "phi thời gian",
+        "phi thoi gian",
+        "không có thời gian",
+        "personal_time",
+        "thời gian cá nhân",
+        "retrocausal",
+        "acausal",
+        "multiple_presents",
+        "nhiều hiện tại",
         "fragmented",
     ):
         if kw in serialized and f"keyword:{kw}" not in triggers:
@@ -606,6 +620,16 @@ def _summarize_world_row(
             ).fetchone()[0]
         )
 
+    raw_wm = _safe_json_loads(w_row["metadata_json"], {})
+    r_floor = (
+        int(raw_wm["_reset_floor_seq"])
+        if isinstance(raw_wm, dict)
+        and isinstance(raw_wm.get("_reset_floor_seq"), int)
+        and not isinstance(raw_wm.get("_reset_floor_seq"), bool)
+        and raw_wm["_reset_floor_seq"] > 0
+        else 0
+    )
+
     revision_count = 0
     pruned_revision_count = 0
     if "revisions" in tables:
@@ -614,24 +638,15 @@ def _summarize_world_row(
             SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status = 'pruned_branch' THEN 1 ELSE 0 END) AS pruned
-            FROM revisions WHERE world_id = ?
+            FROM revisions WHERE world_id = ? AND seq_no >= ?
             """,
-            (world_id,),
+            (world_id, r_floor),
         ).fetchone()
         revision_count = int(rev_stats["total"] or 0)
         pruned_revision_count = int(rev_stats["pruned"] or 0)
 
     memory_count = 0
     if "memories_and_knowledge" in tables:
-        raw_wm = _safe_json_loads(w_row["metadata_json"], {})
-        r_floor = (
-            int(raw_wm["_reset_floor_seq"])
-            if isinstance(raw_wm, dict)
-            and isinstance(raw_wm.get("_reset_floor_seq"), int)
-            and not isinstance(raw_wm.get("_reset_floor_seq"), bool)
-            and raw_wm["_reset_floor_seq"] > 0
-            else 0
-        )
         if "revisions" in tables and "entities" in tables:
             m_rows_sum = conn.execute(
                 """

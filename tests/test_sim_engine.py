@@ -4263,11 +4263,19 @@ class SimEngineTestSuite(unittest.TestCase):
             ],
             events=[{"summary": "Rồng cổ đại đốt thành phố", "actor_entity_ids": ["e_gone"]}],
         )
-        # Deleting active host via Sim-chat detaches session, revokes its perms, removes ONLY its own FTS memories, KEEPS e_stay's memory!
-        del_sim = self.db.commit_sim_turn(
+        # Sim-chat cannot directly set administrative status='deleted'; deleting active host via Out-chat
+        # detaches session, revokes its perms, removes ONLY its own FTS memories, and KEEPS e_stay's memory!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c4,
+                expected_parent_revision=c_turn["revision_id"],
+                entity_updates=[{"entity_id": "e_gone", "status": "deleted"}],
+            )
+        del_sim = self.db.apply_outchat_command(
             conversation_id=c4,
+            command_type="delete_entity",
+            payload={"entity_id": "e_gone"},
             expected_parent_revision=c_turn["revision_id"],
-            entity_updates=[{"entity_id": "e_gone", "status": "deleted"}],
         )
         ctx_d = self.db.load_turn_context(conversation_id=c4)
         self.assertEqual(ctx_d["user_session_state"]["mode"], "observer")
@@ -5109,6 +5117,497 @@ class SimEngineTestSuite(unittest.TestCase):
             ctx_wt["scene_continuity"]["entities"]["e_oc"]["elapsed_world_time"],
             {"value": 3, "unit": "Ngày"},
         )
+
+    def test_28_stratification_hardening_ontology_t2_memory_layers_and_inanimate_events(
+        self,
+    ) -> None:
+        """End-to-end verification of all 11 red-team stratification hardening fixes."""
+        conv_id = "wave6_redteam_hardening"
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Hardening Test World",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3D chuẩn",
+                "causality_model": "nhân quả thông thường",
+                "notes": "Thế giới cổ điển, không có vòng lặp hay phi tuyến hay thời gian cá nhân",
+                "locked_axes": ["time_model", "space_model", "causality_model"],
+            },
+            metadata={"world_time": "Ngày 1"},
+            initial_entities=[
+                {"entity_id": "e_t3", "name": "Vật Chủ T3", "location_ref": "hall"},
+                {"entity_id": "e_mage", "name": "Đại Pháp Sư", "location_ref": "hall"},
+                {"entity_id": "e_villager", "name": "Dân Làng", "location_ref": "hall"},
+                {"entity_id": "e_host_a", "name": "Xác A", "location_ref": "hall"},
+                {"entity_id": "e_host_b", "name": "Xác B", "location_ref": "hall"},
+                {
+                    "entity_id": "v_empty",
+                    "name": "Vỏ Rỗng",
+                    "location_ref": "hall",
+                    "state": {"is_empty_vessel": True},
+                },
+            ],
+            initial_items=[
+                {
+                    "item_id": "i_sealed",
+                    "name": "Kiếm Phong Ấn",
+                    "owner_or_holder": "e_mage",
+                    "operational_state": "sealed",
+                    "quantity": 1,
+                },
+                {
+                    "item_id": "i_broken",
+                    "name": "Bình Nứt",
+                    "owner_or_holder": "e_mage",
+                    "operational_state": "broken",
+                    "quantity": 1,
+                },
+                {
+                    "item_id": "i_active",
+                    "name": "Chìa Khóa",
+                    "owner_or_holder": "e_mage",
+                    "operational_state": "operational",
+                    "quantity": 2,
+                },
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # Fix #9: 'notes' containing 'vòng lặp'/'phi tuyến' must NOT trigger nonlinear alerts or kill linear scene_continuity
+        ctx0 = self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e_mage"])
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in ctx0["active_rule_alerts"]})
+        self.assertTrue(self.db._is_linear_time_ontology(ctx0["world"]["ontology_schema"]))
+
+        # Fix #1: Sim-chat cannot set status='deleted' or 'pruned_by_rollback' (especially T3 self-delete!)
+        r_t3 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={
+                "host_entity_id": "e_t3",
+                "possession_mode": "T3",
+                "implanted_memories": [
+                    {"memory_id": "m_t3_imp", "content": "Ký ức cấy T3 gốc", "tags": ["t3_implanted"]}
+                ],
+            },
+            expected_parent_revision=head,
+        )
+        head = r_t3["revision_id"]
+
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_t3",
+                entity_updates=[{"entity_id": "e_t3", "status": "deleted"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                entity_updates=[{"entity_id": "e_villager", "status": "pruned_by_rollback"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                entity_updates=[{"name": "Ghost", "status": "deleted"}],
+            )
+
+        # Fix #6: search_world_records flags is_host_blind_spot on post-cutoff Out-chat events in T3!
+        r_oc_ev = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="record_event",
+            payload={"summary": "Lệnh bí mật hậu T3 tại sảnh"},
+            expected_parent_revision=head,
+        )
+        head = r_oc_ev["revision_id"]
+        sr_ev = self.db.search_world_records(
+            conversation_id=conv_id, query="bí mật hậu T3", record_scope="events"
+        )
+        self.assertEqual(len(sr_ev["events"]), 1)
+        self.assertTrue(sr_ev["events"][0].get("is_host_blind_spot"))
+
+        # Fix #11B: Legacy/manual T3 host without cutoff revision STILL protects t3_implanted memory!
+        r_leg = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "m_t3_nocut",
+                "owner_entity_id": "e_villager",
+                "content": "Ký ức T3 không có cutoff",
+                "source_basis": "t3_implanted_meta",
+                "tags": ["t3_implanted"],
+            },
+            expected_parent_revision=head,
+        )
+        head = r_leg["revision_id"]
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                memory_updates=[
+                    {"memory_id": "m_t3_nocut", "erased": True, "alteration_reason": "Tẩy không quyền"}
+                ],
+            )
+
+        # Detach T3 to admin for subsequent tests
+        r_det_t3 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "admin"},
+            expected_parent_revision=head,
+        )
+        head = r_det_t3["revision_id"]
+
+        # Fix #2: Time-only permission CANNOT smuggle space/causality or wipe locked_axes,
+        # and MUST NOT false-block when world_mechanism_basis is passed alongside time_model!
+        r_ptime = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_time_only",
+                "holder_entity_id": "e_mage",
+                "target_scope": "ontology",
+                "domain_scope": "thời gian",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=head,
+        )
+        head = r_ptime["revision_id"]
+
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                permission_id="perm_time_only",
+                ontology_patch={
+                    "domain": "thời gian",
+                    "time_model": "branching_time",
+                    "space_model": "non-euclidean",
+                },
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                permission_id="perm_time_only",
+                ontology_patch={"time_model": "branching_time", "locked_axes": []},
+            )
+        # Legitimate time-only edit WITH world_mechanism_basis MUST succeed (no false block!)
+        c_time_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            permission_id="perm_time_only",
+            ontology_patch={
+                "time_model": "branching_time",
+                "world_mechanism_basis": "Quyền năng thời gian mở nhánh",
+            },
+        )
+        head = c_time_ok["revision_id"]
+
+        # Fix #3: 3 Item loopholes (sealed->operational, item_usages repair bypass, existing->deleted & negative qty)
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[{"item_id": "i_sealed", "operational_state": "operational"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_usages=[
+                    {
+                        "item_id": "i_broken",
+                        "consume_quantity": 0,
+                        "override_reason": "Cầm vỏ chai lách luật",
+                        "new_operational_state": "operational",
+                    }
+                ],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[{"item_id": "i_active", "operational_state": "deleted"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_usages=[{"item_id": "i_active", "new_operational_state": "deleted"}],
+            )
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[
+                    {
+                        "name": "Nợ Âm",
+                        "quantity": -5,
+                        "acquisition_basis": "neutral_minor_detail",
+                        "acquisition_reason": "test âm",
+                    }
+                ],
+            )
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                item_updates=[{"item_id": "i_active", "quantity": -1}],
+            )
+
+        # Fix #4: outchat_premise thread title tamper & wrong-domain prune blocked (progress notes still allowed!)
+        r_prem = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_key": "destiny_bond",
+                "title": "A và B mãi có nhân duyên",
+                "content": "Hai người luôn có nhân duyên gắn kết.",
+                "create_thread": True,
+            },
+            expected_parent_revision=head,
+        )
+        head = r_prem["revision_id"]
+        prem_tid = r_prem["applied"]["threads"][0]
+
+        # Progress note on description without changing title succeeds freely!
+        c_prog = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            thread_updates=[{"thread_id": prem_tid, "description": "Cả hai đã chạm mặt tại sảnh."}],
+        )
+        head = c_prog["revision_id"]
+
+        # Tampering title without permission is blocked!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                thread_updates=[{"thread_id": prem_tid, "title": "A và B cắt đứt vĩnh viễn"}],
+            )
+
+        # Wrong-domain permission ('thời tiết') CANNOT prune destiny premise thread!
+        r_pw = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_weather",
+                "holder_entity_id": "e_mage",
+                "target_scope": "*",
+                "domain_scope": "thời tiết",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=head,
+        )
+        head = r_pw["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                permission_id="perm_weather",
+                thread_updates=[
+                    {
+                        "thread_id": prem_tid,
+                        "status": "pruned",
+                        "premise_override_basis": "Đổi mưa gió để cắt nhân duyên",
+                    }
+                ],
+            )
+
+        # Fix #5: Former T2 host mind-wipe MUST NOT wipe T2 Observer's own continuous cross-host memory!
+        r_t2a = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_host_a", "possession_mode": "T2"},
+            expected_parent_revision=head,
+        )
+        c_t2a = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=r_t2a["revision_id"],
+            actor_entity_id="e_host_a",
+            memories=[
+                {
+                    "memory_id": "m_t2_witness",
+                    "owner_entity_id": "e_host_a",
+                    "content": "Chứng kiến bí mật tại Xác A",
+                }
+            ],
+        )
+        r_t2b = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_host_b", "possession_mode": "T2"},
+            expected_parent_revision=c_t2a["revision_id"],
+        )
+        c_wipe_a = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=r_t2b["revision_id"],
+            actor_entity_id="e_mage",
+            memory_updates=[
+                {
+                    "memory_id": "m_t2_witness",
+                    "erased": True,
+                    "alteration_reason": "Kẻ địch tẩy trí nhớ Xác A",
+                }
+            ],
+        )
+        head = c_wipe_a["revision_id"]
+        t2_obs_mems = self.db.load_turn_context(conversation_id=conv_id)["user_session_state"][
+            "session_meta"
+        ]["t2_observer_memories"]
+        self.assertTrue(any(m["memory_id"] == "m_t2_witness" for m in t2_obs_mems))
+
+        # Fix #7: Sim-chat erased normal memory CAN be naturally restored with alteration_reason (no Out-chat perm!),
+        # whereas Out-chat erased memory stays strictly locked without sim_reality_edit_granted!
+        r_mem_v = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="batch_update",
+            payload={
+                "memories": [
+                    {"memory_id": "m_sim_wipe", "owner_entity_id": "e_villager", "content": "Nhớ mặt tên trộm"},
+                    {"memory_id": "m_oc_wipe", "owner_entity_id": "e_villager", "content": "Ký ức bị Out-chat xóa"},
+                ]
+            },
+            expected_parent_revision=head,
+        )
+        c_thief = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=r_mem_v["revision_id"],
+            actor_entity_id="e_mage",
+            memory_updates=[
+                {"memory_id": "m_sim_wipe", "erased": True, "alteration_reason": "Bùa tẩy trí nhớ trong truyện"}
+            ],
+        )
+        r_oc_del = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_memory",
+            payload={"memory_id": "m_oc_wipe"},
+            expected_parent_revision=c_thief["revision_id"],
+        )
+        head = r_oc_del["revision_id"]
+
+        # Missing alteration_reason on Sim-chat erased memory still blocked
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                memory_updates=[{"memory_id": "m_sim_wipe", "erased": False}],
+            )
+        # Archmage restoring Sim-chat-erased memory WITH alteration_reason succeeds naturally!
+        c_restore_sim = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            memory_updates=[
+                {
+                    "memory_id": "m_sim_wipe",
+                    "erased": False,
+                    "alteration_reason": "Đại Pháp Sư giải bùa tẩy trí nhớ cho dân làng",
+                }
+            ],
+        )
+        head = c_restore_sim["revision_id"]
+        restored_v = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["e_villager"]
+        )["memories_by_entity"]["e_villager"]
+        self.assertTrue(any(m["memory_id"] == "m_sim_wipe" for m in restored_v))
+
+        # Out-chat-erased memory CANNOT be restored in Sim-chat without sim_reality_edit_granted!
+        with self.assertRaises(PermissionDeniedError) as cm_oc_res:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                memory_updates=[
+                    {
+                        "memory_id": "m_oc_wipe",
+                        "erased": False,
+                        "alteration_reason": "Cố phục hồi ký ức bị Out-chat xóa",
+                    }
+                ],
+            )
+        self.assertEqual(cm_oc_res.exception.details.get("erased_layer"), "outchat")
+
+        # Fix #8: Collapsed inanimate vessel blocked when sole actor inside events.actor_entity_ids,
+        # while living mage manipulating/carrying it succeeds cleanly!
+        r_v4 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "v_empty", "possession_mode": "T4"},
+            expected_parent_revision=head,
+        )
+        r_v4_det = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=r_v4["revision_id"],
+        )
+        head = r_v4_det["revision_id"]
+        with self.assertRaises(PermissionDeniedError) as cm_ev_inan:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                summary="Vỏ rỗng tự đi lại",
+                events=[{"summary": "Vỏ rỗng tự đứng dậy", "actor_entity_ids": ["v_empty"]}],
+            )
+        self.assertEqual(cm_ev_inan.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L211-L214")
+
+        # Living mage moving the inanimate vessel succeeds with zero false block!
+        c_carry = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            events=[{"summary": "Đại Pháp Sư khiêng vỏ rỗng đi", "actor_entity_ids": ["e_mage", "v_empty"]}],
+        )
+        head = c_carry["revision_id"]
+
+        # Fix #11A: Sim-chat permission cannot shadow an Out-chat observer permission ID!
+        r_obs_p = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_obs_master",
+                "holder_entity_id": "observer",
+                "target_scope": "*",
+                "domain_scope": "*",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=head,
+        )
+        head = r_obs_p["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                permission_updates=[
+                    {
+                        "permission_id": "perm_obs_master",
+                        "holder_entity_id": "e_mage",
+                        "target_scope": "local",
+                        "domain_scope": "magic",
+                        "effective_layer": "sim_only",
+                    }
+                ],
+            )
 
 
 if __name__ == "__main__":

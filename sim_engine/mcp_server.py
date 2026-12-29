@@ -93,7 +93,7 @@ def _entity_schema(*, require_name: bool = False) -> dict[str, Any]:
             },
             "state": {
                 "type": "object",
-                "description": "Full state JSON object replacing the entity's current state.",
+                "description": "Full state JSON object replacing the entity's current state (for an empty vessel intended for T4 possession, set {'is_empty_vessel': true} so detaching collapses it to status='inanimate').",
             },
             "state_patch": {
                 "type": "object",
@@ -254,7 +254,7 @@ def _item_schema(
         "acquisition_basis": {
             "type": "string",
             "enum": sorted(VALID_ACQUISITION_BASES),
-            "description": "REQUIRED when creating a new item, restoring a broken/depleted/disabled item, or increasing item quantity in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/restoring/increasing, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L414-L482).",
+            "description": "REQUIRED when creating a new item, restoring/unsealing a broken/depleted/disabled/sealed item, or increasing item quantity in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/restoring/increasing, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L414-L482).",
         },
         "acquisition_reason": {
             "type": "string",
@@ -369,7 +369,7 @@ def _memory_update_schema() -> dict[str, Any]:
     )
     schema["properties"]["erased"] = {
         "type": "boolean",
-        "description": "Set true to erase/hide this memory cleanly from mind/reality (e.g. mind-wipe or ontological erasure; rollback-safe, does not trigger fake T4 alerts).",
+        "description": "Set true to erase/hide this memory cleanly from mind/reality (e.g. mind-wipe or ontological erasure; rollback-safe, does not trigger fake T4 alerts). Set false with 'alteration_reason' to restore a Sim-chat-erased normal memory (Out-chat-erased or T3 implanted memories require sim_reality_edit_granted).",
     }
     schema["properties"]["alteration_reason"] = {
         "type": "string",
@@ -590,7 +590,7 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "update_world: {world_name?, description?, ontology_schema?, ontology_patch?, metadata?, metadata_patch?, replace_ontology?, replace_metadata?}; "
             "set_world_ontology: {ontology_schema or ontology_patch, world_name?, description?, metadata?, replace_ontology?}; "
             "reset_world: {confirm: true, world_name?, description?, ontology_schema?, metadata?}; "
-            "create_entity/upsert_entity/edit_entity: {entity_id?, name, entity_kind?, parent_identity_id?, status?, location_ref?, state?, state_patch?}; "
+            "create_entity/upsert_entity/edit_entity: {entity_id?, name, entity_kind?, parent_identity_id?, status?, location_ref?, state? (use is_empty_vessel:true for T4 empty vessels), state_patch?}; "
             "delete_entity: {entity_id}; "
             "upsert_rule/set_rule/amend_rule: {rule_key?, rule_id?, rule_kind?, title?, content, priority_tier?, scope?, supersedes_rule_id?}; "
             "revoke_rule: {rule_id or rule_key}; "
