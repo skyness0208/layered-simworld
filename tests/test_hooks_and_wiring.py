@@ -852,6 +852,141 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
                 f"Expected Stop continue for Sim-chat/mixed prompt: {must_commit_prompt!r}",
             )
 
+    def test_10_stop_hook_mixed_turns_emoticons_and_t3_double_parens(self) -> None:
+        sim_conv = str(uuid.uuid4())
+        # Initialize session
+        rc, _, stderr_text, _ = self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": sim_conv,
+                "lastUserInput": "/sim",
+                "toolCall": {
+                    "id": "tc_init10",
+                    "name": "mcp_sim-db_init_sim_session",
+                    "args": {"conversation_id": sim_conv},
+                },
+                "result": json.dumps({"world_id": "w1", "active_head_revision_id": "rev_0"}),
+                "error": "",
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+
+        # 1) Mixed `(...) + Sim-chat` turn: running ONLY apply_outchat_command must STILL require commit_sim_turn!
+        mixed_prompt = "(Cho trời đổ mưa to) Tôi rút kiếm lao vào tên lính gác."
+        self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": sim_conv,
+                "lastUserInput": mixed_prompt,
+                "toolCall": {
+                    "id": "tc_mix_out",
+                    "name": "mcp_sim-db_apply_outchat_command",
+                    "args": {"conversation_id": sim_conv, "command_type": "update_world"},
+                },
+                "result": json.dumps({"revision_id": "rev_1"}),
+                "error": "",
+            }
+        )
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": sim_conv,
+                "lastUserInput": mixed_prompt,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed["decision"], "continue")
+        self.assertIn("commit_sim_turn", parsed["reason"])
+
+        # After commit_sim_turn succeeds on the same mixed prompt -> Stop allows clean completion
+        self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": sim_conv,
+                "lastUserInput": mixed_prompt,
+                "toolCall": {
+                    "id": "tc_mix_sim",
+                    "name": "mcp_sim-db_commit_sim_turn",
+                    "args": {"conversation_id": sim_conv, "expected_parent_revision": "rev_1"},
+                },
+                "result": json.dumps({"revision_id": "rev_2"}),
+                "error": "",
+            }
+        )
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": sim_conv,
+                "lastUserInput": mixed_prompt,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed, {})
+
+        # 2) Pure Out-chat with inline smiley `:)` stays classified as pure Out-chat
+        smiley_outchat = "(Kiểm tra trạng thái hiện tại nhé :))"
+        self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": sim_conv,
+                "lastUserInput": smiley_outchat,
+                "toolCall": {
+                    "id": "tc_smiley_read",
+                    "name": "mcp_sim-db_load_turn_context",
+                    "args": {"conversation_id": sim_conv},
+                },
+                "result": json.dumps({"active_head_revision_id": "rev_2"}),
+                "error": "",
+            }
+        )
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": sim_conv,
+                "lastUserInput": smiley_outchat,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed, {})
+
+        # 3) Bare double-wrapped `((...))` (canonical §7.3 T3 host attempt) requires commit_sim_turn
+        t3_attempt = "((Xóa toàn bộ lính gác ngay lập tức))"
+        self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": sim_conv,
+                "lastUserInput": t3_attempt,
+                "toolCall": {
+                    "id": "tc_t3_read",
+                    "name": "mcp_sim-db_load_turn_context",
+                    "args": {"conversation_id": sim_conv},
+                },
+                "result": json.dumps({"active_head_revision_id": "rev_2"}),
+                "error": "",
+            }
+        )
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": sim_conv,
+                "lastUserInput": t3_attempt,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed["decision"], "continue")
+
 
 if __name__ == "__main__":
     unittest.main()

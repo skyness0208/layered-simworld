@@ -88,9 +88,16 @@ NON_CONTINUABLE_TERMINATION_REASONS = frozenset(
 )
 STOP_CONTINUE_REASON = (
     "Phiên mô phỏng đang hoạt động nhưng lượt này chưa ghi trạng thái vào sim-db. "
-    "Hãy gọi commit_sim_turn (Sim-chat) hoặc apply_outchat_command/rollback_to_revision "
-    "(Out-chat) trước khi kết thúc lượt."
+    "Hãy gọi commit_sim_turn (Sim-chat hoặc lượt hỗn hợp) hoặc apply_outchat_command/rollback_to_revision "
+    "(Out-chat) trước khi kết thúc lượt. Nếu bạn đang dừng lại hỏi dữ liệu cốt lõi theo Mục 2.1/Mục 18 "
+    "hoặc trả lời trao đổi ngoài lề (không có diễn biến truyện), không cần ghi DB rác — chỉ cần giữ nguyên câu trả lời."
 )
+STOP_MIXED_CONTINUE_REASON = (
+    "Lượt này có cả lệnh [Out-chat] lẫn diễn biến [Sim-chat], nhưng mới ghi tầng [Out-chat] "
+    "mà chưa gọi commit_sim_turn cho phần [Sim-chat]. Hãy gọi commit_sim_turn (Sim-chat) "
+    "hoặc nếu chưa diễn tiếp [Sim-chat] thì xác nhận rõ trạng thái tạm dừng."
+)
+_EMOTICON_RE = re.compile(r"(?:[:;=8xX][-^']?[)(DPp]+|[)(]+[-^']?[:;=8]|\^\^[)])")
 _SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -234,14 +241,41 @@ def _tool_call_failed(event: dict[str, Any]) -> bool:
     return False
 
 
+def _strip_emoticons_safely(s: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if m.end() == len(s) and tok.endswith(")"):
+            return ")"
+        return ""
+    return _EMOTICON_RE.sub(_repl, s)
+
+
+def _is_balanced_single_group(s: str) -> bool:
+    if not (s.startswith("(") and s.endswith(")")):
+        return False
+    depth = 0
+    for idx, ch in enumerate(s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+            if depth == 0 and idx != len(s) - 1:
+                return False
+    return depth == 0
+
+
 def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
     """Return `(is_pure_outchat, has_sim_prefix)`.
 
     Returns `True` ONLY when the entire user message (optionally prefixed with
     `/sim `) consists strictly of one or more balanced parenthesized `(...)`
-    blocks separated only by whitespace. Any Sim-chat narration, dialogue,
-    internal thought `/.../`, or mixed `[Out-chat] + [Sim-chat]` text returns
-    `(False, False)` so the Stop hook keeps enforcing `commit_sim_turn`.
+    blocks separated only by whitespace (tolerating emoticons like `:)` inside
+    parentheses, while excluding bare double-wrapped `((...))` T3 host syntax).
+    Any Sim-chat narration, dialogue, internal thought `/.../`, or mixed
+    `[Out-chat] + [Sim-chat]` text returns `(False, False)` so the Stop hook
+    keeps enforcing `commit_sim_turn`.
     """
     s = text.strip()
     if not s:
@@ -255,9 +289,22 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
         has_sim_prefix = True
     if not s or not s.startswith("("):
         return False, False
+
+    # Strip inline emoticons like `:)` or `:(` inside the string before counting paren depth
+    cleaned = _strip_emoticons_safely(s).strip()
+    if not cleaned or not cleaned.startswith("("):
+        return False, False
+
+    # Bare double-wrapped `((...))` is canonical §7.3 T3 in-world command-attempt syntax,
+    # not a pure Out-chat admin command.
+    if cleaned.startswith("((") and cleaned.endswith("))"):
+        inner = cleaned[1:-1].strip()
+        if _is_balanced_single_group(cleaned) and _is_balanced_single_group(inner):
+            return False, False
+
     depth = 0
     blocks = 0
-    for ch in s:
+    for ch in cleaned:
         if ch == "(":
             if depth == 0:
                 blocks += 1
@@ -393,6 +440,8 @@ def handle_post_tool_use(event: dict[str, Any]) -> dict[str, Any]:
         state["last_write_tool"] = sim_tool
         if input_hash is not None:
             state["last_write_input_hash"] = input_hash
+            if sim_tool == "commit_sim_turn":
+                state["last_sim_commit_input_hash"] = input_hash
     elif sim_tool in READ_TOOLS:
         state["last_read_tool"] = sim_tool
         if input_hash is not None:
@@ -433,18 +482,29 @@ def handle_stop(event: dict[str, Any]) -> dict[str, Any]:
     if stripped.lower() == "/sim" and state.get("init_input_hash") == current_hash:
         return {}
 
-    if state.get("last_write_input_hash") == current_hash:
-        return {}
-
-    # Pure read-only `[Out-chat]` turns (`(...)` or `/sim (...)`) that queried sim-db
-    # (or initialized on `/sim (...)` such as `/sim (nạp)`) do not need a dummy write.
-    # All `[Sim-chat]` and mixed turns still strictly require a write (`commit_sim_turn`).
     is_pure_outchat, has_sim_prefix = _parse_pure_outchat_input(stripped)
     if is_pure_outchat:
+        if state.get("last_write_input_hash") == current_hash:
+            return {}
         if state.get("last_read_input_hash") == current_hash:
             return {}
         if has_sim_prefix and state.get("init_input_hash") == current_hash:
             return {}
+        return {
+            "decision": "continue",
+            "reason": STOP_CONTINUE_REASON,
+        }
+
+    # Sim-chat and mixed `(...) + Sim-chat` turns strictly require `commit_sim_turn`
+    # (having only called `apply_outchat_command` on a mixed turn is NOT enough!).
+    if state.get("last_sim_commit_input_hash") == current_hash:
+        return {}
+
+    if state.get("last_write_input_hash") == current_hash:
+        return {
+            "decision": "continue",
+            "reason": STOP_MIXED_CONTINUE_REASON,
+        }
 
     return {
         "decision": "continue",

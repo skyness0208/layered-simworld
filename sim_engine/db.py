@@ -65,6 +65,144 @@ VALID_PERMISSION_STATUSES = frozenset({"active", "revoked", "expired"})
 VALID_PERMISSION_ACTIONS = frozenset({"grant", "upsert", "revoke", "expire"})
 VALID_RULE_ACTIONS = frozenset({"upsert", "revoke"})
 VALID_ITEM_OPERATIONS = frozenset({"upsert", "use", "consume"})
+VALID_OPERATIONAL_STATES = frozenset(
+    {"operational", "damaged", "broken", "depleted", "sealed", "disabled", "deleted"}
+)
+_OPERATIONAL_STATE_ALIASES: dict[str, str] = {
+    "intact": "operational",
+    "good": "operational",
+    "working": "operational",
+    "ready": "operational",
+    "active": "operational",
+    "normal": "operational",
+    "usable": "operational",
+    "hoạt động": "operational",
+    "nguyên vẹn": "operational",
+    "còn dùng được": "operational",
+    "tốt": "operational",
+    "hư hại": "damaged",
+    "nứt": "damaged",
+    "cracked": "damaged",
+    "worn": "damaged",
+    "hỏng": "broken",
+    "bị hỏng": "broken",
+    "gãy": "broken",
+    "vỡ": "broken",
+    "destroyed": "broken",
+    "shattered": "broken",
+    "cạn": "depleted",
+    "hết": "depleted",
+    "đã hết": "depleted",
+    "empty": "depleted",
+    "consumed": "depleted",
+    "exhausted": "depleted",
+    "bị phong ấn": "sealed",
+    "phong ấn": "sealed",
+    "locked": "sealed",
+    "dormant": "sealed",
+    "vô hiệu": "disabled",
+    "inactive": "disabled",
+    "offline": "disabled",
+    "đã xóa": "deleted",
+    "removed": "deleted",
+}
+VALID_ACQUISITION_BASES = frozenset(
+    {
+        "crafted_or_manifested",
+        "world_consequence",
+        "neutral_minor_detail",
+        "outchat_premise",
+    }
+)
+OBSERVER_HOLDER_IDS = frozenset({"observer", "__observer__"})
+_DOMAIN_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"physics", "vật lý", "vat ly", "physical"}),
+    frozenset({"time", "thời gian", "thoi gian", "temporal"}),
+    frozenset({"space", "không gian", "khong gian", "spatial"}),
+    frozenset({"gravity", "trọng lực", "trong luc"}),
+    frozenset({"causality", "nhân quả", "nhan qua", "causal"}),
+    frozenset({"magic", "ma pháp", "ma phap", "phép thuật", "phep thuat", "tu tiên", "tu tien", "cultivation", "arcane"}),
+    frozenset({"memory", "ký ức", "ky uc", "memories", "mind", "tâm trí", "tam tri"}),
+    frozenset({"identity", "bản ngã", "ban nga", "bản sắc", "ban sac", "soul", "linh hồn", "linh hon"}),
+    frozenset({"reality", "thực tại", "thuc tai", "world", "thế giới", "the gioi"}),
+)
+_STANDARD_TIME_VALUES = frozenset(
+    {
+        "linear",
+        "standard",
+        "classical",
+        "minimal_default",
+        "default",
+        "tuyến tính",
+        "tuyen tinh",
+        "thời gian tuyến tính",
+        "thoi gian tuyen tinh",
+        "chuẩn",
+        "chuan",
+        "thông thường",
+        "thong thuong",
+        "bình thường",
+        "binh thuong",
+        "mặc định",
+        "mac dinh",
+        "cổ điển",
+        "co dien",
+        "",
+    }
+)
+_STANDARD_CAUSALITY_VALUES = _STANDARD_TIME_VALUES | frozenset(
+    {
+        "deterministic",
+        "nhân quả thông thường",
+        "nhan qua thong thuong",
+        "nhân quả tuyến tính",
+        "nhan qua tuyen tinh",
+        "tất định",
+    }
+)
+_STANDARD_SPACE_VALUES = frozenset(
+    {
+        "euclidean",
+        "euclid",
+        "standard",
+        "3d",
+        "3d chuẩn",
+        "không gian 3d",
+        "khong gian 3d",
+        "liên tục",
+        "lien tuc",
+        "classical",
+        "minimal_default",
+        "default",
+        "chuẩn",
+        "thông thường",
+        "bình thường",
+        "mặc định",
+        "cổ điển",
+        "",
+    }
+)
+_STANDARD_IDENTITY_VALUES = frozenset(
+    {
+        "singular",
+        "standard",
+        "unified",
+        "minimal_default",
+        "default",
+        "đơn nhất",
+        "don nhat",
+        "cá nhân",
+        "ca nhan",
+        "một bản ngã",
+        "mot ban nga",
+        "thống nhất",
+        "chuẩn",
+        "thông thường",
+        "bình thường",
+        "mặc định",
+        "",
+    }
+)
 VALID_RECORD_TYPES = frozenset({"memory", "knowledge"})
 VALID_EPISTEMIC_STATUSES = frozenset(
     {"confirmed", "unverified", "inferred", "unknown", "refuted"}
@@ -86,9 +224,11 @@ VALID_OUTCHAT_COMMANDS = frozenset(
     {
         "update_world",
         "set_world_ontology",
+        "reset_world",
         "create_entity",
         "upsert_entity",
         "edit_entity",
+        "delete_entity",
         "upsert_rule",
         "set_rule",
         "amend_rule",
@@ -99,9 +239,12 @@ VALID_OUTCHAT_COMMANDS = frozenset(
         "create_item",
         "upsert_item",
         "edit_item",
+        "delete_item",
         "upsert_relationship",
         "edit_relationship",
         "add_memory",
+        "edit_memory",
+        "refute_memory",
         "record_event",
         "upsert_thread",
         "add_thread",
@@ -113,8 +256,22 @@ VALID_OUTCHAT_COMMANDS = frozenset(
 )
 
 WORLD_UPDATE_KEYS = frozenset(
-    {"world_name", "description", "ontology_schema", "metadata"}
+    {
+        "world_name",
+        "description",
+        "ontology_schema",
+        "ontology_patch",
+        "metadata",
+        "metadata_patch",
+        "replace_ontology",
+        "replace_metadata",
+    }
 )
+RESET_WORLD_KEYS = frozenset(
+    {"world_name", "description", "ontology_schema", "metadata", "confirm"}
+)
+DELETE_ENTITY_KEYS = frozenset({"entity_id"})
+DELETE_ITEM_KEYS = frozenset({"item_id"})
 ENTITY_KEYS = frozenset(
     {
         "entity_id",
@@ -176,10 +333,19 @@ ITEM_KEYS = frozenset(
         "cost_or_depletion",
         "properties",
         "properties_json",
+        "acquisition_basis",
+        "acquisition_reason",
     }
 )
 ITEM_USAGE_KEYS = frozenset(
-    {"item_id", "consume_quantity", "quantity", "new_operational_state"}
+    {
+        "item_id",
+        "consume_quantity",
+        "quantity",
+        "new_operational_state",
+        "override_reason",
+        "access_basis",
+    }
 )
 MEMORY_KEYS = frozenset(
     {
@@ -234,9 +400,11 @@ SESSION_STATE_KEYS = frozenset(
     {"mode", "host_entity_id", "possession_mode", "session_meta"}
 )
 START_POSSESSION_KEYS = frozenset(
-    {"host_entity_id", "possession_mode", "session_meta"}
+    {"host_entity_id", "possession_mode", "session_meta", "implanted_memories"}
 )
-DETACH_POSSESSION_KEYS = frozenset({"return_mode", "mode", "session_meta"})
+DETACH_POSSESSION_KEYS = frozenset(
+    {"return_mode", "mode", "session_meta", "preserve_vessel_state"}
+)
 BATCH_UPDATE_KEYS = WORLD_UPDATE_KEYS | frozenset(
     {
         "entity_updates",
@@ -676,6 +844,73 @@ def _validate_list_of_dicts(value: Any, *, context: str) -> list[dict[str, Any]]
     return out
 
 
+def _normalize_operational_state(
+    raw_value: Any, *, default: str = "operational", context: str = "item"
+) -> str:
+    if raw_value is None:
+        return default
+    text = str(raw_value).strip()
+    if not text:
+        return default
+    lower = text.lower()
+    if lower in VALID_OPERATIONAL_STATES:
+        return lower
+    if lower in _OPERATIONAL_STATE_ALIASES:
+        return _OPERATIONAL_STATE_ALIASES[lower]
+    raise ValidationError(
+        f"Invalid operational_state '{raw_value}' in {context}. "
+        f"Must be one of {sorted(VALID_OPERATIONAL_STATES)} "
+        "(use 'properties' or 'access_conditions' for custom world-specific flavor states).",
+        details={
+            "operational_state": raw_value,
+            "valid_operational_states": sorted(VALID_OPERATIONAL_STATES),
+        },
+    )
+
+
+def _domains_match(rule_domain: str, domain_scope: str) -> bool:
+    """Match a rule domain against a comma-separated permission domain_scope,
+    handling case-insensitivity and common Vietnamese/English domain equivalents.
+    """
+    rd = rule_domain.strip().lower()
+    if not rd:
+        return False
+    allowed = {d.strip().lower() for d in domain_scope.split(",") if d.strip()}
+    if not allowed or allowed & {"*", "all", "global", "tất cả", "toàn bộ"}:
+        return True
+    if rd in allowed:
+        return True
+    for group in _DOMAIN_SYNONYM_GROUPS:
+        if rd in group and (allowed & group):
+            return True
+    # Substring fallback for composite labels like "gravity_physics" vs "physics"
+    for dom in allowed:
+        if len(dom) >= 3 and (dom in rd or rd in dom):
+            return True
+    return False
+
+
+def _is_meta_memory(tags: Any, source_basis: Any) -> bool:
+    """Return True strictly for upper-layer Meta knowledge (NOT normal in-world Out-chat memories)."""
+    if isinstance(tags, list):
+        for tag in tags:
+            if str(tag).strip().lower() == "meta":
+                return True
+    src = str(source_basis or "").strip().lower()
+    if not src:
+        return False
+    if src in {
+        "meta",
+        "outchat_meta",
+        "system_meta",
+        "t3_implanted_meta",
+        "outchat_command_execution",
+        "outchat_execution",
+    }:
+        return True
+    return "meta" in src
+
+
 def _strip_volatile_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         k: v for k, v in row.items() if k not in ("updated_at", "updated_at_revision")
@@ -692,6 +927,8 @@ def _has_meaningful_state_change(
     ):
         return True
     if before.get("memories_visibility") != after.get("memories_visibility"):
+        return True
+    if before.get("paradox_memories_visibility") != after.get("paradox_memories_visibility"):
         return True
     for table_key in (
         "world_rules",
@@ -922,14 +1159,37 @@ class SimEngineDB:
             r["memory_id"]: {
                 "visibility_status": r["visibility_status"],
                 "paradox_visible_to_json": r["paradox_visible_to_json"],
+                "record_type": r["record_type"],
+                "content": r["content"],
+                "epistemic_status": r["epistemic_status"],
+                "source_basis": r["source_basis"],
+                "tags_json": r["tags_json"],
             }
             for r in conn.execute(
                 """
-                SELECT m.memory_id, m.visibility_status, m.paradox_visible_to_json
+                SELECT m.memory_id, m.visibility_status, m.paradox_visible_to_json,
+                       m.record_type, m.content, m.epistemic_status, m.source_basis, m.tags_json
                 FROM memories_and_knowledge m
                 JOIN revisions rev ON rev.revision_id = m.created_at_revision
                 WHERE m.world_id = ? AND rev.status = 'active'
                 ORDER BY m.memory_id
+                """,
+                (world_id,),
+            ).fetchall()
+        }
+        paradox_memories_visibility = {
+            r["memory_id"]: {
+                "visibility_status": r["visibility_status"],
+                "paradox_visible_to_json": r["paradox_visible_to_json"],
+            }
+            for r in conn.execute(
+                """
+                SELECT memory_id, visibility_status, paradox_visible_to_json
+                FROM memories_and_knowledge
+                WHERE world_id = ?
+                  AND visibility_status = 'pruned_by_rollback'
+                  AND paradox_visible_to_json != '[]'
+                ORDER BY memory_id
                 """,
                 (world_id,),
             ).fetchall()
@@ -949,6 +1209,7 @@ class SimEngineDB:
             "relationships": relationships,
             "active_threads": threads,
             "memories_visibility": memories_visibility,
+            "paradox_memories_visibility": paradox_memories_visibility,
         }
 
     @staticmethod
@@ -967,6 +1228,7 @@ class SimEngineDB:
             "relationships",
             "active_threads",
             "memories_visibility",
+            "paradox_memories_visibility",
         ):
             b_tbl = before.get(table_key, {})
             a_tbl = after.get(table_key, {})
@@ -991,6 +1253,7 @@ class SimEngineDB:
             "relationships",
             "active_threads",
             "memories_visibility",
+            "paradox_memories_visibility",
         ):
             if table_key not in delta:
                 continue
@@ -1181,7 +1444,7 @@ class SimEngineDB:
             "SELECT entity_id, status FROM entities WHERE world_id = ? AND entity_id = ?",
             (world_id, entity_id),
         ).fetchone()
-        if row is None or row["status"] == "pruned_by_rollback":
+        if row is None or row["status"] in ("pruned_by_rollback", "deleted"):
             raise NotFoundError(
                 f"{role} entity '{entity_id}' does not exist in active world.",
                 details={"entity_id": entity_id, "role": role},
@@ -1196,6 +1459,7 @@ class SimEngineDB:
         data: dict[str, Any],
         now: str,
         context: str = "entity_updates",
+        from_sim: bool = False,
     ) -> str:
         _validate_dict_keys(data, ENTITY_KEYS, context=context)
         if data.get("state") is not None and not isinstance(data["state"], dict):
@@ -1277,16 +1541,75 @@ class SimEngineDB:
                 details={"entity_id": entity_id, "allowed_keys": sorted(ENTITY_KEYS)},
             )
         cur_state = {} if was_pruned else _loads(cur["state_json"], {})
+        if not isinstance(cur_state, dict):
+            cur_state = {}
+        had_t3_seal = bool(
+            cur_state.get("t3_implanted") is True
+            or cur_state.get("possession_mode") == "T3"
+            or cur_state.get("t3_implanted_meta_cutoff_revision")
+        )
+        cur_t3_cutoff = cur_state.get("t3_implanted_meta_cutoff_revision") or cur_state.get(
+            "implanted_meta_cutoff_revision"
+        )
+
+        # Guardrail: Sim-chat may NEVER tamper with or remove a T3 implant seal
+        if from_sim and had_t3_seal:
+            for candidate_map in (
+                data.get("state") if isinstance(data.get("state"), dict) else None,
+                _loads(data.get("state_json"), None)
+                if data.get("state_json") is not None
+                else None,
+                data.get("state_patch") if isinstance(data.get("state_patch"), dict) else None,
+            ):
+                if not isinstance(candidate_map, dict):
+                    continue
+                if "t3_implanted" in candidate_map and candidate_map["t3_implanted"] is not True:
+                    raise T3GuardrailError(
+                        f"Rejected: Sim-chat cannot clear or tamper with 't3_implanted' seal on entity '{entity_id}'.",
+                        details={"entity_id": entity_id},
+                    )
+                for c_key in (
+                    "t3_implanted_meta_cutoff_revision",
+                    "implanted_meta_cutoff_revision",
+                ):
+                    if c_key in candidate_map and cur_t3_cutoff and candidate_map[c_key] != cur_t3_cutoff:
+                        raise T3GuardrailError(
+                            f"Rejected: Sim-chat cannot alter '{c_key}' on T3 entity '{entity_id}'.",
+                            details={
+                                "entity_id": entity_id,
+                                "implanted_meta_cutoff_revision": cur_t3_cutoff,
+                            },
+                        )
+
         if data.get("state") is not None:
-            new_state = data["state"]
+            new_state = dict(data["state"])
         elif data.get("state_json") is not None:
-            new_state = _loads(data["state_json"], {})
+            loaded_st = _loads(data["state_json"], {})
+            new_state = dict(loaded_st) if isinstance(loaded_st, dict) else {}
         else:
-            new_state = cur_state
+            new_state = dict(cur_state)
         if data.get("state_patch") is not None:
             if not isinstance(new_state, dict):
                 new_state = {}
             new_state = {**new_state, **data["state_patch"]}
+
+        # Auto-preserve T3 implant seal across full state replacements
+        # (unless Out-chat explicitly passes t3_implanted=False to unseal)
+        explicit_outchat_unseal = (
+            not from_sim
+            and (
+                (isinstance(data.get("state"), dict) and data["state"].get("t3_implanted") is False)
+                or (
+                    isinstance(data.get("state_patch"), dict)
+                    and data["state_patch"].get("t3_implanted") is False
+                )
+            )
+        )
+        if had_t3_seal and not explicit_outchat_unseal:
+            if cur_state.get("t3_implanted") is True:
+                new_state["t3_implanted"] = True
+            if cur_t3_cutoff:
+                new_state["t3_implanted_meta_cutoff_revision"] = cur_t3_cutoff
 
         conn.execute(
             """
@@ -1458,7 +1781,11 @@ class SimEngineDB:
         default_priority_tier = (
             int(prev_row["priority_tier"])
             if prev_row is not None
-            else (10 if rule_kind == "outchat_premise" else 100)
+            else (
+                10
+                if rule_kind == "outchat_premise"
+                else (50 if rule_kind == "amendment" else 100)
+            )
         )
         priority_tier = _opt_int(
             data, "priority_tier", default_priority_tier, context=context
@@ -1511,6 +1838,7 @@ class SimEngineDB:
         data: dict[str, Any],
         now: str,
         context: str = "permissions",
+        from_sim: bool = False,
     ) -> str:
         _validate_dict_keys(data, PERMISSION_KEYS, context=context)
         action = _opt_str(data, "action", "grant").lower()
@@ -1527,6 +1855,17 @@ class SimEngineDB:
                     f"Permission '{action}' requires 'permission_id'."
                 )
             new_status = "revoked" if action == "revoke" else "expired"
+            if from_sim:
+                existing_perm = conn.execute(
+                    "SELECT effective_layer FROM permissions WHERE world_id = ? AND permission_id = ?",
+                    (world_id, permission_id),
+                ).fetchone()
+                if existing_perm is not None and existing_perm["effective_layer"] != "sim_only":
+                    raise PermissionDeniedError(
+                        f"Sim-chat cannot {action} permission '{permission_id}' at layer "
+                        f"'{existing_perm['effective_layer']}'; only 'sim_only' permissions may change in Sim-chat.",
+                        details={"permission_id": permission_id, "effective_layer": existing_perm["effective_layer"]},
+                    )
             res = conn.execute(
                 """
                 UPDATE permissions
@@ -1535,24 +1874,46 @@ class SimEngineDB:
                 """,
                 (new_status, revision_id, now, world_id, permission_id),
             )
-            if res.rowcount == 0:
-                raise NotFoundError(f"Permission '{permission_id}' not found.")
-            return str(permission_id)
+            if res.rowcount > 0:
+                return str(permission_id)
+            # Also check observer permissions stored in user_session_state.session_meta_json
+            if not from_sim:
+                sess = self._get_session_row(conn, world_id)
+                smeta = _loads(sess["session_meta_json"], {})
+                obs_perms = smeta.get("observer_permissions")
+                if isinstance(obs_perms, list):
+                    for item in obs_perms:
+                        if isinstance(item, dict) and item.get("permission_id") == permission_id:
+                            item["status"] = new_status
+                            item["updated_at_revision"] = revision_id
+                            item["updated_at"] = now
+                            conn.execute(
+                                "UPDATE user_session_state SET session_meta_json = ?, updated_at_revision = ?, updated_at = ? WHERE world_id = ?",
+                                (_dumps(smeta), revision_id, now, world_id),
+                            )
+                            return str(permission_id)
+            raise NotFoundError(f"Permission '{permission_id}' not found.")
 
         permission_id = data.get("permission_id") or _new_id("perm")
         holder_entity_id = data.get("holder_entity_id")
         if not holder_entity_id:
             raise ValidationError("Permission requires 'holder_entity_id'.")
-        self._require_active_entity_exists(
-            conn,
-            world_id=world_id,
-            entity_id=str(holder_entity_id),
-            role="holder_entity_id",
-        )
+        holder_str = str(holder_entity_id).strip()
+        is_observer_holder = holder_str.lower() in OBSERVER_HOLDER_IDS
+        if from_sim and is_observer_holder:
+            raise PermissionDeniedError(
+                "Sim-chat cannot grant or alter observer permissions; use apply_outchat_command."
+            )
         effective_layer = _opt_str(data, "effective_layer", "sim_only")
         if effective_layer not in VALID_PERMISSION_LAYERS:
             raise ValidationError(
                 f"Invalid effective_layer '{effective_layer}'. Must be one of {sorted(VALID_PERMISSION_LAYERS)}."
+            )
+        if from_sim and effective_layer != "sim_only":
+            raise PermissionDeniedError(
+                f"Sim-chat can only grant/update 'sim_only' permissions (got '{effective_layer}'). "
+                "Higher layers require apply_outchat_command.",
+                details={"effective_layer": effective_layer},
             )
         status = _opt_str(data, "status", "active")
         if status not in VALID_PERMISSION_STATUSES:
@@ -1564,10 +1925,67 @@ class SimEngineDB:
         conditions = _to_text_or_json(data.get("conditions", ""))
         limits = _to_text_or_json(data.get("limits", ""))
 
+        if is_observer_holder:
+            sess = self._get_session_row(conn, world_id)
+            smeta = _loads(sess["session_meta_json"], {})
+            if not isinstance(smeta, dict):
+                smeta = {}
+            obs_perms = smeta.get("observer_permissions")
+            if not isinstance(obs_perms, list):
+                obs_perms = []
+            record = {
+                "permission_id": permission_id,
+                "world_id": world_id,
+                "holder_entity_id": "__observer__",
+                "holder_type": "observer",
+                "target_scope": target_scope,
+                "domain_scope": domain_scope,
+                "conditions": conditions,
+                "limits": limits,
+                "effective_layer": effective_layer,
+                "status": status,
+                "granted_at_revision": revision_id,
+                "updated_at_revision": revision_id,
+                "created_at": now,
+                "updated_at": now,
+            }
+            replaced = False
+            for idx, existing_obs in enumerate(obs_perms):
+                if isinstance(existing_obs, dict) and existing_obs.get("permission_id") == permission_id:
+                    record["granted_at_revision"] = existing_obs.get("granted_at_revision", revision_id)
+                    record["created_at"] = existing_obs.get("created_at", now)
+                    obs_perms[idx] = record
+                    replaced = True
+                    break
+            if not replaced:
+                obs_perms.append(record)
+            smeta["observer_permissions"] = obs_perms
+            conn.execute(
+                """
+                UPDATE user_session_state
+                SET session_meta_json = ?, updated_at_revision = ?, updated_at = ?
+                WHERE world_id = ?
+                """,
+                (_dumps(smeta), revision_id, now, world_id),
+            )
+            return permission_id
+
+        self._require_active_entity_exists(
+            conn,
+            world_id=world_id,
+            entity_id=holder_str,
+            role="holder_entity_id",
+        )
+
         existing = conn.execute(
             "SELECT * FROM permissions WHERE world_id = ? AND permission_id = ?",
             (world_id, permission_id),
         ).fetchone()
+        if existing is not None and from_sim and existing["effective_layer"] != "sim_only":
+            raise PermissionDeniedError(
+                f"Sim-chat cannot modify permission '{permission_id}' at layer '{existing['effective_layer']}'.",
+                details={"permission_id": permission_id, "effective_layer": existing["effective_layer"]},
+            )
         if existing is None:
             conn.execute(
                 """
@@ -1580,7 +1998,7 @@ class SimEngineDB:
                 (
                     permission_id,
                     world_id,
-                    holder_entity_id,
+                    holder_str,
                     target_scope,
                     domain_scope,
                     conditions,
@@ -1603,7 +2021,7 @@ class SimEngineDB:
                 WHERE world_id = ? AND permission_id = ?
                 """,
                 (
-                    holder_entity_id,
+                    holder_str,
                     target_scope,
                     domain_scope,
                     conditions,
@@ -1618,6 +2036,21 @@ class SimEngineDB:
             )
         return permission_id
 
+    def _has_active_outchat_premise(
+        self, conn: sqlite3.Connection, world_id: str
+    ) -> bool:
+        r_row = conn.execute(
+            "SELECT 1 FROM world_rules WHERE world_id = ? AND status = 'active' AND rule_kind = 'outchat_premise' LIMIT 1",
+            (world_id,),
+        ).fetchone()
+        if r_row is not None:
+            return True
+        t_row = conn.execute(
+            "SELECT 1 FROM active_threads WHERE world_id = ? AND status = 'active' AND thread_kind = 'outchat_premise' LIMIT 1",
+            (world_id,),
+        ).fetchone()
+        return t_row is not None
+
     def _upsert_item(
         self,
         conn: sqlite3.Connection,
@@ -1628,6 +2061,7 @@ class SimEngineDB:
         now: str,
         allowed_keys: frozenset[str] = ITEM_KEYS,
         context: str = "item_updates",
+        from_sim: bool = False,
     ) -> str:
         _validate_dict_keys(data, allowed_keys, context=context)
         if data.get("properties") is not None and not isinstance(data["properties"], dict):
@@ -1635,6 +2069,30 @@ class SimEngineDB:
                 f"{context} 'properties' must be a JSON object (dict).",
                 details={"context": context},
             )
+        acq_basis = data.get("acquisition_basis")
+        acq_reason = data.get("acquisition_reason")
+        if acq_basis is not None:
+            acq_basis_str = str(acq_basis).strip().lower()
+            if acq_basis_str not in VALID_ACQUISITION_BASES:
+                raise ValidationError(
+                    f"Invalid acquisition_basis '{acq_basis}' in {context}. "
+                    f"Must be one of {sorted(VALID_ACQUISITION_BASES)}.",
+                    details={
+                        "acquisition_basis": acq_basis,
+                        "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
+                    },
+                )
+            if acq_basis_str == "outchat_premise" and not self._has_active_outchat_premise(
+                conn, world_id
+            ):
+                raise PermissionDeniedError(
+                    "Rejected: acquisition_basis='outchat_premise' claimed in Sim-chat, "
+                    "but no active Out-chat premise exists in this world.",
+                    details={"acquisition_basis": acq_basis_str},
+                )
+        else:
+            acq_basis_str = None
+
         item_id = data.get("item_id") or _new_id("item")
         existing = conn.execute(
             "SELECT * FROM items_and_resources WHERE world_id = ? AND item_id = ?",
@@ -1644,11 +2102,22 @@ class SimEngineDB:
             name = data.get("name")
             if not name:
                 raise ValidationError(f"Item '{item_id}' requires 'name' when created.")
+            op_state = _normalize_operational_state(
+                data.get("operational_state"), default="operational", context=context
+            )
             props = (
-                data["properties"]
+                dict(data["properties"])
                 if data.get("properties") is not None
                 else _loads(data.get("properties_json"), {})
             )
+            if not isinstance(props, dict):
+                props = {}
+            if acq_basis_str or acq_reason:
+                props["_acquisition"] = {
+                    "basis": acq_basis_str or ("sim_unspecified" if from_sim else "outchat"),
+                    "reason": str(acq_reason or ""),
+                    "revision_id": revision_id,
+                }
             conn.execute(
                 """
                 INSERT INTO items_and_resources (
@@ -1665,7 +2134,7 @@ class SimEngineDB:
                     _opt_str(data, "item_kind", "object"),
                     data.get("owner_or_holder"),
                     _opt_str(data, "location_ref", ""),
-                    _opt_str(data, "operational_state", "operational"),
+                    op_state,
                     _opt_float(data, "quantity", 1.0, context=context),
                     _to_text_or_json(data.get("access_conditions", "")),
                     _to_text_or_json(data.get("cost_or_depletion", "")),
@@ -1689,11 +2158,33 @@ class SimEngineDB:
                 details={"item_id": item_id, "allowed_keys": sorted(allowed_keys)},
             )
         cur = dict(existing)
+        if from_sim and cur["operational_state"] == "deleted":
+            raise InvalidItemError(
+                f"Cannot update deleted item '{item_id}' in Sim-chat.",
+                details={"item_id": item_id, "reason": "deleted"},
+            )
+        op_state = (
+            _normalize_operational_state(
+                data.get("operational_state"),
+                default=cur["operational_state"],
+                context=context,
+            )
+            if "operational_state" in data and data.get("operational_state") is not None
+            else cur["operational_state"]
+        )
         props = (
-            data["properties"]
+            dict(data["properties"])
             if data.get("properties") is not None
             else _loads(data.get("properties_json"), _loads(cur["properties_json"], {}))
         )
+        if not isinstance(props, dict):
+            props = {}
+        if acq_basis_str or acq_reason:
+            props["_acquisition"] = {
+                "basis": acq_basis_str or ("sim_unspecified" if from_sim else "outchat"),
+                "reason": str(acq_reason or ""),
+                "revision_id": revision_id,
+            }
         conn.execute(
             """
             UPDATE items_and_resources
@@ -1717,7 +2208,7 @@ class SimEngineDB:
                 if "owner_or_holder" in data
                 else cur["owner_or_holder"],
                 _opt_str(data, "location_ref", cur["location_ref"]),
-                _opt_str(data, "operational_state", cur["operational_state"]),
+                op_state,
                 _opt_float(data, "quantity", float(cur["quantity"]), context=context),
                 _to_text_or_json(data["access_conditions"])
                 if data.get("access_conditions") is not None
@@ -1744,6 +2235,7 @@ class SimEngineDB:
         now: str,
         allowed_keys: frozenset[str] = ITEM_USAGE_KEYS,
         context: str = "item_usages",
+        actor_entity_id: str | None = None,
     ) -> dict[str, Any]:
         _validate_dict_keys(usage, allowed_keys, context=context)
         item_id = usage.get("item_id")
@@ -1759,16 +2251,10 @@ class SimEngineDB:
                 details={"item_id": item_id, "reason": "not_found"},
             )
         cur = dict(row)
-        if cur["operational_state"] != "operational":
+        if cur["operational_state"] == "deleted":
             raise InvalidItemError(
-                f"Cannot use/consume item '{item_id}' ({cur['name']}): "
-                f"operational_state is '{cur['operational_state']}' (must be 'operational').",
-                details={
-                    "item_id": item_id,
-                    "name": cur["name"],
-                    "operational_state": cur["operational_state"],
-                    "reason": "not_operational",
-                },
+                f"Cannot use/consume item '{item_id}' ({cur['name']}): item was deleted.",
+                details={"item_id": item_id, "reason": "deleted"},
             )
         raw_qty = (
             usage["consume_quantity"]
@@ -1785,6 +2271,22 @@ class SimEngineDB:
                 f"consume_quantity for item '{item_id}' cannot be negative.",
                 details={"item_id": item_id, "consume_quantity": consume_qty},
             )
+        override_reason = _opt_str(usage, "override_reason", "").strip()
+        if cur["operational_state"] not in ("operational", "damaged"):
+            # Allow non-consumptive physical reuse (e.g., broken sword hilt, empty bottle)
+            # ONLY when caller explicitly provides `override_reason` and `consume_quantity == 0`.
+            if not (override_reason and consume_qty == 0.0):
+                raise InvalidItemError(
+                    f"Cannot use/consume item '{item_id}' ({cur['name']}): "
+                    f"operational_state is '{cur['operational_state']}' (must be 'operational' or 'damaged'; "
+                    "for non-consumptive physical reuse of a broken/depleted/sealed object, pass 'override_reason' with consume_quantity=0).",
+                    details={
+                        "item_id": item_id,
+                        "name": cur["name"],
+                        "operational_state": cur["operational_state"],
+                        "reason": "not_operational",
+                    },
+                )
         new_qty = float(cur["quantity"]) - consume_qty
         if consume_qty > 0 and new_qty < -1e-9:
             raise InvalidItemError(
@@ -1799,11 +2301,31 @@ class SimEngineDB:
             )
         new_qty = max(0.0, new_qty)
         if usage.get("new_operational_state"):
-            new_state = str(usage["new_operational_state"])
+            new_state = _normalize_operational_state(
+                usage["new_operational_state"],
+                default=cur["operational_state"],
+                context=context,
+            )
         elif consume_qty > 0 and new_qty <= 0.0:
             new_state = "depleted"
         else:
             new_state = cur["operational_state"]
+
+        # Transparent remote-access check (NEVER false-blocks undeclared world powers)
+        access_basis = _opt_str(usage, "access_basis", "").strip()
+        remote_access_note: str | None = None
+        if actor_entity_id and cur.get("owner_or_holder") != actor_entity_id:
+            actor_row = conn.execute(
+                "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, actor_entity_id),
+            ).fetchone()
+            actor_loc = str(actor_row["location_ref"] or "") if actor_row else ""
+            item_loc = str(cur.get("location_ref") or "")
+            if actor_loc and item_loc and actor_loc != item_loc:
+                remote_access_note = (
+                    f"Item '{item_id}' is at '{item_loc}' (holder={cur.get('owner_or_holder')}) "
+                    f"while actor '{actor_entity_id}' is at '{actor_loc}'."
+                )
 
         conn.execute(
             """
@@ -1816,12 +2338,23 @@ class SimEngineDB:
             """,
             (new_qty, new_state, revision_id, now, world_id, item_id),
         )
-        return {
+        result_obj: dict[str, Any] = {
             "item_id": item_id,
             "previous_quantity": cur["quantity"],
             "new_quantity": new_qty,
             "operational_state": new_state,
         }
+        if override_reason:
+            result_obj["override_reason"] = override_reason
+        if access_basis:
+            result_obj["access_basis"] = access_basis
+        if remote_access_note:
+            result_obj["remote_access_note"] = remote_access_note
+        if cur.get("access_conditions"):
+            result_obj["access_conditions"] = cur["access_conditions"]
+        if cur.get("cost_or_depletion"):
+            result_obj["cost_or_depletion"] = cur["cost_or_depletion"]
+        return result_obj
 
     def _insert_memory(
         self,
@@ -1915,6 +2448,129 @@ class SimEngineDB:
                 owner_entity_id=owner_entity_id,
                 record_type=record_type,
                 content=str(content),
+                source_basis=source_basis,
+                tags=tags,
+            )
+        return memory_id
+
+    def _edit_memory(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "memory_updates",
+        allow_system_visibility: bool = True,
+    ) -> str:
+        _validate_dict_keys(data, MEMORY_KEYS, context=context)
+        memory_id = data.get("memory_id")
+        if not memory_id or not isinstance(memory_id, str):
+            raise ValidationError(f"{context} requires existing 'memory_id'.")
+        row = conn.execute(
+            "SELECT * FROM memories_and_knowledge WHERE world_id = ? AND memory_id = ?",
+            (world_id, memory_id),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Memory '{memory_id}' does not exist.",
+                details={"memory_id": memory_id},
+            )
+        cur = dict(row)
+        has_effective = any(k != "memory_id" and v is not None for k, v in data.items())
+        if not has_effective:
+            raise ValidationError(
+                f"Memory update for '{memory_id}' provides no fields to update.",
+                details={"memory_id": memory_id},
+            )
+        if data.get("owner_entity_id") is not None and data["owner_entity_id"] != cur["owner_entity_id"]:
+            self._require_active_entity_exists(
+                conn,
+                world_id=world_id,
+                entity_id=str(data["owner_entity_id"]),
+                role="owner_entity_id",
+            )
+            owner_entity_id = str(data["owner_entity_id"])
+        else:
+            owner_entity_id = cur["owner_entity_id"]
+        record_type = _opt_str(data, "record_type", cur["record_type"])
+        if record_type not in VALID_RECORD_TYPES:
+            raise ValidationError(f"Invalid record_type '{record_type}'.")
+        epistemic_status = _opt_str(data, "epistemic_status", cur["epistemic_status"])
+        if epistemic_status not in VALID_EPISTEMIC_STATUSES:
+            raise ValidationError(f"Invalid epistemic_status '{epistemic_status}'.")
+        content = _opt_str(data, "content", cur["content"])
+        if not content:
+            raise ValidationError("Memory 'content' cannot be empty.")
+        source_basis = (
+            _opt_str(data, "source_basis", "")
+            if "source_basis" in data and data["source_basis"] is not None
+            else cur["source_basis"]
+        )
+        if data.get("tags") is not None:
+            if not isinstance(data["tags"], list):
+                raise ValidationError("Memory 'tags' must be a list of strings.")
+            tags = data["tags"]
+        else:
+            tags = _loads(cur["tags_json"], [])
+        visibility_status = _opt_str(data, "visibility_status", cur["visibility_status"])
+        if visibility_status not in VALID_MEMORY_VISIBILITIES:
+            raise ValidationError(f"Invalid visibility_status '{visibility_status}'.")
+        if data.get("paradox_visible_to") is not None:
+            if not isinstance(data["paradox_visible_to"], list):
+                raise ValidationError("'paradox_visible_to' must be a list of entity IDs.")
+            paradox_list = data["paradox_visible_to"]
+        else:
+            paradox_list = _loads(cur["paradox_visible_to_json"], [])
+
+        if not allow_system_visibility:
+            if visibility_status != cur["visibility_status"]:
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot change memory visibility_status to '{visibility_status}'."
+                )
+            if data.get("paradox_visible_to") is not None:
+                raise PermissionDeniedError(
+                    "Sim-chat cannot alter 'paradox_visible_to'."
+                )
+
+        conn.execute(
+            """
+            UPDATE memories_and_knowledge
+            SET owner_entity_id = ?, record_type = ?, content = ?,
+                epistemic_status = ?, source_basis = ?, tags_json = ?,
+                visibility_status = ?, paradox_visible_to_json = ?, updated_at = ?
+            WHERE world_id = ? AND memory_id = ?
+            """,
+            (
+                owner_entity_id,
+                record_type,
+                content,
+                epistemic_status,
+                source_basis,
+                _dumps(tags),
+                visibility_status,
+                _dumps(paradox_list),
+                now,
+                world_id,
+                memory_id,
+            ),
+        )
+        self._remove_memory_fts(conn, memory_id)
+        rev_row = conn.execute(
+            "SELECT status FROM revisions WHERE revision_id = ?",
+            (cur["created_at_revision"],),
+        ).fetchone()
+        if (
+            rev_row is not None
+            and rev_row["status"] == "active"
+            and visibility_status == "active"
+        ):
+            self._index_memory_fts(
+                conn,
+                memory_id=memory_id,
+                owner_entity_id=owner_entity_id,
+                record_type=record_type,
+                content=content,
                 source_basis=source_basis,
                 tags=tags,
             )
@@ -2373,6 +3029,40 @@ class SimEngineDB:
                         },
                     )
 
+    def _lookup_existing_target_rule(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        rule_update: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        if rule_update.get("rule_id"):
+            r = conn.execute(
+                "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
+                (world_id, str(rule_update["rule_id"])),
+            ).fetchone()
+            if r is not None:
+                return dict(r)
+        if rule_update.get("supersedes_rule_id"):
+            r = conn.execute(
+                "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
+                (world_id, str(rule_update["supersedes_rule_id"])),
+            ).fetchone()
+            if r is not None:
+                return dict(r)
+        if rule_update.get("rule_key"):
+            r = conn.execute(
+                """
+                SELECT * FROM world_rules
+                WHERE world_id = ? AND rule_key = ? AND status = 'active'
+                ORDER BY rule_version DESC LIMIT 1
+                """,
+                (world_id, str(rule_update["rule_key"])),
+            ).fetchone()
+            if r is not None:
+                return dict(r)
+        return None
+
     def _validate_sim_rule_permission(
         self,
         conn: sqlite3.Connection,
@@ -2381,15 +3071,34 @@ class SimEngineDB:
         rule_update: dict[str, Any],
         turn_permission_id: str | None,
         turn_actor_entity_id: str | None,
+        for_ontology: bool = False,
     ) -> dict[str, Any]:
         if rule_update.get("rule_kind") == "outchat_premise":
             raise PermissionDeniedError(
                 "Sim-chat cannot create or modify 'outchat_premise' rules; use apply_outchat_command."
             )
+        existing_target = (
+            None
+            if for_ontology
+            else self._lookup_existing_target_rule(
+                conn, world_id=world_id, rule_update=rule_update
+            )
+        )
+        if existing_target is not None and existing_target.get("rule_kind") == "outchat_premise":
+            raise PermissionDeniedError(
+                f"Sim-chat cannot revoke or supersede existing 'outchat_premise' rule "
+                f"'{existing_target.get('rule_key') or existing_target.get('rule_id')}'; "
+                "only Out-chat may revoke or alter an Out-chat premise.",
+                details={
+                    "rule_id": existing_target.get("rule_id"),
+                    "rule_key": existing_target.get("rule_key"),
+                    "rule_kind": "outchat_premise",
+                },
+            )
         perm_id = rule_update.get("permission_id") or turn_permission_id
         if not perm_id:
             raise PermissionDeniedError(
-                "Sim-chat cannot modify world_rules without a valid 'permission_id' "
+                "Sim-chat cannot modify world_rules or ontology without a valid 'permission_id' "
                 "at effective_layer 'sim_reality_edit_granted'.",
                 details={"rule_key": rule_update.get("rule_key")},
             )
@@ -2411,15 +3120,31 @@ class SimEngineDB:
         if perm["effective_layer"] != "sim_reality_edit_granted":
             raise PermissionDeniedError(
                 f"Permission '{perm_id}' has effective_layer='{perm['effective_layer']}', "
-                "which is not allowed for Sim-chat world_rules edits "
+                "which is not allowed for Sim-chat world_rules/ontology edits "
                 "(requires 'sim_reality_edit_granted').",
                 details={
                     "permission_id": perm_id,
                     "effective_layer": perm["effective_layer"],
                 },
             )
+        # Verify holder entity is still active and explicitly matches acting entity
+        self._require_active_entity_exists(
+            conn,
+            world_id=world_id,
+            entity_id=str(perm["holder_entity_id"]),
+            role="permission.holder_entity_id",
+        )
         actor_id = rule_update.get("actor_entity_id") or turn_actor_entity_id
-        if actor_id and perm["holder_entity_id"] != actor_id:
+        if not actor_id:
+            raise PermissionDeniedError(
+                f"Sim-chat rule/ontology edit with permission '{perm_id}' requires "
+                "'actor_entity_id' matching permission holder.",
+                details={
+                    "permission_id": perm_id,
+                    "holder_entity_id": perm["holder_entity_id"],
+                },
+            )
+        if perm["holder_entity_id"] != actor_id:
             raise PermissionDeniedError(
                 f"Permission '{perm_id}' belongs to '{perm['holder_entity_id']}', "
                 f"not actor '{actor_id}'.",
@@ -2432,42 +3157,82 @@ class SimEngineDB:
 
         # Target scope check
         target_scope = str(perm["target_scope"]).strip()
-        rule_key = str(rule_update.get("rule_key") or "")
-        rule_id = str(rule_update.get("rule_id") or "")
-        wildcard_targets = {"*", "all", "global", "world_rules", "rules"}
-        if target_scope not in wildcard_targets:
-            allowed_targets = {t.strip() for t in target_scope.split(",") if t.strip()}
-            candidates = {x for x in (rule_key, f"rule:{rule_key}", rule_id, f"rule:{rule_id}") if x}
-            if not (allowed_targets & candidates):
-                raise PermissionDeniedError(
-                    f"Permission '{perm_id}' target_scope='{target_scope}' does not cover "
-                    f"rule '{rule_key or rule_id}'.",
-                    details={
-                        "permission_id": perm_id,
-                        "target_scope": target_scope,
-                        "rule_key": rule_key,
-                        "rule_id": rule_id,
-                    },
-                )
+        if for_ontology:
+            wildcard_ont = {"*", "all", "global", "ontology", "world_ontology", "world_rules", "rules"}
+            if target_scope.lower() not in wildcard_ont:
+                allowed_targets = {t.strip().lower() for t in target_scope.split(",") if t.strip()}
+                if not (allowed_targets & {"ontology", "world_ontology", "*"}):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' target_scope='{target_scope}' does not cover world ontology.",
+                        details={"permission_id": perm_id, "target_scope": target_scope},
+                    )
+        else:
+            rule_key = str(rule_update.get("rule_key") or (existing_target or {}).get("rule_key") or "")
+            rule_id = str(rule_update.get("rule_id") or (existing_target or {}).get("rule_id") or "")
+            wildcard_targets = {"*", "all", "global", "world_rules", "rules"}
+            if target_scope.lower() not in wildcard_targets:
+                allowed_targets = {t.strip().lower() for t in target_scope.split(",") if t.strip()}
+                candidates = {
+                    x.lower()
+                    for x in (rule_key, f"rule:{rule_key}", rule_id, f"rule:{rule_id}")
+                    if x
+                }
+                if not (allowed_targets & candidates):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' target_scope='{target_scope}' does not cover "
+                        f"rule '{rule_key or rule_id}'.",
+                        details={
+                            "permission_id": perm_id,
+                            "target_scope": target_scope,
+                            "rule_key": rule_key,
+                            "rule_id": rule_id,
+                        },
+                    )
 
-        # Domain scope check
+        # Domain scope check (strict when restricted, with Vietnamese/English synonym support)
         domain_scope = str(perm["domain_scope"]).strip()
-        scope_obj = rule_update.get("scope") if isinstance(rule_update.get("scope"), dict) else {}
-        rule_domain = rule_update.get("domain") or scope_obj.get("domain")
-        if (
-            domain_scope not in {"", "*", "all", "global"}
-            and rule_domain
-            and str(rule_domain) not in {d.strip() for d in domain_scope.split(",") if d.strip()}
-        ):
-            raise PermissionDeniedError(
-                f"Permission '{perm_id}' domain_scope='{domain_scope}' does not cover "
-                f"domain '{rule_domain}'.",
-                details={
-                    "permission_id": perm_id,
-                    "domain_scope": domain_scope,
-                    "domain": rule_domain,
-                },
+        if domain_scope.lower() not in {"", "*", "all", "global", "tất cả", "toàn bộ"}:
+            scope_obj = rule_update.get("scope") if isinstance(rule_update.get("scope"), dict) else {}
+            existing_scope = (
+                _loads(existing_target.get("scope_json"), {})
+                if existing_target is not None
+                else {}
             )
+            rule_domain = (
+                rule_update.get("domain")
+                or scope_obj.get("domain")
+                or (existing_scope.get("domain") if isinstance(existing_scope, dict) else None)
+            )
+            if for_ontology and not rule_domain:
+                # Derive domain hints from ontology keys (e.g., time_model -> time)
+                ont_keys = list(rule_update.keys())
+                matched_any = any(_domains_match(k.replace("_model", ""), domain_scope) for k in ont_keys)
+                if not matched_any:
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' domain_scope='{domain_scope}' does not cover "
+                        f"ontology_patch keys {ont_keys}.",
+                        details={"permission_id": perm_id, "domain_scope": domain_scope},
+                    )
+            else:
+                if not rule_domain:
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' is restricted to domain_scope='{domain_scope}'; "
+                        "specify matching 'domain' or scope.domain on the rule update.",
+                        details={
+                            "permission_id": perm_id,
+                            "domain_scope": domain_scope,
+                        },
+                    )
+                if not _domains_match(str(rule_domain), domain_scope):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' domain_scope='{domain_scope}' does not cover "
+                        f"domain '{rule_domain}'.",
+                        details={
+                            "permission_id": perm_id,
+                            "domain_scope": domain_scope,
+                            "domain": rule_domain,
+                        },
+                    )
         return perm
 
     # ------------------------------------------------------------------
@@ -2680,19 +3445,28 @@ class SimEngineDB:
         permission_id: str | None = None,
         executes_outchat_command: bool = False,
         outchat_commands: list[dict[str, Any]] | None = None,
+        world_time: Any = None,
+        world_metadata_patch: dict[str, Any] | None = None,
+        ontology_patch: dict[str, Any] | None = None,
         entity_updates: list[dict[str, Any]] | None = None,
         item_updates: list[dict[str, Any]] | None = None,
         item_usages: list[dict[str, Any]] | None = None,
         item_consumptions: list[dict[str, Any]] | None = None,
         memories: list[dict[str, Any]] | None = None,
+        memory_updates: list[dict[str, Any]] | None = None,
         relationships: list[dict[str, Any]] | None = None,
         events: list[dict[str, Any]] | None = None,
         thread_updates: list[dict[str, Any]] | None = None,
         rule_updates: list[dict[str, Any]] | None = None,
+        permission_updates: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         outchat_cmd_list = _validate_list_of_dicts(
             outchat_commands, context="outchat_commands"
         )
+        if world_metadata_patch is not None and not isinstance(world_metadata_patch, dict):
+            raise ValidationError("world_metadata_patch must be a JSON object (dict).")
+        if ontology_patch is not None and not isinstance(ontology_patch, dict):
+            raise ValidationError("ontology_patch must be a JSON object (dict).")
         entity_list = _validate_list_of_dicts(entity_updates, context="entity_updates")
         item_list = _validate_list_of_dicts(item_updates, context="item_updates")
         usage_list = _validate_list_of_dicts(item_usages, context="item_usages")
@@ -2700,10 +3474,16 @@ class SimEngineDB:
             item_consumptions, context="item_consumptions"
         )
         memory_list = _validate_list_of_dicts(memories, context="memories")
+        memory_edit_list = _validate_list_of_dicts(
+            memory_updates, context="memory_updates"
+        )
         rel_list = _validate_list_of_dicts(relationships, context="relationships")
         event_list = _validate_list_of_dicts(events, context="events")
         thread_list = _validate_list_of_dicts(thread_updates, context="thread_updates")
         rule_list = _validate_list_of_dicts(rule_updates, context="rule_updates")
+        perm_list = _validate_list_of_dicts(
+            permission_updates, context="permission_updates"
+        )
 
         with self._open_db(conversation_id, must_exist=True) as conn:
             with self._transaction(conn):
@@ -2735,7 +3515,7 @@ class SimEngineDB:
                     rule_updates=rule_list,
                 )
 
-                # Guardrail 2: Strict permission check for any world_rules modification in Sim-chat
+                # Guardrail 2: Strict permission check for any world_rules or ontology modification in Sim-chat
                 validated_rule_perms: list[tuple[dict[str, Any], dict[str, Any]]] = []
                 for ru in rule_list:
                     perm = self._validate_sim_rule_permission(
@@ -2746,6 +3526,45 @@ class SimEngineDB:
                         turn_actor_entity_id=actor_entity_id,
                     )
                     validated_rule_perms.append((ru, perm))
+
+                if ontology_patch:
+                    self._validate_sim_rule_permission(
+                        conn,
+                        world_id=world_id,
+                        rule_update=ontology_patch,
+                        turn_permission_id=permission_id,
+                        turn_actor_entity_id=actor_entity_id,
+                        for_ontology=True,
+                    )
+
+                # Guardrail 2b: Protect outchat_premise threads from creation or pruning in Sim-chat
+                # (progress description edits and status='resolved' when fulfilled remain allowed)
+                for th in thread_list:
+                    th_id = th.get("thread_id")
+                    th_kind = th.get("thread_kind")
+                    th_status = str(th.get("status") or "").lower()
+                    existing_th = None
+                    if th_id:
+                        existing_th = conn.execute(
+                            "SELECT thread_kind, status FROM active_threads WHERE world_id = ? AND thread_id = ?",
+                            (world_id, str(th_id)),
+                        ).fetchone()
+                    if existing_th is None:
+                        if th_kind == "outchat_premise":
+                            raise PermissionDeniedError(
+                                "Sim-chat cannot create new 'outchat_premise' threads; use apply_outchat_command."
+                            )
+                    else:
+                        if existing_th["thread_kind"] == "outchat_premise":
+                            if th_status == "pruned":
+                                raise PermissionDeniedError(
+                                    f"Sim-chat cannot prune Out-chat premise thread '{th_id}'; "
+                                    "only progress notes or status='resolved' (when fulfilled) are allowed."
+                                )
+                            if th_kind is not None and th_kind != "outchat_premise":
+                                raise PermissionDeniedError(
+                                    f"Sim-chat cannot change thread_kind of Out-chat premise thread '{th_id}'."
+                                )
 
                 # Capture pre-commit state for deterministic delta tracking
                 before_state = self._capture_world_state(conn, world_id)
@@ -2760,6 +3579,31 @@ class SimEngineDB:
                     now=now,
                 )
 
+                # Natural Sim-chat world metadata / clock update (and gated ontology_patch)
+                world_meta_updated = False
+                if world_time is not None or world_metadata_patch or ontology_patch:
+                    cur_meta = _loads(world["metadata_json"], {})
+                    if not isinstance(cur_meta, dict):
+                        cur_meta = {}
+                    new_meta = dict(cur_meta)
+                    if world_metadata_patch:
+                        new_meta.update(world_metadata_patch)
+                    if world_time is not None:
+                        new_meta["world_time"] = world_time
+                    cur_ont = _loads(world["ontology_schema_json"], {})
+                    if not isinstance(cur_ont, dict):
+                        cur_ont = {}
+                    new_ont = {**cur_ont, **ontology_patch} if ontology_patch else cur_ont
+                    conn.execute(
+                        """
+                        UPDATE worlds
+                        SET metadata_json = ?, ontology_schema_json = ?, updated_at = ?
+                        WHERE world_id = ?
+                        """,
+                        (_dumps(new_meta), _dumps(new_ont), now, world_id),
+                    )
+                    world_meta_updated = True
+
                 applied_entities = [
                     self._upsert_entity(
                         conn,
@@ -2768,6 +3612,7 @@ class SimEngineDB:
                         data=e,
                         now=now,
                         context="entity_updates",
+                        from_sim=True,
                     )
                     for e in entity_list
                 ]
@@ -2784,6 +3629,7 @@ class SimEngineDB:
                             now=now,
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_usages",
+                            actor_entity_id=actor_entity_id,
                         )
                     )
                 for usage in consumption_list:
@@ -2796,6 +3642,7 @@ class SimEngineDB:
                             now=now,
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_consumptions",
+                            actor_entity_id=actor_entity_id,
                         )
                     )
 
@@ -2828,6 +3675,7 @@ class SimEngineDB:
                             now=now,
                             allowed_keys=ITEM_USAGE_KEYS | {"operation"},
                             context="item_updates",
+                            actor_entity_id=actor_entity_id,
                         )
                         applied_item_usages.append(res)
                         applied_items.append(res["item_id"])
@@ -2841,6 +3689,7 @@ class SimEngineDB:
                                 now=now,
                                 allowed_keys=ITEM_KEYS | {"operation"},
                                 context="item_updates",
+                                from_sim=True,
                             )
                         )
 
@@ -2856,6 +3705,19 @@ class SimEngineDB:
                         context="rule_updates",
                     )
                     for ru, perm in validated_rule_perms
+                ]
+
+                applied_permissions = [
+                    self._upsert_permission(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=pr,
+                        now=now,
+                        context="permission_updates",
+                        from_sim=True,
+                    )
+                    for pr in perm_list
                 ]
 
                 applied_relationships = [
@@ -2881,6 +3743,55 @@ class SimEngineDB:
                     )
                     for m in memory_list
                 ]
+                applied_memory_updates = [
+                    self._edit_memory(
+                        conn,
+                        world_id=world_id,
+                        data=mu,
+                        now=now,
+                        context="memory_updates",
+                        allow_system_visibility=False,
+                    )
+                    for mu in memory_edit_list
+                ]
+
+                # Mirror T2 host memories into persistent cross-host observer log in session_meta_json
+                if (
+                    session["mode"] == "possessing"
+                    and session["possession_mode"] == "T2"
+                    and session["host_entity_id"]
+                    and memory_list
+                ):
+                    t2_host = str(session["host_entity_id"])
+                    t2_new = [
+                        {
+                            "memory_id": applied_memories[idx],
+                            "host_entity_id": t2_host,
+                            "revision_id": new_rev_id,
+                            "content": str(m.get("content") or ""),
+                            "epistemic_status": _opt_str(m, "epistemic_status", "confirmed"),
+                        }
+                        for idx, m in enumerate(memory_list)
+                        if str(m.get("owner_entity_id") or "") == t2_host
+                    ]
+                    if t2_new:
+                        smeta = _loads(session["session_meta_json"], {})
+                        if not isinstance(smeta, dict):
+                            smeta = {}
+                        t2_log = smeta.get("t2_observer_memories")
+                        if not isinstance(t2_log, list):
+                            t2_log = []
+                        t2_log.extend(t2_new)
+                        smeta["t2_observer_memories"] = t2_log[-60:]
+                        conn.execute(
+                            """
+                            UPDATE user_session_state
+                            SET session_meta_json = ?, updated_at_revision = ?, updated_at = ?
+                            WHERE world_id = ?
+                            """,
+                            (_dumps(smeta), new_rev_id, now, world_id),
+                        )
+
                 applied_events = [
                     self._insert_event(
                         conn,
@@ -2917,12 +3828,15 @@ class SimEngineDB:
                     before_state=before_state,
                     payload_meta={
                         "actor_entity_id": actor_entity_id,
+                        "world_meta_updated": world_meta_updated,
                         "entity_ids": applied_entities,
                         "item_ids": applied_items,
                         "item_usages": applied_item_usages,
                         "rule_ids": applied_rules,
+                        "permission_ids": applied_permissions,
                         "relationship_ids": applied_relationships,
                         "memory_ids": applied_memories,
+                        "memory_update_ids": applied_memory_updates,
                         "event_ids": applied_events,
                         "thread_ids": applied_threads,
                     },
@@ -2935,12 +3849,15 @@ class SimEngineDB:
                 "seq_no": new_seq,
                 "snapshot_taken": took_snapshot,
                 "applied": {
+                    "world_meta_updated": world_meta_updated,
                     "entities": applied_entities,
                     "items": applied_items,
                     "item_usages": applied_item_usages,
                     "rules": applied_rules,
+                    "permissions": applied_permissions,
                     "relationships": applied_relationships,
                     "memories": applied_memories,
+                    "memory_updates": applied_memory_updates,
                     "events": applied_events,
                     "threads": applied_threads,
                 },
@@ -3046,6 +3963,11 @@ class SimEngineDB:
         item_list: list[dict[str, Any]] = []
         rel_list: list[dict[str, Any]] = []
         mem_list: list[dict[str, Any]] = []
+        mem_edit_list: list[dict[str, Any]] = []
+        delete_entity_ids: list[str] = []
+        delete_item_ids: list[str] = []
+        reset_world_payload: dict[str, Any] | None = None
+        preserve_vessel_state = False
         evt_list: list[dict[str, Any]] = []
         thr_list: list[dict[str, Any]] = []
         session_cfg: dict[str, Any] | None = None
@@ -3062,9 +3984,13 @@ class SimEngineDB:
                         "allowed_keys": sorted(WORLD_UPDATE_KEYS),
                     },
                 )
-            if command_type == "set_world_ontology" and payload.get("ontology_schema") is None:
+            if (
+                command_type == "set_world_ontology"
+                and payload.get("ontology_schema") is None
+                and payload.get("ontology_patch") is None
+            ):
                 raise ValidationError(
-                    "Out-chat command 'set_world_ontology' requires 'ontology_schema' in payload. "
+                    "Out-chat command 'set_world_ontology' requires 'ontology_schema' (or 'ontology_patch') in payload. "
                     f"Allowed keys: {sorted(WORLD_UPDATE_KEYS)}.",
                     details={
                         "command_type": command_type,
@@ -3072,11 +3998,23 @@ class SimEngineDB:
                         "allowed_keys": sorted(WORLD_UPDATE_KEYS),
                     },
                 )
-            if payload.get("ontology_schema") is not None and not isinstance(payload["ontology_schema"], dict):
-                raise ValidationError(f"{ctx}.ontology_schema must be a JSON object (dict).")
-            if payload.get("metadata") is not None and not isinstance(payload["metadata"], dict):
-                raise ValidationError(f"{ctx}.metadata must be a JSON object (dict).")
+            for dict_key in ("ontology_schema", "ontology_patch", "metadata", "metadata_patch"):
+                if payload.get(dict_key) is not None and not isinstance(payload[dict_key], dict):
+                    raise ValidationError(f"{ctx}.{dict_key} must be a JSON object (dict).")
             world_update_payload = payload
+
+        elif command_type == "reset_world":
+            _validate_dict_keys(payload, RESET_WORLD_KEYS, context=ctx)
+            if not payload:
+                raise ValidationError(
+                    "Out-chat command 'reset_world' requires a non-empty payload (e.g. {'confirm': true, 'world_name': '...'})."
+                )
+            if payload.get("confirm") is False:
+                raise ValidationError("Out-chat command 'reset_world' requires confirm != false.")
+            for dict_key in ("ontology_schema", "metadata"):
+                if payload.get(dict_key) is not None and not isinstance(payload[dict_key], dict):
+                    raise ValidationError(f"{ctx}.{dict_key} must be a JSON object (dict).")
+            reset_world_payload = payload
 
         elif command_type in ("create_entity", "upsert_entity", "edit_entity"):
             entity_list = self._extract_outchat_records(
@@ -3086,6 +4024,21 @@ class SimEngineDB:
                 plural_key="entity_updates",
                 flat_allowed_keys=ENTITY_KEYS,
             )
+
+        elif command_type == "delete_entity":
+            raw_del_ents = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="entity",
+                plural_key="entity_updates",
+                flat_allowed_keys=DELETE_ENTITY_KEYS,
+            )
+            for de in raw_del_ents:
+                _validate_dict_keys(de, DELETE_ENTITY_KEYS, context=ctx)
+                eid = de.get("entity_id")
+                if not eid or not isinstance(eid, str):
+                    raise ValidationError("Out-chat command 'delete_entity' requires 'entity_id'.")
+                delete_entity_ids.append(eid)
 
         elif command_type in ("upsert_rule", "set_rule", "amend_rule"):
             rule_list = self._extract_outchat_records(
@@ -3180,6 +4133,21 @@ class SimEngineDB:
                 flat_allowed_keys=ITEM_KEYS,
             )
 
+        elif command_type == "delete_item":
+            raw_del_items = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="item",
+                plural_key="item_updates",
+                flat_allowed_keys=DELETE_ITEM_KEYS,
+            )
+            for di in raw_del_items:
+                _validate_dict_keys(di, DELETE_ITEM_KEYS, context=ctx)
+                iid = di.get("item_id")
+                if not iid or not isinstance(iid, str):
+                    raise ValidationError("Out-chat command 'delete_item' requires 'item_id'.")
+                delete_item_ids.append(iid)
+
         elif command_type in ("upsert_relationship", "edit_relationship"):
             rel_list = self._extract_outchat_records(
                 payload,
@@ -3197,6 +4165,20 @@ class SimEngineDB:
                 plural_key="memories",
                 flat_allowed_keys=MEMORY_KEYS,
             )
+
+        elif command_type in ("edit_memory", "refute_memory"):
+            raw_edits = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="memory",
+                plural_key="memories",
+                flat_allowed_keys=MEMORY_KEYS,
+            )
+            for me in raw_edits:
+                me_copy = dict(me)
+                if command_type == "refute_memory":
+                    me_copy["epistemic_status"] = "refuted"
+                mem_edit_list.append(me_copy)
 
         elif command_type == "record_event":
             raw_events = self._extract_outchat_records(
@@ -3223,17 +4205,22 @@ class SimEngineDB:
         elif command_type == "start_possession":
             _validate_dict_keys(payload, START_POSSESSION_KEYS, context=ctx)
             host_id = payload.get("host_entity_id")
-            pmode = payload.get("possession_mode")
             if not host_id or not isinstance(host_id, str):
                 raise ValidationError(
                     "Out-chat command 'start_possession' requires non-empty 'host_entity_id'. "
                     f"Allowed keys: {sorted(START_POSSESSION_KEYS)}.",
                     details={
                         "command_type": command_type,
-                        "required_keys": ["host_entity_id", "possession_mode"],
+                        "required_keys": ["host_entity_id"],
                         "allowed_keys": sorted(START_POSSESSION_KEYS),
                     },
                 )
+            # Per canonical rule §7.3B: default to T1 when possession_mode is omitted
+            pmode = (
+                "T1"
+                if payload.get("possession_mode") is None
+                else payload.get("possession_mode")
+            )
             if pmode not in VALID_POSSESSION_MODES:
                 raise ValidationError(
                     f"Out-chat command 'start_possession' requires valid 'possession_mode' in "
@@ -3250,6 +4237,22 @@ class SimEngineDB:
                 and not isinstance(payload["session_meta"], dict)
             ):
                 raise ValidationError(f"{ctx}.session_meta must be a JSON object (dict).")
+            if payload.get("implanted_memories") is not None:
+                implanted = _validate_list_of_dicts(
+                    payload.get("implanted_memories"),
+                    context=f"{ctx}.implanted_memories",
+                )
+                for im in implanted:
+                    im_copy = dict(im)
+                    im_copy.setdefault("owner_entity_id", host_id)
+                    if pmode == "T3":
+                        im_copy.setdefault("source_basis", "t3_implanted_meta")
+                        existing_tags = list(im_copy.get("tags") or [])
+                        for req_tag in ("t3_implanted", "meta"):
+                            if req_tag not in existing_tags:
+                                existing_tags.append(req_tag)
+                        im_copy["tags"] = existing_tags
+                    mem_list.append(im_copy)
             session_cfg = {
                 "mode": "possessing",
                 "host_entity_id": host_id,
@@ -3287,6 +4290,7 @@ class SimEngineDB:
                 and not isinstance(payload["session_meta"], dict)
             ):
                 raise ValidationError(f"{ctx}.session_meta must be a JSON object (dict).")
+            preserve_vessel_state = bool(payload.get("preserve_vessel_state", False))
             session_cfg = {
                 "mode": ret_mode,
                 "host_entity_id": None,
@@ -3334,14 +4338,11 @@ class SimEngineDB:
                     },
                 )
             if any(k in payload for k in WORLD_UPDATE_KEYS):
-                if payload.get("ontology_schema") is not None and not isinstance(
-                    payload["ontology_schema"], dict
-                ):
-                    raise ValidationError(f"{ctx}.ontology_schema must be a JSON object (dict).")
-                if payload.get("metadata") is not None and not isinstance(
-                    payload["metadata"], dict
-                ):
-                    raise ValidationError(f"{ctx}.metadata must be a JSON object (dict).")
+                for dict_key in ("ontology_schema", "ontology_patch", "metadata", "metadata_patch"):
+                    if payload.get(dict_key) is not None and not isinstance(
+                        payload[dict_key], dict
+                    ):
+                        raise ValidationError(f"{ctx}.{dict_key} must be a JSON object (dict).")
                 world_update_payload = payload
             entity_list = _validate_list_of_dicts(
                 payload.get("entity_updates"), context=f"{ctx}.entity_updates"
@@ -3486,37 +4487,96 @@ class SimEngineDB:
 
                 applied: dict[str, Any] = {
                     "entities": [],
+                    "deleted_entities": [],
                     "rules": [],
                     "permissions": [],
                     "items": [],
+                    "deleted_items": [],
                     "relationships": [],
                     "memories": [],
+                    "memory_updates": [],
                     "events": [],
                     "threads": [],
                     "t4_erased_memory_ids": [],
+                    "t4_collapsed_empty_vessel": None,
                     "t3_cutoff_frozen_revision": None,
+                    "world_reset": False,
                     "world_updated": False,
                     "session_updated": False,
                 }
 
-                # 1. World metadata / ontology updates
+                # 0. Full world reset (reversible via rollback!)
+                if reset_world_payload is not None:
+                    new_name = _opt_str(reset_world_payload, "world_name", "Untitled World")
+                    new_desc = _opt_str(reset_world_payload, "description", "")
+                    new_ont = reset_world_payload.get("ontology_schema") or {}
+                    new_meta = reset_world_payload.get("metadata") or {}
+                    conn.execute(
+                        "UPDATE user_session_state SET mode = 'admin', host_entity_id = NULL, possession_mode = NULL, linked_at_revision = NULL, implanted_meta_cutoff_revision = NULL, detached_at_revision = NULL, session_meta_json = '{}', updated_at_revision = ?, updated_at = ? WHERE world_id = ?",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE entities SET status = 'deleted', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE world_rules SET status = 'revoked', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND status = 'active'",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE permissions SET status = 'revoked', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND status = 'active'",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE items_and_resources SET operational_state = 'deleted', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND operational_state != 'deleted'",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE relationships SET status = 'inactive', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND status = 'active'",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE active_threads SET status = 'pruned', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND status = 'active'",
+                        (new_rev_id, now, world_id),
+                    )
+                    conn.execute(
+                        "UPDATE worlds SET name = ?, description = ?, ontology_schema_json = ?, metadata_json = ?, updated_at = ? WHERE world_id = ?",
+                        (new_name, new_desc, _dumps(new_ont), _dumps(new_meta), now, world_id),
+                    )
+                    applied["world_reset"] = True
+
+                # 1. World metadata / ontology updates (shallow-merge by default to prevent losing sibling keys)
                 if world_update_payload is not None:
                     new_name = _opt_str(world_update_payload, "world_name", world["name"])
                     new_desc = _opt_str(
                         world_update_payload, "description", world["description"]
                     )
                     cur_ont = _loads(world["ontology_schema_json"], {})
-                    new_ont = (
-                        world_update_payload["ontology_schema"]
-                        if world_update_payload.get("ontology_schema") is not None
-                        else cur_ont
-                    )
+                    if not isinstance(cur_ont, dict):
+                        cur_ont = {}
+                    if world_update_payload.get("ontology_schema") is not None:
+                        if world_update_payload.get("replace_ontology") is True:
+                            new_ont = dict(world_update_payload["ontology_schema"])
+                        else:
+                            new_ont = {**cur_ont, **world_update_payload["ontology_schema"]}
+                    else:
+                        new_ont = dict(cur_ont)
+                    if world_update_payload.get("ontology_patch") is not None:
+                        new_ont = {**new_ont, **world_update_payload["ontology_patch"]}
+
                     cur_meta = _loads(world["metadata_json"], {})
-                    new_meta = (
-                        world_update_payload["metadata"]
-                        if world_update_payload.get("metadata") is not None
-                        else cur_meta
-                    )
+                    if not isinstance(cur_meta, dict):
+                        cur_meta = {}
+                    if world_update_payload.get("metadata") is not None:
+                        if world_update_payload.get("replace_metadata") is True:
+                            new_meta = dict(world_update_payload["metadata"])
+                        else:
+                            new_meta = {**cur_meta, **world_update_payload["metadata"]}
+                    else:
+                        new_meta = dict(cur_meta)
+                    if world_update_payload.get("metadata_patch") is not None:
+                        new_meta = {**new_meta, **world_update_payload["metadata_patch"]}
+
                     conn.execute(
                         """
                         UPDATE worlds
@@ -3546,6 +4606,23 @@ class SimEngineDB:
                             context=ctx,
                         )
                     )
+                for del_eid in delete_entity_ids:
+                    self._require_active_entity_exists(
+                        conn, world_id=world_id, entity_id=del_eid, role="delete_entity"
+                    )
+                    conn.execute(
+                        "UPDATE entities SET status = 'deleted', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND entity_id = ?",
+                        (new_rev_id, now, world_id, del_eid),
+                    )
+                    if (
+                        prev_session["mode"] == "possessing"
+                        and prev_session["host_entity_id"] == del_eid
+                    ):
+                        conn.execute(
+                            "UPDATE user_session_state SET mode = 'observer', host_entity_id = NULL, possession_mode = NULL, linked_at_revision = NULL, implanted_meta_cutoff_revision = NULL, detached_at_revision = ?, updated_at_revision = ?, updated_at = ? WHERE world_id = ?",
+                            (new_rev_id, new_rev_id, now, world_id),
+                        )
+                    applied["deleted_entities"].append(del_eid)
 
                 # 3. Rules & Out-chat premises
                 for ru in rule_list:
@@ -3585,6 +4662,21 @@ class SimEngineDB:
                             context=ctx,
                         )
                     )
+                for del_iid in delete_item_ids:
+                    found_item = conn.execute(
+                        "SELECT item_id, operational_state FROM items_and_resources WHERE world_id = ? AND item_id = ?",
+                        (world_id, del_iid),
+                    ).fetchone()
+                    if found_item is None or found_item["operational_state"] == "deleted":
+                        raise NotFoundError(
+                            f"Cannot delete item '{del_iid}': item does not exist.",
+                            details={"item_id": del_iid},
+                        )
+                    conn.execute(
+                        "UPDATE items_and_resources SET operational_state = 'deleted', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND item_id = ?",
+                        (new_rev_id, now, world_id, del_iid),
+                    )
+                    applied["deleted_items"].append(del_iid)
 
                 # 6. Relationships
                 for rel in rel_list:
@@ -3599,7 +4691,7 @@ class SimEngineDB:
                         )
                     )
 
-                # 7. Memories
+                # 7. Memories (insert new + edit/refute existing)
                 for mem in mem_list:
                     applied["memories"].append(
                         self._insert_memory(
@@ -3609,6 +4701,17 @@ class SimEngineDB:
                             data=mem,
                             now=now,
                             context=ctx,
+                        )
+                    )
+                for med in mem_edit_list:
+                    applied["memory_updates"].append(
+                        self._edit_memory(
+                            conn,
+                            world_id=world_id,
+                            data=med,
+                            now=now,
+                            context=ctx,
+                            allow_system_visibility=True,
                         )
                     )
 
@@ -3705,6 +4808,38 @@ class SimEngineDB:
                             now=now,
                         )
                         applied["t4_erased_memory_ids"] = erased_ids
+                        # Per §7.3 [T4]: an empty vessel collapses into an inanimate object on detach
+                        # unless Out-chat overrides (preserve_vessel_state or autonomous core).
+                        if not preserve_vessel_state:
+                            host_row = conn.execute(
+                                "SELECT state_json, status FROM entities WHERE world_id = ? AND entity_id = ?",
+                                (world_id, prev_session["host_entity_id"]),
+                            ).fetchone()
+                            if host_row is not None:
+                                h_state = _loads(host_row["state_json"], {})
+                                if (
+                                    isinstance(h_state, dict)
+                                    and h_state.get("is_empty_vessel") is True
+                                    and h_state.get("has_autonomous_core") is not True
+                                    and host_row["status"] != "inanimate"
+                                ):
+                                    conn.execute(
+                                        "UPDATE entities SET status = 'inanimate', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND entity_id = ?",
+                                        (new_rev_id, now, world_id, prev_session["host_entity_id"]),
+                                    )
+                                    applied["t4_collapsed_empty_vessel"] = prev_session["host_entity_id"]
+
+                    # Check T2 detach/switch for host awareness tracking (§7.3 [T2])
+                    was_t2 = (
+                        prev_session["mode"] == "possessing"
+                        and prev_session["possession_mode"] == "T2"
+                        and prev_session["host_entity_id"] is not None
+                    )
+                    leaving_t2 = was_t2 and (
+                        new_mode != "possessing"
+                        or new_pmode != "T2"
+                        or new_host != prev_session["host_entity_id"]
+                    )
 
                     # Check T3 detach/switch so legacy DBs mid-T3 also persist the host T3 stamp
                     was_t3 = (
@@ -3781,6 +4916,9 @@ class SimEngineDB:
                         new_smeta["last_t4_erased_memory_count"] = len(
                             applied["t4_erased_memory_ids"]
                         )
+                    if leaving_t2:
+                        new_smeta["last_t2_detached_host_entity_id"] = prev_session["host_entity_id"]
+                        new_smeta["last_t2_detached_at_revision"] = new_rev_id
 
                     conn.execute(
                         """
@@ -3822,7 +4960,9 @@ class SimEngineDB:
                 has_meaningful_change = (
                     _has_meaningful_state_change(before_state, after_state)
                     or bool(applied["memories"])
+                    or bool(applied["memory_updates"])
                     or bool(applied["events"])
+                    or bool(applied["world_reset"])
                 )
                 if not has_meaningful_change:
                     raise ValidationError(
@@ -3849,6 +4989,7 @@ class SimEngineDB:
                         "command_type": command_type,
                         "applied": applied,
                     },
+                    force_snapshot=bool(applied["world_reset"]),
                 )
                 result_summary = summary or f"Applied Out-chat command '{command_type}' at revision '{new_rev_id}'."
                 audit_id = self._append_audit_log(
@@ -3926,13 +5067,18 @@ class SimEngineDB:
         detached_at_revision: str,
         now: str,
     ) -> list[str]:
-        """Mark all host memories created in linked_at_revision..detached_at_revision as erased_by_T4_detach."""
+        """Mark all host memories created strictly after linked_at_revision..detached_at_revision as erased_by_T4_detach.
+
+        Excludes pre-existing setup memories created in the exact same `linked_at_revision`
+        (e.g., creating a host with childhood backstory + entering T4 in one `batch_update`).
+        """
         chain = self._get_ancestor_chain(conn, detached_at_revision)
         in_window: list[str] = []
         collecting = linked_at_revision is None
         for rev in chain:
             if rev["revision_id"] == linked_at_revision:
                 collecting = True
+                continue
             if collecting:
                 in_window.append(rev["revision_id"])
 
@@ -4404,22 +5550,45 @@ class SimEngineDB:
                 ),
             )
 
-        # 8. Restore memory visibilities on active ancestor branch, mark pruned-branch memories
+        # 8. Restore memory visibilities (and edited content/epistemic fields) on active ancestor branch
         for mem_id, vis_info in target_state["memories_visibility"].items():
-            conn.execute(
-                """
-                UPDATE memories_and_knowledge
-                SET visibility_status = ?, paradox_visible_to_json = ?, updated_at = ?
-                WHERE world_id = ? AND memory_id = ?
-                """,
-                (
-                    vis_info["visibility_status"],
-                    vis_info["paradox_visible_to_json"],
-                    now,
-                    world_id,
-                    mem_id,
-                ),
-            )
+            if "content" in vis_info and "epistemic_status" in vis_info:
+                conn.execute(
+                    """
+                    UPDATE memories_and_knowledge
+                    SET visibility_status = ?, paradox_visible_to_json = ?,
+                        record_type = ?, content = ?, epistemic_status = ?,
+                        source_basis = ?, tags_json = ?, updated_at = ?
+                    WHERE world_id = ? AND memory_id = ?
+                    """,
+                    (
+                        vis_info["visibility_status"],
+                        vis_info["paradox_visible_to_json"],
+                        vis_info["record_type"],
+                        vis_info["content"],
+                        vis_info["epistemic_status"],
+                        vis_info["source_basis"],
+                        vis_info["tags_json"],
+                        now,
+                        world_id,
+                        mem_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE memories_and_knowledge
+                    SET visibility_status = ?, paradox_visible_to_json = ?, updated_at = ?
+                    WHERE world_id = ? AND memory_id = ?
+                    """,
+                    (
+                        vis_info["visibility_status"],
+                        vis_info["paradox_visible_to_json"],
+                        now,
+                        world_id,
+                        mem_id,
+                    ),
+                )
 
         if pruned_revision_ids:
             placeholders = ",".join("?" for _ in pruned_revision_ids)
@@ -4434,6 +5603,26 @@ class SimEngineDB:
                 """,
                 (now, world_id, *pruned_revision_ids),
             )
+
+        # Restore previously granted paradox visibility from target snapshot (supports chained rollbacks)
+        target_paradox = target_state.get("paradox_memories_visibility")
+        if isinstance(target_paradox, dict):
+            pruned_existing = conn.execute(
+                "SELECT memory_id FROM memories_and_knowledge WHERE world_id = ? AND visibility_status = 'pruned_by_rollback'",
+                (world_id,),
+            ).fetchall()
+            for r in pruned_existing:
+                mid = str(r["memory_id"])
+                if mid in target_paradox:
+                    conn.execute(
+                        "UPDATE memories_and_knowledge SET paradox_visible_to_json = ?, updated_at = ? WHERE world_id = ? AND memory_id = ?",
+                        (target_paradox[mid]["paradox_visible_to_json"], now, world_id, mid),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE memories_and_knowledge SET paradox_visible_to_json = '[]', updated_at = ? WHERE world_id = ? AND memory_id = ?",
+                        (now, world_id, mid),
+                    )
 
     def _apply_paradox_grants(
         self,
@@ -4581,7 +5770,7 @@ class SimEngineDB:
             """
             SELECT entity_id, state_json
             FROM entities
-            WHERE world_id = ? AND status != 'pruned_by_rollback'
+            WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')
             """,
             (world_id,),
         ).fetchall()
@@ -4640,11 +5829,7 @@ class SimEngineDB:
         if cutoff_seq is None:
             return False
         tags = _loads(row["tags_json"], [])
-        src = str(row["source_basis"] or "").lower()
-        is_meta = src.startswith("outchat") or (
-            isinstance(tags, list) and "meta" in tags
-        )
-        if not is_meta:
+        if not _is_meta_memory(tags, row.get("source_basis")):
             return False
         rev_seq = row.get("revision_seq_no")
         return rev_seq is not None and int(rev_seq) > cutoff_seq
@@ -4722,12 +5907,9 @@ class SimEngineDB:
         if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
             return False
         tm = ontology.get("time_model")
-        if isinstance(tm, str) and tm.strip().lower() not in {
-            "linear",
-            "standard",
-            "classical",
-            "",
-        }:
+        if tm is None:
+            tm = ontology.get("time")
+        if isinstance(tm, str) and tm.strip().lower() not in _STANDARD_TIME_VALUES:
             return False
         if isinstance(tm, (dict, list)) and tm:
             return False
@@ -4737,13 +5919,17 @@ class SimEngineDB:
             "non-linear",
             "non_linear",
             "phi tuyến",
+            "phi tuyen",
             "time_loop",
             "timeloop",
             "vòng lặp",
+            "vong lap",
             "branching_time",
             "timeless",
             "no_time",
             "phi thời gian",
+            "phi thoi gian",
+            "không có thời gian",
             "personal_time",
             "thời gian cá nhân",
             "retrocausal",
@@ -5094,7 +6280,7 @@ class SimEngineDB:
             world_id = world["world_id"]
             session = self._get_session_row(conn, world_id)
 
-            # Determine active entities strictly from non-pruned entities
+            # Determine active entities strictly from non-pruned, non-deleted entities
             if active_entity_ids is not None:
                 if active_entity_ids:
                     ph = ",".join("?" for _ in active_entity_ids)
@@ -5102,7 +6288,7 @@ class SimEngineDB:
                         f"""
                         SELECT * FROM entities
                         WHERE world_id = ?
-                          AND status != 'pruned_by_rollback'
+                          AND status NOT IN ('pruned_by_rollback', 'deleted')
                           AND entity_id IN ({ph})
                         ORDER BY entity_id
                         """,
@@ -5114,7 +6300,7 @@ class SimEngineDB:
                 ent_rows = conn.execute(
                     """
                     SELECT * FROM entities
-                    WHERE world_id = ? AND status != 'pruned_by_rollback'
+                    WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')
                     ORDER BY entity_id
                     """,
                     (world_id,),
@@ -5123,8 +6309,46 @@ class SimEngineDB:
             entities = [self._format_entity(dict(r)) for r in ent_rows]
             selected_entity_ids = [e["entity_id"] for e in entities]
 
+            # Compact presence list of other active entities sharing the same location_ref
+            # (prevents room-blindness when active_entity_ids is filtered, without leaking their memories)
+            colocated_entities: list[dict[str, Any]] = []
+            if active_entity_ids is not None and entities:
+                active_locs = sorted({e["location_ref"] for e in entities if e.get("location_ref")})
+                if active_locs:
+                    loc_ph = ",".join("?" for _ in active_locs)
+                    selected_set = set(selected_entity_ids)
+                    co_rows = conn.execute(
+                        f"""
+                        SELECT entity_id, name, entity_kind, status, location_ref
+                        FROM entities
+                        WHERE world_id = ?
+                          AND status NOT IN ('pruned_by_rollback', 'deleted')
+                          AND location_ref IN ({loc_ph})
+                        ORDER BY location_ref, entity_id
+                        """,
+                        (world_id, *active_locs),
+                    ).fetchall()
+                    for cr in co_rows:
+                        if str(cr["entity_id"]) not in selected_set:
+                            colocated_entities.append(
+                                {
+                                    "entity_id": cr["entity_id"],
+                                    "name": cr["name"],
+                                    "entity_kind": cr["entity_kind"],
+                                    "status": cr["status"],
+                                    "location_ref": cr["location_ref"],
+                                }
+                            )
+
             # Cutoff seq_no map for active AND detached T3 hosts
             t3_cutoff_by_entity = self._get_t3_cutoff_map(conn, world_id, session)
+            active_t1_host_id = (
+                str(session["host_entity_id"])
+                if session["mode"] == "possessing"
+                and session["possession_mode"] == "T1"
+                and session.get("host_entity_id")
+                else None
+            )
 
             # Strict per-owner memory loading on active branch ONLY
             memories_by_entity: dict[str, list[dict[str, Any]]] = {}
@@ -5161,6 +6385,10 @@ class SimEngineDB:
                 filtered_mems: list[dict[str, Any]] = []
                 for mr in m_rows:
                     md = dict(mr)
+                    # Enforce T1 meta lock during active T1 possession
+                    if active_t1_host_id and eid == active_t1_host_id:
+                        if _is_meta_memory(_loads(md["tags_json"], []), md.get("source_basis")):
+                            continue
                     # Enforce T3 meta-memory freeze beyond implanted_meta_cutoff_revision
                     if self._is_t3_hidden_meta_memory(
                         md, t3_cutoff_by_entity=t3_cutoff_by_entity
@@ -5195,7 +6423,7 @@ class SimEngineDB:
                 if int(cnt) > 0:
                     t4_erased_counts[eid] = int(cnt)
 
-            # Items relevant to selected entities or their locations
+            # Items relevant to selected entities or their locations (excluding soft-deleted items)
             if active_entity_ids is not None:
                 if selected_entity_ids:
                     locations = sorted(
@@ -5208,6 +6436,7 @@ class SimEngineDB:
                             f"""
                             SELECT * FROM items_and_resources
                             WHERE world_id = ?
+                              AND operational_state != 'deleted'
                               AND (owner_or_holder IN ({ent_ph}) OR location_ref IN ({loc_ph}))
                             ORDER BY item_id
                             """,
@@ -5217,7 +6446,9 @@ class SimEngineDB:
                         item_rows = conn.execute(
                             f"""
                             SELECT * FROM items_and_resources
-                            WHERE world_id = ? AND owner_or_holder IN ({ent_ph})
+                            WHERE world_id = ?
+                              AND operational_state != 'deleted'
+                              AND owner_or_holder IN ({ent_ph})
                             ORDER BY item_id
                             """,
                             (world_id, *selected_entity_ids),
@@ -5226,7 +6457,7 @@ class SimEngineDB:
                     item_rows = []
             else:
                 item_rows = conn.execute(
-                    "SELECT * FROM items_and_resources WHERE world_id = ? ORDER BY item_id",
+                    "SELECT * FROM items_and_resources WHERE world_id = ? AND operational_state != 'deleted' ORDER BY item_id",
                     (world_id,),
                 ).fetchall()
             items = [self._format_item(dict(r)) for r in item_rows]
@@ -5253,7 +6484,7 @@ class SimEngineDB:
                 ).fetchall()
             relationships = [self._format_relationship(dict(r)) for r in rel_rows]
 
-            # Active permissions for selected entities
+            # Active permissions for selected entities + observer permissions (when active)
             if active_entity_ids is not None:
                 if selected_entity_ids:
                     ph = ",".join("?" for _ in selected_entity_ids)
@@ -5273,16 +6504,23 @@ class SimEngineDB:
                     (world_id,),
                 ).fetchall()
             permissions = [dict(r) for r in perm_rows]
+            sess_meta = _loads(session["session_meta_json"], {})
+            if isinstance(sess_meta, dict):
+                obs_perms = sess_meta.get("observer_permissions")
+                if isinstance(obs_perms, list):
+                    for op in obs_perms:
+                        if isinstance(op, dict) and op.get("status", "active") == "active":
+                            permissions.append(dict(op))
 
-            # World rules
+            # World rules ordered strictly per §5 (priority_tier ASC, rule_version DESC, newest first)
             if include_inactive_rules:
                 rule_rows = conn.execute(
-                    "SELECT * FROM world_rules WHERE world_id = ? ORDER BY priority_tier ASC, rule_version DESC",
+                    "SELECT * FROM world_rules WHERE world_id = ? ORDER BY priority_tier ASC, rule_version DESC, updated_at DESC",
                     (world_id,),
                 ).fetchall()
             else:
                 rule_rows = conn.execute(
-                    "SELECT * FROM world_rules WHERE world_id = ? AND status = 'active' ORDER BY priority_tier ASC, rule_version DESC",
+                    "SELECT * FROM world_rules WHERE world_id = ? AND status = 'active' ORDER BY priority_tier ASC, rule_version DESC, updated_at DESC",
                     (world_id,),
                 ).fetchall()
             rules = [self._format_rule(dict(r)) for r in rule_rows]
@@ -5298,7 +6536,7 @@ class SimEngineDB:
             ).fetchall()
             active_threads = [self._format_thread(dict(r)) for r in thread_rows]
 
-            # Recent active-branch events ONLY
+            # Recent active-branch events ONLY (flag Out-chat blind spots during T3/T1)
             event_rows = conn.execute(
                 """
                 SELECT e.*, r.seq_no AS revision_seq_no
@@ -5310,7 +6548,24 @@ class SimEngineDB:
                 """,
                 (world_id, max(0, int(recent_events_limit))),
             ).fetchall()
-            recent_events = [self._format_event(dict(r)) for r in reversed(event_rows)]
+            active_host_cutoff = (
+                t3_cutoff_by_entity.get(str(session.get("host_entity_id") or ""))
+                if session["mode"] == "possessing" and session["possession_mode"] == "T3"
+                else None
+            )
+            recent_events: list[dict[str, Any]] = []
+            for r in reversed(event_rows):
+                rd = dict(r)
+                ev_obj = self._format_event(rd)
+                if ev_obj.get("cause_source") == "outchat":
+                    ev_seq = rd.get("revision_seq_no")
+                    if (
+                        active_host_cutoff is not None
+                        and ev_seq is not None
+                        and int(ev_seq) > active_host_cutoff
+                    ) or active_t1_host_id is not None:
+                        ev_obj["is_host_blind_spot"] = True
+                recent_events.append(ev_obj)
 
             # Build compact, strictly neutral scene continuity hints
             scene_continuity = self._build_scene_continuity(
@@ -5334,7 +6589,16 @@ class SimEngineDB:
                 memories_per_entity_limit=memories_per_entity_limit,
             )
 
-            return {
+            t2_observer_memories: list[dict[str, Any]] = []
+            if (
+                session["mode"] == "possessing"
+                and session["possession_mode"] == "T2"
+                and isinstance(sess_meta, dict)
+                and isinstance(sess_meta.get("t2_observer_memories"), list)
+            ):
+                t2_observer_memories = list(sess_meta["t2_observer_memories"])
+
+            result_ctx: dict[str, Any] = {
                 "conversation_id": conversation_id,
                 "world": self._format_world(world),
                 "active_head_revision_id": world["active_head_revision_id"],
@@ -5342,6 +6606,7 @@ class SimEngineDB:
                 "user_session_state": self._format_session(session),
                 "world_rules": rules,
                 "entities": entities,
+                "colocated_entities": colocated_entities,
                 "memories_by_entity": memories_by_entity,
                 "memories_truncated_counts": memories_truncated_counts,
                 "paradox_memories_by_entity": paradox_memories_by_entity,
@@ -5353,6 +6618,9 @@ class SimEngineDB:
                 "scene_continuity": scene_continuity,
                 "active_rule_alerts": active_rule_alerts,
             }
+            if t2_observer_memories:
+                result_ctx["t2_observer_memories"] = t2_observer_memories
+            return result_ctx
 
     def _build_active_rule_alerts(
         self,
@@ -5369,6 +6637,55 @@ class SimEngineDB:
         memories_per_entity_limit: int | None = None,
     ) -> list[dict[str, Any]]:
         alerts: list[dict[str, Any]] = []
+        sess_meta = _loads(session.get("session_meta_json"), {})
+        if not isinstance(sess_meta, dict):
+            sess_meta = {}
+
+        # 0. T1 & T2 active/detached possession alerts (§7.3)
+        if session["mode"] == "possessing" and session["possession_mode"] == "T1":
+            alerts.append(
+                {
+                    "code": "T1_META_LOCKED",
+                    "severity": "medium",
+                    "message": (
+                        "T1 possession active: User meta-knowledge is locked; host acts strictly "
+                        "from its own memories/knowledge and believes all actions are its own."
+                    ),
+                    "rulebook_ref": "luat_nen_goc.txt#L189-L192",
+                    "refs": {"host_entity_id": session.get("host_entity_id")},
+                }
+            )
+        if session["mode"] == "possessing" and session["possession_mode"] == "T2":
+            alerts.append(
+                {
+                    "code": "T2_OBSERVER_ACTIVE",
+                    "severity": "medium",
+                    "message": (
+                        "T2 transcendent observer active: carries continuous memories across hosts "
+                        "(see t2_observer_memories); upon detach, host clearly recognizes it was possessed."
+                    ),
+                    "rulebook_ref": "luat_nen_goc.txt#L194-L197",
+                    "refs": {"host_entity_id": session.get("host_entity_id")},
+                }
+            )
+        if sess_meta.get("last_t2_detached_host_entity_id"):
+            detached_t2_id = str(sess_meta["last_t2_detached_host_entity_id"])
+            if any(e["entity_id"] == detached_t2_id for e in entities):
+                alerts.append(
+                    {
+                        "code": "T2_HOST_DETACHED_AWARENESS",
+                        "severity": "medium",
+                        "message": (
+                            "Former T2 host clearly remembers being possessed by an alien transcendent entity "
+                            "and may react with panic, hostility, or worship."
+                        ),
+                        "rulebook_ref": "luat_nen_goc.txt#L194-L197",
+                        "refs": {
+                            "host_entity_id": detached_t2_id,
+                            "detached_at_revision": sess_meta.get("last_t2_detached_at_revision"),
+                        },
+                    }
+                )
 
         # 1. T3 alert (both active T3 possession and detached T3-implanted entities)
         t3_entities: list[str] = []
@@ -5406,9 +6723,11 @@ class SimEngineDB:
                     "severity": "critical",
                     "message": (
                         "T3 possession/entity detected: meta-memory is frozen at "
-                        "implanted_meta_cutoff_revision and host is strictly forbidden from "
-                        "executing or recording Out-chat commands."
+                        "implanted_meta_cutoff_revision, Out-chat events flagged is_host_blind_spot "
+                        "are invisible to the host, and host is strictly forbidden from executing "
+                        "or recording Out-chat commands."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L199-L210",
                     "refs": {
                         "host_entity_id": session.get("host_entity_id"),
                         "implanted_meta_cutoff_revision": primary_cutoff,
@@ -5434,8 +6753,9 @@ class SimEngineDB:
                     "severity": "high",
                     "message": (
                         "T4 possession active: detaching will erase all host memories created "
-                        "since linked_at_revision while preserving physical items and consequences."
+                        "during possession while preserving physical items and consequences."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L211-L214",
                     "refs": {
                         "host_entity_id": session.get("host_entity_id"),
                         "linked_at_revision": session.get("linked_at_revision"),
@@ -5453,6 +6773,7 @@ class SimEngineDB:
                         "They do not remember actions from the erased T4 possession window, "
                         "even though physical consequences and items persist."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L211-L214",
                     "refs": {"erased_memory_counts_by_entity": t4_erased_counts},
                 }
             )
@@ -5477,6 +6798,7 @@ class SimEngineDB:
                         "Active Out-chat premise(s) present: treat them as authoritative "
                         "top-tier world premises unless revoked via Out-chat."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L93-L108",
                     "refs": {
                         "premise_rules": premise_rules,
                         "premise_threads": premise_threads,
@@ -5496,6 +6818,7 @@ class SimEngineDB:
                         "Non-linear or non-standard world ontology detected: respect custom "
                         "space/time/causality/identity schema rules."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L313-L337",
                     "refs": {
                         "triggers": nonstandard_reasons,
                         "ontology_schema": ontology,
@@ -5518,20 +6841,23 @@ class SimEngineDB:
                         "Authorized paradox memories from a pruned rollback branch are visible "
                         "ONLY to the designated entity/entities."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L510-L530",
                     "refs": {"paradox_memories_by_entity": paradox_holders},
                 }
             )
 
-        # 6. Sim reality-edit permission alert
+        # 6. Sim reality-edit permission alert (always surface conditions & limits per §9!)
         reality_perms = [
             {
                 "permission_id": p["permission_id"],
                 "holder_entity_id": p["holder_entity_id"],
                 "target_scope": p["target_scope"],
                 "domain_scope": p["domain_scope"],
+                "conditions": p.get("conditions", ""),
+                "limits": p.get("limits", ""),
             }
             for p in permissions
-            if p["effective_layer"] == "sim_reality_edit_granted"
+            if p.get("effective_layer") == "sim_reality_edit_granted"
         ]
         if reality_perms:
             alerts.append(
@@ -5540,8 +6866,9 @@ class SimEngineDB:
                     "severity": "info",
                     "message": (
                         "Active entity holds 'sim_reality_edit_granted' permission to modify "
-                        "scoped world_rules during Sim-chat."
+                        "scoped world_rules/ontology during Sim-chat — always check conditions & limits."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L54-L60,L229-L277",
                     "refs": {"permissions": reality_perms},
                 }
             )
@@ -5557,6 +6884,7 @@ class SimEngineDB:
                         "(core/foundational and newest memories are retained); call "
                         "search_world_records(owner_entity_id=...) if deeper recall is needed."
                     ),
+                    "rulebook_ref": "luat_nen_goc.txt#L280-L310",
                     "refs": {
                         "omitted_counts_by_entity": memories_truncated_counts,
                         "memories_per_entity_limit": memories_per_entity_limit,
@@ -5574,10 +6902,14 @@ class SimEngineDB:
         if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
             triggers.append("nonlinear=true")
         standard_defaults = {
-            "time_model": {"linear", "standard", "classical", ""},
-            "causality_model": {"linear", "standard", "deterministic", "classical", ""},
-            "space_model": {"euclidean", "standard", "3d", "classical", ""},
-            "identity_model": {"singular", "standard", "unified", ""},
+            "time": _STANDARD_TIME_VALUES,
+            "time_model": _STANDARD_TIME_VALUES,
+            "causality": _STANDARD_CAUSALITY_VALUES,
+            "causality_model": _STANDARD_CAUSALITY_VALUES,
+            "space": _STANDARD_SPACE_VALUES,
+            "space_model": _STANDARD_SPACE_VALUES,
+            "identity": _STANDARD_IDENTITY_VALUES,
+            "identity_model": _STANDARD_IDENTITY_VALUES,
         }
         for key, std_vals in standard_defaults.items():
             val = ontology.get(key)
@@ -5591,14 +6923,16 @@ class SimEngineDB:
             "non-linear",
             "non_linear",
             "phi tuyến",
+            "phi tuyen",
             "time_loop",
             "timeloop",
+            "vòng lặp",
             "acausal",
             "retrocausal",
             "branching_time",
             "fragmented",
         ):
-            if kw in serialized and kw not in triggers:
+            if kw in serialized and f"keyword:{kw}" not in triggers:
                 triggers.append(f"keyword:{kw}")
         return triggers
 
@@ -5630,6 +6964,13 @@ class SimEngineDB:
             world_id = world["world_id"]
             session = self._get_session_row(conn, world_id)
             t3_cutoff_by_entity = self._get_t3_cutoff_map(conn, world_id, session)
+            active_t1_host_id = (
+                str(session["host_entity_id"])
+                if session["mode"] == "possessing"
+                and session["possession_mode"] == "T1"
+                and session.get("host_entity_id")
+                else None
+            )
 
             memories_out: list[dict[str, Any]] = []
             events_out: list[dict[str, Any]] = []
@@ -5643,6 +6984,7 @@ class SimEngineDB:
                     owner_entity_id=owner_entity_id,
                     limit=lim,
                     t3_cutoff_by_entity=t3_cutoff_by_entity,
+                    active_t1_host_id=active_t1_host_id,
                 )
                 if include_paradox and owner_entity_id:
                     paradox_out = self._search_paradox_memories(
@@ -5661,7 +7003,7 @@ class SimEngineDB:
                     limit=lim,
                 )
 
-            return {
+            out_payload: dict[str, Any] = {
                 "conversation_id": conversation_id,
                 "query": query,
                 "record_scope": record_scope,
@@ -5670,6 +7012,17 @@ class SimEngineDB:
                 "events": events_out,
                 "paradox_memories": paradox_out,
             }
+            if owner_entity_id is None and memories_out:
+                grouped: dict[str, list[dict[str, Any]]] = {}
+                for m in memories_out:
+                    grouped.setdefault(str(m["owner_entity_id"]), []).append(m)
+                out_payload["memories_by_owner"] = grouped
+                out_payload["isolation_notice"] = (
+                    "Global memory search returned records grouped by owner_entity_id; "
+                    "enforce §10 knowledge isolation (do not leak one entity's memories to another "
+                    "unless world law grants shared cognition)."
+                )
+            return out_payload
 
     def _fts_search_memories(
         self,
@@ -5682,6 +7035,7 @@ class SimEngineDB:
         t3_cutoff_by_entity: dict[str, int] | None = None,
         t3_host_id: str | None = None,
         t3_cutoff_seq: int | None = None,
+        active_t1_host_id: str | None = None,
     ) -> list[dict[str, Any]]:
         def _run(fts_q: str) -> list[sqlite3.Row]:
             if owner_entity_id is not None:
@@ -5726,6 +7080,9 @@ class SimEngineDB:
         results: list[dict[str, Any]] = []
         for r in rows:
             rd = dict(r)
+            if active_t1_host_id and str(rd["owner_entity_id"]) == active_t1_host_id:
+                if _is_meta_memory(_loads(rd["tags_json"], []), rd.get("source_basis")):
+                    continue
             if self._is_t3_hidden_meta_memory(
                 rd,
                 t3_cutoff_by_entity=t3_cutoff_by_entity,
@@ -5822,28 +7179,40 @@ class SimEngineDB:
             world_id = world["world_id"]
 
             if include_pruned:
+                total_revisions = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM revisions WHERE world_id = ?",
+                        (world_id,),
+                    ).fetchone()[0]
+                )
                 rev_rows = conn.execute(
                     """
                     SELECT * FROM revisions
                     WHERE world_id = ?
-                    ORDER BY seq_no ASC
+                    ORDER BY seq_no DESC
                     LIMIT ?
                     """,
                     (world_id, lim),
                 ).fetchall()
             else:
+                total_revisions = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM revisions WHERE world_id = ? AND status = 'active'",
+                        (world_id,),
+                    ).fetchone()[0]
+                )
                 rev_rows = conn.execute(
                     """
                     SELECT * FROM revisions
                     WHERE world_id = ? AND status = 'active'
-                    ORDER BY seq_no ASC
+                    ORDER BY seq_no DESC
                     LIMIT ?
                     """,
                     (world_id, lim),
                 ).fetchall()
 
             revisions_out = []
-            for r in rev_rows:
+            for r in reversed(rev_rows):
                 rd = dict(r)
                 item: dict[str, Any] = {
                     "revision_id": rd["revision_id"],
@@ -5889,6 +7258,8 @@ class SimEngineDB:
                 "world_id": world_id,
                 "active_head_revision_id": world["active_head_revision_id"],
                 "active_branch_id": world["active_branch_id"],
+                "total_revisions": total_revisions,
+                "has_more": total_revisions > len(revisions_out),
                 "revisions": revisions_out,
                 "outchat_audit_log": audit_out,
             }

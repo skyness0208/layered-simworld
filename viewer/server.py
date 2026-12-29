@@ -133,75 +133,57 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
     if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
         triggers.append("nonlinear=true")
     standard_defaults = {
-        "time": {"linear", "standard", "classical", "minimal_default", "default", ""},
-        "time_model": {"linear", "standard", "classical", "minimal_default", "default", ""},
+        "time": {
+            "linear", "standard", "classical", "minimal_default", "default",
+            "tuyến tính", "tuyen tinh", "thời gian tuyến tính", "thoi gian tuyen tinh",
+            "chuẩn", "chuan", "thông thường", "thong thuong", "bình thường", "binh thuong",
+            "mặc định", "mac dinh", "cổ điển", "co dien", "",
+        },
+        "time_model": {
+            "linear", "standard", "classical", "minimal_default", "default",
+            "tuyến tính", "tuyen tinh", "thời gian tuyến tính", "thoi gian tuyen tinh",
+            "chuẩn", "chuan", "thông thường", "thong thuong", "bình thường", "binh thuong",
+            "mặc định", "mac dinh", "cổ điển", "co dien", "",
+        },
         "causality": {
-            "linear",
-            "standard",
-            "deterministic",
-            "classical",
-            "minimal_default",
-            "default",
-            "",
+            "linear", "standard", "deterministic", "classical", "minimal_default", "default",
+            "tuyến tính", "tuyen tinh", "nhân quả thông thường", "nhan qua thong thuong",
+            "nhân quả tuyến tính", "nhan qua tuyen tinh", "tất định",
+            "chuẩn", "chuan", "thông thường", "thong thuong", "bình thường", "mặc định", "",
         },
         "causality_model": {
-            "linear",
-            "standard",
-            "deterministic",
-            "classical",
-            "minimal_default",
-            "default",
-            "",
+            "linear", "standard", "deterministic", "classical", "minimal_default", "default",
+            "tuyến tính", "tuyen tinh", "nhân quả thông thường", "nhan qua thong thuong",
+            "nhân quả tuyến tính", "nhan qua tuyen tinh", "tất định",
+            "chuẩn", "chuan", "thông thường", "thong thuong", "bình thường", "mặc định", "",
         },
         "space": {
-            "euclidean",
-            "standard",
-            "3d",
-            "classical",
-            "minimal_default",
-            "default",
-            "",
+            "euclidean", "euclid", "standard", "3d", "3d chuẩn", "không gian 3d",
+            "liên tục", "classical", "minimal_default", "default",
+            "chuẩn", "chuan", "thông thường", "bình thường", "mặc định", "",
         },
         "space_model": {
-            "euclidean",
-            "standard",
-            "3d",
-            "classical",
-            "minimal_default",
-            "default",
-            "",
+            "euclidean", "euclid", "standard", "3d", "3d chuẩn", "không gian 3d",
+            "liên tục", "classical", "minimal_default", "default",
+            "chuẩn", "chuan", "thông thường", "bình thường", "mặc định", "",
         },
         "identity": {
-            "singular",
-            "standard",
-            "unified",
-            "minimal_default",
-            "default",
-            "",
+            "singular", "standard", "unified", "minimal_default", "default",
+            "đơn nhất", "don nhat", "cá nhân", "một bản ngã", "thống nhất",
+            "chuẩn", "thông thường", "bình thường", "mặc định", "",
         },
         "identity_model": {
-            "singular",
-            "standard",
-            "unified",
-            "minimal_default",
-            "default",
-            "",
+            "singular", "standard", "unified", "minimal_default", "default",
+            "đơn nhất", "don nhat", "cá nhân", "một bản ngã", "thống nhất",
+            "chuẩn", "thông thường", "bình thường", "mặc định", "",
         },
         "memory": {
-            "standard",
-            "personal",
-            "individual",
-            "minimal_default",
-            "default",
-            "",
+            "standard", "personal", "individual", "minimal_default", "default",
+            "cá nhân", "thông thường", "chuẩn", "mặc định", "",
         },
         "memory_model": {
-            "standard",
-            "personal",
-            "individual",
-            "minimal_default",
-            "default",
-            "",
+            "standard", "personal", "individual", "minimal_default", "default",
+            "cá nhân", "thông thường", "chuẩn", "mặc định", "",
         },
     }
     for key, std_vals in standard_defaults.items():
@@ -322,6 +304,54 @@ def _build_rule_alerts(
 ) -> list[dict[str, Any]]:
     alerts: list[dict[str, Any]] = []
     sess = session or {}
+    sess_meta = sess.get("session_meta") if isinstance(sess.get("session_meta"), dict) else {}
+
+    if sess.get("mode") == "possessing" and sess.get("possession_mode") == "T1":
+        host_id = sess.get("host_entity_id")
+        host_name = entity_name_map.get(host_id, "vật chủ") if host_id else "vật chủ"
+        alerts.append(
+            {
+                "code": "T1_META_LOCKED",
+                "severity": "medium",
+                "title": "Đang nhập thể tầng T1 — Nhập vai cốt lõi",
+                "message": (
+                    f"Bạn đang đồng hóa hoàn toàn vào {host_name}; kiến thức ngoài đời bị khóa "
+                    "và mọi hành động dựa trên hiểu biết thật của vật chủ."
+                ),
+                "refs": {"host_entity_id": host_id},
+            }
+        )
+
+    if sess.get("mode") == "possessing" and sess.get("possession_mode") == "T2":
+        host_id = sess.get("host_entity_id")
+        host_name = entity_name_map.get(host_id, "vật chủ") if host_id else "vật chủ"
+        alerts.append(
+            {
+                "code": "T2_OBSERVER_ACTIVE",
+                "severity": "medium",
+                "title": "Đang nhập thể tầng T2 — Thực thể Quan sát",
+                "message": (
+                    f"Bạn mang theo ký ức liên tục xuyên qua các vật chứa khi nhập vào {host_name}; "
+                    "khi rời đi, vật chủ sẽ nhận thức rõ mình vừa bị thực thể lạ chiếm xác."
+                ),
+                "refs": {"host_entity_id": host_id},
+            }
+        )
+
+    if sess_meta.get("last_t2_detached_host_entity_id"):
+        detached_t2_id = str(sess_meta["last_t2_detached_host_entity_id"])
+        detached_t2_name = entity_name_map.get(detached_t2_id, "vật chủ")
+        alerts.append(
+            {
+                "code": "T2_HOST_DETACHED_AWARENESS",
+                "severity": "medium",
+                "title": "Vật chủ T2 nhận thức việc bị chiếm xác",
+                "message": (
+                    f"{detached_t2_name} nhận thức rõ ràng mình vừa bị một thực thể lạ chiếm xác điều khiển."
+                ),
+                "refs": {"host_entity_id": detached_t2_id},
+            }
+        )
 
     t3_entities = [
         e["entity_id"]
@@ -475,6 +505,8 @@ def _build_rule_alerts(
             "holder_entity_id": p["holder_entity_id"],
             "target_scope": p["target_scope"],
             "domain_scope": p["domain_scope"],
+            "conditions": p.get("conditions", ""),
+            "limits": p.get("limits", ""),
         }
         for p in active_permissions
         if p["effective_layer"] == "sim_reality_edit_granted"
@@ -530,7 +562,7 @@ def _summarize_world_row(
     if "entities" in tables:
         entity_count = int(
             conn.execute(
-                "SELECT COUNT(*) FROM entities WHERE world_id = ? AND status != 'pruned_by_rollback'",
+                "SELECT COUNT(*) FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
                 (world_id,),
             ).fetchone()[0]
         )
@@ -918,7 +950,7 @@ def load_world_snapshot(
 
             # 4. Items & resources (loaded before location map so properties can aid location names)
             item_rows = conn.execute(
-                "SELECT * FROM items_and_resources WHERE world_id = ? ORDER BY name ASC, item_id ASC",
+                "SELECT * FROM items_and_resources WHERE world_id = ? AND operational_state != 'deleted' ORDER BY name ASC, item_id ASC",
                 (selected_world_id,),
             ).fetchall()
             items_and_resources: list[dict[str, Any]] = []
@@ -1030,6 +1062,30 @@ def load_world_snapshot(
                 permissions.append(item)
                 perm_by_id[pd["permission_id"]] = item
                 perms_by_holder.setdefault(pd["holder_entity_id"], []).append(item)
+            if user_session_state and isinstance(user_session_state.get("session_meta"), dict):
+                obs_perms = user_session_state["session_meta"].get("observer_permissions")
+                if isinstance(obs_perms, list):
+                    for op in obs_perms:
+                        if not isinstance(op, dict):
+                            continue
+                        obs_item = {
+                            "permission_id": op.get("permission_id", ""),
+                            "holder_entity_id": "__observer__",
+                            "holder_entity_name": "Quan sát viên",
+                            "target_scope": op.get("target_scope", "*"),
+                            "domain_scope": op.get("domain_scope", "*"),
+                            "conditions": op.get("conditions", ""),
+                            "limits": op.get("limits", ""),
+                            "effective_layer": op.get("effective_layer", "sim_only"),
+                            "status": op.get("status", "active"),
+                            "granted_at_revision": op.get("granted_at_revision", ""),
+                            "updated_at_revision": op.get("updated_at_revision", ""),
+                            "created_at": op.get("created_at", ""),
+                            "updated_at": op.get("updated_at", ""),
+                        }
+                        permissions.append(obs_item)
+                        if obs_item["permission_id"]:
+                            perm_by_id[obs_item["permission_id"]] = obs_item
             active_permissions = [p for p in permissions if p["status"] == "active"]
 
             # 7. World rules (active & historical)
@@ -1210,9 +1266,20 @@ def load_world_snapshot(
                 display_status = "paradox" if is_paradox else vis
 
                 rev_seq = md["revision_seq_no"]
-                src_lower = str(md["source_basis"] or "").lower()
-                is_meta = src_lower.startswith("outchat") or (
-                    isinstance(tags, list) and "meta" in tags
+                src_lower = str(md["source_basis"] or "").strip().lower()
+                is_meta = (
+                    isinstance(tags, list)
+                    and any(str(t).strip().lower() == "meta" for t in tags)
+                ) or (
+                    src_lower in {
+                        "meta",
+                        "outchat_meta",
+                        "system_meta",
+                        "t3_implanted_meta",
+                        "outchat_command_execution",
+                        "outchat_execution",
+                    }
+                    or "meta" in src_lower
                 )
                 owner_t3_cutoff = t3_cutoff_by_entity.get(md["owner_entity_id"])
                 t3_hidden = bool(

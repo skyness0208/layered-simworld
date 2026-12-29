@@ -34,14 +34,18 @@ if __package__ in (None, ""):
 from sim_engine.db import (
     DEFAULT_MEMORIES_PER_ENTITY_LIMIT,
     DEFAULT_WORLDS_DIR,
+    VALID_ACQUISITION_BASES,
     VALID_CAUSE_SOURCES,
     VALID_DETACH_RETURN_MODES,
     VALID_EPISTEMIC_STATUSES,
     VALID_INIT_SESSION_MODES,
     VALID_ITEM_OPERATIONS,
     VALID_MEMORY_VISIBILITIES,
+    VALID_OPERATIONAL_STATES,
     VALID_OUTCHAT_COMMANDS,
+    VALID_PERMISSION_ACTIONS,
     VALID_PERMISSION_LAYERS,
+    VALID_PERMISSION_STATUSES,
     VALID_POSSESSION_MODES,
     VALID_RECORD_TYPES,
     VALID_RULE_ACTIONS,
@@ -216,7 +220,8 @@ def _item_schema(
         },
         "operational_state": {
             "type": "string",
-            "description": "Operational state (default 'operational'; e.g. 'operational', 'broken', 'depleted').",
+            "enum": sorted(VALID_OPERATIONAL_STATES),
+            "description": "Canonical operational state ('operational', 'damaged', 'broken', 'depleted', 'sealed', 'disabled', 'deleted'; custom flavor goes in properties/access_conditions).",
         },
         "quantity": {
             "type": "number",
@@ -238,6 +243,15 @@ def _item_schema(
             "type": "string",
             "description": "Optional JSON-serialized string alternative to 'properties'.",
         },
+        "acquisition_basis": {
+            "type": "string",
+            "enum": sorted(VALID_ACQUISITION_BASES),
+            "description": "Origin basis when creating/restoring an item in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise' (verified active).",
+        },
+        "acquisition_reason": {
+            "type": "string",
+            "description": "Concise justification explaining how this item legitimately came into existence or was restored.",
+        },
     }
     if allow_operation:
         props["operation"] = {
@@ -251,7 +265,16 @@ def _item_schema(
         }
         props["new_operational_state"] = {
             "type": "string",
+            "enum": sorted(VALID_OPERATIONAL_STATES),
             "description": "Optional new operational_state after using/consuming the item.",
+        }
+        props["override_reason"] = {
+            "type": "string",
+            "description": "Optional reason for non-consumptive physical reuse of a broken/depleted/sealed object (with consume_quantity=0).",
+        }
+        props["access_basis"] = {
+            "type": "string",
+            "description": "Optional in-world basis when accessing an item held elsewhere (e.g. remote summoning ability).",
         }
     schema: dict[str, Any] = {
         "type": "object",
@@ -268,7 +291,7 @@ def _item_usage_schema() -> dict[str, Any]:
         "properties": {
             "item_id": {
                 "type": "string",
-                "description": "Existing operational item_id to use or consume (required).",
+                "description": "Existing item_id to use or consume (required).",
             },
             "consume_quantity": {
                 "type": "number",
@@ -280,11 +303,63 @@ def _item_usage_schema() -> dict[str, Any]:
             },
             "new_operational_state": {
                 "type": "string",
-                "description": "Optional explicit operational_state after use (e.g. 'broken', 'depleted').",
+                "enum": sorted(VALID_OPERATIONAL_STATES),
+                "description": "Optional explicit operational_state after use (e.g. 'damaged', 'broken', 'depleted').",
+            },
+            "override_reason": {
+                "type": "string",
+                "description": "Optional reason for non-consumptive physical reuse of a broken/depleted/sealed object (requires consume_quantity=0).",
+            },
+            "access_basis": {
+                "type": "string",
+                "description": "Optional in-world basis when accessing an item at a different location or holder (e.g. remote summoning).",
             },
         },
         "required": ["item_id"],
     }
+
+
+def _sim_permission_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": sorted(VALID_PERMISSION_ACTIONS),
+                "description": "Action: 'grant'/'upsert' (default), 'revoke', or 'expire'.",
+            },
+            "permission_id": {
+                "type": "string",
+                "description": "Optional permission ID (required when revoking/expiring).",
+            },
+            "holder_entity_id": {
+                "type": "string",
+                "description": "Active entity_id receiving the evolved in-world ability/permission.",
+            },
+            "target_scope": {"type": "string"},
+            "domain_scope": {"type": "string"},
+            "conditions": {"type": "string"},
+            "limits": {"type": "string"},
+            "effective_layer": {
+                "type": "string",
+                "enum": ["sim_only"],
+                "description": "Restricted strictly to 'sim_only' in Sim-chat (higher layers require Out-chat).",
+            },
+            "status": {
+                "type": "string",
+                "enum": sorted(VALID_PERMISSION_STATUSES),
+            },
+        },
+    }
+
+
+def _memory_update_schema() -> dict[str, Any]:
+    schema = _memory_schema()
+    schema["required"] = ["memory_id"]
+    schema["properties"]["memory_id"]["description"] = (
+        "Existing memory_id to edit or mark refuted (required)."
+    )
+    return schema
 
 
 def _memory_schema() -> dict[str, Any]:
@@ -471,20 +546,24 @@ def _outchat_payload_schema() -> dict[str, Any]:
         "type": "object",
         "description": (
             "Command payload (unknown keys & empty no-ops rejected). "
-            "start_possession: {host_entity_id, possession_mode: T1..T4, session_meta?}; "
-            "detach_possession: {return_mode?: observer|admin, session_meta?}; "
+            "start_possession: {host_entity_id, possession_mode?: T1..T4 (default T1), implanted_memories?: [...], session_meta?}; "
+            "detach_possession: {return_mode?: observer|admin, preserve_vessel_state?, session_meta?}; "
             "set_session_state: {mode: admin|observer|possessing, host_entity_id?, possession_mode?, session_meta?}; "
-            "update_world: {world_name?, description?, ontology_schema?, metadata?}; "
-            "set_world_ontology: {ontology_schema, world_name?, description?, metadata?}; "
+            "update_world: {world_name?, description?, ontology_schema?, ontology_patch?, metadata?, metadata_patch?, replace_ontology?, replace_metadata?}; "
+            "set_world_ontology: {ontology_schema or ontology_patch, world_name?, description?, metadata?, replace_ontology?}; "
+            "reset_world: {confirm: true, world_name?, description?, ontology_schema?, metadata?}; "
             "create_entity/upsert_entity/edit_entity: {entity_id?, name, entity_kind?, parent_identity_id?, status?, location_ref?, state?, state_patch?}; "
+            "delete_entity: {entity_id}; "
             "upsert_rule/set_rule/amend_rule: {rule_key?, rule_id?, rule_kind?, title?, content, priority_tier?, scope?, supersedes_rule_id?}; "
             "revoke_rule: {rule_id or rule_key}; "
             "set_outchat_premise: {rule_key?, title?, content, create_thread?, priority?}; "
-            "grant_permission: {holder_entity_id, permission_id?, target_scope?, domain_scope?, conditions?, limits?, effective_layer?}; "
+            "grant_permission: {holder_entity_id (or 'observer'), permission_id?, target_scope?, domain_scope?, conditions?, limits?, effective_layer?}; "
             "revoke_permission: {permission_id}; "
             "create_item/upsert_item/edit_item: {item_id?, name, item_kind?, owner_or_holder?, location_ref?, operational_state?, quantity?, access_conditions?, cost_or_depletion?, properties?}; "
+            "delete_item: {item_id}; "
             "upsert_relationship/edit_relationship: {relationship_id?, from_entity_id, to_entity_id, relation_type, strength?, details?, status?}; "
             "add_memory: {owner_entity_id, content, record_type?, epistemic_status?, source_basis?, tags?, memory_id?}; "
+            "edit_memory/refute_memory: {memory_id, content?, epistemic_status?, tags?, source_basis?}; "
             "record_event: {summary, event_type?, details?, actor_entity_ids?, location_ref?, cause_source?}; "
             "upsert_thread/add_thread: {title, thread_id?, thread_kind?, description?, related_entity_ids?, priority?, due_trigger?, status?}; "
             "batch_update: any mix of world keys, session_state, and *_updates/permissions/relationships/memories/events arrays."
@@ -496,6 +575,8 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "return_mode": {"type": "string", "enum": sorted(VALID_DETACH_RETURN_MODES)},
             "mode": {"type": "string", "enum": sorted(VALID_SESSION_MODES)},
             "session_meta": {"type": "object"},
+            "implanted_memories": {"type": "array", "items": {"type": "object"}},
+            "preserve_vessel_state": {"type": "boolean"},
             "session_state": {
                 "type": "object",
                 "description": "{mode, host_entity_id?, possession_mode?, session_meta?}.",
@@ -504,7 +585,12 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "world_name": {"type": "string"},
             "description": {"type": "string"},
             "ontology_schema": {"type": "object"},
+            "ontology_patch": {"type": "object"},
             "metadata": {"type": "object"},
+            "metadata_patch": {"type": "object"},
+            "replace_ontology": {"type": "boolean"},
+            "replace_metadata": {"type": "boolean"},
+            "confirm": {"type": "boolean"},
             # Entity & Item
             "entity_id": {"type": "string"},
             "name": {"type": "string"},
@@ -516,11 +602,19 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "item_id": {"type": "string"},
             "item_kind": {"type": "string"},
             "owner_or_holder": {"type": "string"},
-            "operational_state": {"type": "string"},
+            "operational_state": {
+                "type": "string",
+                "enum": sorted(VALID_OPERATIONAL_STATES),
+            },
             "quantity": {"type": "number"},
             "access_conditions": {"type": "string"},
             "cost_or_depletion": {"type": "string"},
             "properties": {"type": "object"},
+            "acquisition_basis": {
+                "type": "string",
+                "enum": sorted(VALID_ACQUISITION_BASES),
+            },
+            "acquisition_reason": {"type": "string"},
             # Rule & Premise
             "rule_id": {"type": "string"},
             "rule_key": {"type": "string"},
@@ -735,6 +829,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "items": {"type": "object"},
                     "description": "Guardrail trap only — ALWAYS omit in Sim-chat (non-empty list is rejected; use apply_outchat_command for Out-chat).",
                 },
+                "world_time": {
+                    "type": "string",
+                    "description": "Optional updated in-world clock string (e.g. 'Ngày 2', '2026-05-03') merged naturally into world metadata without touching outchat_audit_log.",
+                },
+                "world_metadata_patch": {
+                    "type": "object",
+                    "description": "Optional shallow patch for natural in-world metadata updates (e.g. {'world_time': {'value': 3, 'unit': 'days'}, 'weather': 'rain'}).",
+                },
+                "ontology_patch": {
+                    "type": "object",
+                    "description": "Optional world ontology patch in Sim-chat (strictly requires an active 'sim_reality_edit_granted' permission_id + matching actor_entity_id).",
+                },
                 "entity_updates": {
                     "type": "array",
                     "items": _entity_schema(),
@@ -743,12 +849,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "item_updates": {
                     "type": "array",
                     "items": _item_schema(allow_operation=True),
-                    "description": "Items to create/update (operation='upsert') or use/consume (operation='use'|'consume' with item_id and consume_quantity).",
+                    "description": "Items to create/update (operation='upsert'; include acquisition_basis + acquisition_reason when creating new items in Sim-chat) or use/consume.",
                 },
                 "item_usages": {
                     "type": "array",
                     "items": _item_usage_schema(),
-                    "description": "Operational items used or consumed during this turn (verifies item exists, operational_state='operational', and sufficient quantity).",
+                    "description": "Items used or consumed during this turn (verifies existence, operational_state, and quantity; supports override_reason for non-consumptive physical reuse).",
                 },
                 "item_consumptions": {
                     "type": "array",
@@ -759,6 +865,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": _memory_schema(),
                     "description": "New per-owner memories/knowledge gained this turn (each requires 'owner_entity_id' and 'content').",
+                },
+                "memory_updates": {
+                    "type": "array",
+                    "items": _memory_update_schema(),
+                    "description": "Existing memories to edit or mark epistemic_status='refuted' (syncs FTS5; cannot alter system visibility_status).",
                 },
                 "relationships": {
                     "type": "array",
@@ -778,7 +889,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "rule_updates": {
                     "type": "array",
                     "items": _rule_schema(for_sim=True),
-                    "description": "World rule edits in Sim-chat (strictly requires an active 'sim_reality_edit_granted' permission_id matching holder/target_scope/domain_scope).",
+                    "description": "World rule edits in Sim-chat (strictly requires active 'sim_reality_edit_granted' permission_id + matching actor_entity_id; cannot modify/revoke outchat_premise).",
+                },
+                "permission_updates": {
+                    "type": "array",
+                    "items": _sim_permission_schema(),
+                    "description": "Optional 'sim_only' permissions learned/evolved via established world mechanisms (§12); higher layers are rejected.",
                 },
             },
             "required": ["conversation_id", "expected_parent_revision"],
@@ -805,13 +921,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "enum": sorted(VALID_OUTCHAT_COMMANDS),
                     "description": (
                         "Authoritative Out-chat command name. "
-                        "Session/Possession: 'start_possession' (enter T1-T4), 'detach_possession' (exit possession; triggers T4 erasure), 'set_session_state' (switch admin/observer/possessing). "
-                        "World: 'update_world', 'set_world_ontology'. "
-                        "Entities: 'create_entity', 'upsert_entity', 'edit_entity'. "
+                        "Session/Possession: 'start_possession' (T1-T4; default T1; supports implanted_memories for T3), 'detach_possession', 'set_session_state'. "
+                        "World: 'update_world', 'set_world_ontology', 'reset_world'. "
+                        "Entities: 'create_entity', 'upsert_entity', 'edit_entity', 'delete_entity'. "
                         "Rules: 'upsert_rule', 'set_rule', 'amend_rule', 'revoke_rule', 'set_outchat_premise'. "
-                        "Permissions: 'grant_permission', 'revoke_permission'. "
-                        "Items: 'create_item', 'upsert_item', 'edit_item'. "
-                        "Other: 'upsert_relationship', 'edit_relationship', 'add_memory', 'record_event', 'upsert_thread', 'add_thread', 'batch_update'."
+                        "Permissions: 'grant_permission' (holder_entity_id or 'observer'), 'revoke_permission'. "
+                        "Items: 'create_item', 'upsert_item', 'edit_item', 'delete_item'. "
+                        "Other: 'upsert_relationship', 'edit_relationship', 'add_memory', 'edit_memory', 'refute_memory', 'record_event', 'upsert_thread', 'add_thread', 'batch_update'."
                     ),
                 },
                 "payload": _outchat_payload_schema(),

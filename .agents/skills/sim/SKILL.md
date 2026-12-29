@@ -9,51 +9,69 @@ description: >-
 
 # Hệ thống Mô phỏng Phân tầng (`/sim`)
 
-Điều phối hai tầng `[Out-chat]` (thiết lập/quản trị) và `[Sim-chat]` (diễn biến)
-trên SQLite cô lập theo phiên của server `sim-db`. Tham số `conversation_id` được
-hook `PreToolUse` tự động bơm/ghi đè theo UUID phiên (nếu schema yêu cầu chuỗi bắt
-buộc, truyền `"auto"`, không tự đoán).
+Điều phối `[Out-chat]` (quản trị) và `[Sim-chat]` (diễn biến) trên SQLite cô lập
+của `sim-db`. `conversation_id` do hook `PreToolUse` tự bơm (truyền `"auto"`).
 
-## 1. Lượt khởi tạo (`/sim`)
+## 1. Lượt khởi tạo & Sau `/compact`
 
-1. Đọc trọn vẹn nguyên văn [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
-   (`.agents/skills/sim/references/luat_nen_goc.txt`) trong **1 lần đọc** (628 dòng /
-   33.307 byte, dưới ngưỡng 800 dòng / 46.080 byte). Không tóm tắt thay cho đọc nguyên văn.
-2. Gọi `init_sim_session` của `sim-db` để tạo/nạp file SQLite riêng cho phiên và
-   bật cờ phiên mô phỏng (`sim_active`).
-3. Nếu người dùng gõ kèm lệnh `[Out-chat]` `(...)` ngay sau `/sim`, xử lý ngay bằng
-   `apply_outchat_command`. Nếu chỉ gõ `/sim`, xác nhận ngắn 1–2 câu rằng Hệ thống
-   mô phỏng phân tầng đã sẵn sàng ở tầng `[Out-chat]`.
+1. **Lượt `/sim` đầu:** Đọc nguyên văn [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
+   trong **1 lần đọc** (628 dòng / 33.307 byte). Gọi `init_sim_session`. Kèm `(...)`
+   thì xử lý bằng `apply_outchat_command`; chỉ `/sim` thì xác nhận ngắn ở `[Out-chat]`.
+2. **Sau `/compact`:** Đọc lại `SKILL.md` cho luật nền cố định. Khi đụng tình huống
+   đặc thù (hoặc thấy `rulebook_ref` trong `active_rule_alerts`), chỉ mở đúng
+   khoảng dòng của `luat_nen_goc.txt` **1 lần** nếu chưa có trong ngữ cảnh (cấm
+   đọc lặp): `M1-4:L1-125 | M5-7:L126-214 | M8-10:L215-312 | M11-14:L313-413 | M15-18:L414-482 | M19-24:L483-628`.
 
-## 2. Chu trình bắt buộc ở mọi lượt sau khi bật `/sim`
+## 2. Chu trình mọi lượt sau `/sim`
 
-Phân loại theo Mục 8 (`(...)`: `[Out-chat]`; hành động, `"..."`, `/.../`: `[Sim-chat]`).
-Nếu cùng một lượt có cả hai, xử lý `[Out-chat]` trước rồi chạy `[Sim-chat]` trên
-revision mới nhất.
+Phân loại theo Mục 8 (`(...)`: `[Out-chat]`; hành động, `"..."`, `/.../`:
+`[Sim-chat]`). Lượt hỗn hợp: xử lý `[Out-chat]` trước rồi chạy `[Sim-chat]` trên
+revision mới nhất. Lệnh `(...)` thuần giữa cảnh: xử lý và xác nhận gọn ở
+`[Out-chat]` (nếu người dùng muốn kể tiếp `[Sim-chat]` thì phải gọi thêm
+`commit_sim_turn`). Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì ghi bừa.
 
 ### Tầng `[Out-chat]` — Lệnh `(...)`
 
-- Gọi `apply_outchat_command` với đúng `command_type` chuẩn (cấm bịa tên như `set_possession`; lệnh sai hoặc `payload` rỗng/sai khóa sẽ bị từ chối):
-  - **Quan sát viên / quản trị**: `set_session_state` (`{"mode": "observer" | "admin"}`).
-  - **Nhập thể `T1`–`T4`**: `start_possession` (`{"host_entity_id", "possession_mode": "T1"|"T2"|"T3"|"T4"}`).
-  - **Thoát thể**: `detach_possession` (`{"return_mode": "observer" | "admin"}`).
-  - **Thực thể**: `create_entity`, `upsert_entity`, `edit_entity` (`entity_id`, `name`, `location_ref`, `state_patch`).
-  - **Luật / tiền đề**: `upsert_rule`, `set_rule`, `amend_rule`, `revoke_rule`, `set_outchat_premise`.
-  - **Khác**: `grant_permission`, `revoke_permission`, `create_item`/`upsert_item`/`edit_item`, `upsert_relationship`, `add_memory`, `record_event`, `upsert_thread`, `update_world`, `set_world_ontology`, `batch_update`.
-- Lệnh phủ nhận sự kiện (Mục 21): dùng `rollback_to_revision` về revision mục tiêu (tra bằng `inspect_revision_history` nếu cần; chỉ cấp `paradox_grants` khi người dùng xác lập nghịch lý song song).
+- Dùng đúng `command_type` chuẩn trong `apply_outchat_command` (cấm bịa tên):
+  - **Phiên / Nhập thể:** `set_session_state` (`admin`|`observer`), `start_possession`
+    (`host_entity_id`, `possession_mode` mặc định `T1`; với `T3` truyền kèm
+    `implanted_memories`), `detach_possession`.
+  - **Thế giới / Thực thể / Đồ:** `update_world`, `set_world_ontology`, `reset_world`,
+    `create_entity`/`upsert_entity`/`edit_entity`/`delete_entity`,
+    `create_item`/`upsert_item`/`edit_item`/`delete_item`.
+  - **Luật / Quyền / Khác:** `upsert_rule`/`set_rule`/`amend_rule`/`revoke_rule`,
+    `set_outchat_premise` (luật cấp quyền thao túng thực tại nhớ tạo kèm quyền
+    `sim_reality_edit_granted`), `grant_permission` (Quan sát viên dùng
+    `holder_entity_id="observer"`)/`revoke_permission`, `upsert_relationship`,
+    `add_memory`/`edit_memory`/`refute_memory`, `record_event`, `upsert_thread`,
+    `batch_update`.
+- Phủ nhận sự kiện (Mục 21): `rollback_to_revision` (tra `inspect_revision_history`;
+  chỉ cấp `paradox_grants` khi người dùng xác lập).
 
 ### Tầng `[Sim-chat]` — Đúng thứ tự `Load → Commit → Narrate`
 
-1. **Load**: Gọi `load_turn_context` lấy World State, ký ức theo `owner_entity_id`, `scene_continuity`, `active_threads` và `active_rule_alerts` (gọi `search_world_records` / `inspect_revision_history` nếu `memories_truncated_counts` báo bị cắt hoặc cần tra sâu).
-2. **Reason**: Tuân thủ tuyệt đối luật gốc, đặc biệt:
-   - **Mục 4**: Tiền đề `[Out-chat]` (tuyệt đối) vs xác suất tự nhiên động (tự quyết ngầm, không đùn đẩy vùng xám sang `[Out-chat]`).
-   - **Mục 7.3**: Nhập thể `T1`–`T4`; **khóa cứng T3** (cấm lệnh `[Out-chat]` từ vật chủ có hiệu lực, miêu tả trung thực sự bất lực) và **thoát thể T4** (xóa ký ức lúc đoạt xá, giữ hậu quả vật lý).
-   - **Mục 10**: Cô lập kiến thức theo chủ thể; không dùng kiến thức người kể cho nhân vật.
-   - **Mục 22**: Cấm tự sửa luật nền trái phép, tự cấp quyền, tự tạo tài nguyên quyết định hay thiên vị người dùng.
-   - **Mục 23**: Tự kiểm tra đủ 10 điểm trước khi chốt diễn biến.
-3. **Commit**: Gọi `commit_sim_turn` (đúng `expected_parent_revision`) **trước khi xuất văn bản cuối**. Nếu gặp lỗi rào chắn (sai revision, thiếu quyền, T3 phạm quy, vật phẩm không tồn tại/hỏng), sửa diễn biến và commit lại cho đến khi hợp lệ.
-4. **Narrate**: Xuất lời kể `[Sim-chat]` tự nhiên, sống động theo Mục 19–20.
+1. **Load:** Gọi `load_turn_context` lấy World State, `colocated_entities`, ký ức
+   theo chủ thể, `scene_continuity`, `active_threads`, `active_rule_alerts` (gọi
+   `search_world_records` khi bị cắt).
+2. **Reason:** Luật gốc là tuyệt đối — **không ỷ lại vào tool báo OK thay cho tự
+   kiểm logic**:
+   - **Mục 4 & 17:** Tiền đề `[Out-chat]` (tuyệt đối) vs xác suất tự nhiên động
+     (tự quyết kèo 50/50, không chiều người dùng, không tạo cứu nguy vô căn cứ).
+   - **Mục 7.3:** `T1` khóa meta; `T2` mang `t2_observer_memories` xuyên xác;
+     **khóa cứng T3** (nỗ lực gọi lệnh nằm trong `"..."`/hành động, cấm hiệu lực,
+     giữ điểm mù `is_host_blind_spot`); thoát `T4` xóa ký ức lúc đoạt xá, giữ hậu
+     quả vật lý.
+   - **Mục 10 & 13:** Cô lập kiến thức theo chủ thể; luôn soát `items_and_resources`
+     trước khi dùng/đưa đồ (cấm bịa đồ sẵn trong túi). Tạo đồ mới trong `[Sim-chat]`
+     phải khai `acquisition_basis` + `acquisition_reason`.
+   - **Mục 19–20, Mục 22–23:** Không nhảy cóc/tóm tắt quá trình có ý nghĩa, dừng tự
+     nhiên; cấm sửa luật nền/tiền đề trái phép; tự rà đủ 10 điểm Mục 23.
+3. **Commit:** Gọi `commit_sim_turn` (đúng `expected_parent_revision`; đẩy
+   `world_time` trực tiếp tại đây) **trước khi xuất lời kể**. Lỗi rào chắn thì
+   sửa diễn biến rồi commit lại.
+4. **Narrate:** Xuất lời kể `[Sim-chat]` tự nhiên, sống động.
 
-## 3. Quy tắc trình bày (cả `[Out-chat]` lẫn `[Sim-chat]`)
+## 3. Trình bày (cả hai tầng)
 
-- **TUYỆT ĐỐI KHÔNG** hiển thị mã kỹ thuật (`ent_...`, `rev_...`, UUID), JSON trạng thái hay tên tool MCP trong cả câu trả lời `[Out-chat]` lẫn `[Sim-chat]` — chỉ dùng tên tự nhiên của nhân vật, địa điểm, vật phẩm, luật; chỉ nêu mã kỹ thuật khi người dùng chủ động hỏi.
+- **TUYỆT ĐỐI KHÔNG** lộ mã kỹ thuật (`ent_...`, `rev_...`, UUID), JSON hay tên
+  tool MCP trừ khi người dùng hỏi — chỉ dùng tên tự nhiên.

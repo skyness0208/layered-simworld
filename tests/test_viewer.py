@@ -1049,6 +1049,95 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertIn("Tailscale", err_buf.getvalue())
         self.assertIn("0.0.0.0", err_buf.getvalue())
 
+    # ------------------------------------------------------------------
+    # Test 8: Vietnamese linear ontology, observer permissions, T1/T2 alerts, deleted item hiding
+    # ------------------------------------------------------------------
+    def test_08_vietnamese_linear_ontology_observer_perms_and_t1_t2_alerts(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Thế Giới Tuyến Tính Việt",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3D chuẩn",
+                "causality_model": "nhân quả thông thường",
+                "identity_model": "đơn nhất",
+            },
+            initial_entities=[{"entity_id": "ent_linh", "name": "Linh"}],
+            initial_items=[
+                {"item_id": "item_keep", "name": "Đèn Dầu"},
+                {"item_id": "item_drop", "name": "Mảnh Rác"},
+            ],
+        )
+        head = init["active_head_revision_id"]
+        r1 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_obs",
+                "holder_entity_id": "observer",
+                "target_scope": "vision",
+                "domain_scope": "sảnh",
+                "conditions": "Bán kính 5m",
+                "limits": "Chỉ quan sát",
+                "effective_layer": "sim_only",
+            },
+            expected_parent_revision=head,
+        )
+        head = r1["revision_id"]
+        r2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_real",
+                "holder_entity_id": "ent_linh",
+                "target_scope": "*",
+                "domain_scope": "vật lý",
+                "conditions": "Khi cầm trượng",
+                "limits": "1 lần/ngày",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=head,
+        )
+        head = r2["revision_id"]
+        r3 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_item",
+            payload={"item_id": "item_drop"},
+            expected_parent_revision=head,
+        )
+        head = r3["revision_id"]
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_linh", "possession_mode": "T2"},
+            expected_parent_revision=head,
+        )
+
+        base_url = self._start_viewer_server()
+        st, _, raw = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st, 200)
+        data = json.loads(raw.decode("utf-8"))
+
+        alert_codes = {a["code"] for a in data["active_rule_alerts"]}
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", alert_codes)
+        self.assertIn("T2_OBSERVER_ACTIVE", alert_codes)
+        real_alert = next(
+            a
+            for a in data["active_rule_alerts"]
+            if a["code"] == "SIM_REALITY_EDIT_PERMISSION_ACTIVE"
+        )
+        self.assertEqual(real_alert["refs"]["permissions"][0]["conditions"], "Khi cầm trượng")
+        self.assertEqual(real_alert["refs"]["permissions"][0]["limits"], "1 lần/ngày")
+        self.assertEqual([i["item_id"] for i in data["items_and_resources"]], ["item_keep"])
+        self.assertTrue(
+            any(
+                p["permission_id"] == "perm_obs"
+                and p["holder_entity_name"] == "Quan sát viên"
+                for p in data["permissions"]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
