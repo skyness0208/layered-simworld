@@ -1,0 +1,4293 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sổ tay Thế giới — SimWorld</title>
+  <style>
+    :root {
+      --paper-bg: #f3eee4;
+      --paper-bg-deep: #eae2d3;
+      --surface: #fffdf9;
+      --surface-soft: #f8f4ec;
+      --surface-hover: #f0e9dc;
+      --border: #e2d9c8;
+      --border-strong: #c9bca5;
+
+      --ink: #1f242c;
+      --ink-secondary: #4e5865;
+      --ink-muted: #78828f;
+
+      --accent: #1c5a78;
+      --accent-hover: #154760;
+      --accent-soft: #e7f1f6;
+      --accent-border: #bdd7e4;
+
+      --jade: #1d7254;
+      --jade-soft: #e6f4ee;
+      --jade-border: #b8dfce;
+
+      --ochre: #9f5a10;
+      --ochre-soft: #fcf1e0;
+      --ochre-border: #ebd0a7;
+
+      --crimson: #a83232;
+      --crimson-soft: #fbeaea;
+      --crimson-border: #e9bcbc;
+
+      --plum: #663d99;
+      --plum-soft: #f2ebfb;
+      --plum-border: #d5c1ee;
+
+      --tech-bg: #1e2530;
+      --tech-text: #dce6f2;
+      --tech-muted: #93a6bf;
+      --tech-border: #334154;
+
+      --radius: 14px;
+      --radius-md: 10px;
+      --radius-sm: 7px;
+      --shadow-sm: 0 1px 2px rgba(31, 36, 44, 0.05), 0 3px 10px rgba(31, 36, 44, 0.04);
+      --shadow-md: 0 6px 24px rgba(31, 36, 44, 0.09);
+
+      --serif: Georgia, "Cambria", "Times New Roman", serif;
+      --sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: "Cascadia Code", "Consolas", "Courier New", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(255, 252, 245, 0.9), transparent 45%),
+        radial-gradient(circle at 88% 8%, rgba(231, 241, 246, 0.45), transparent 42%),
+        var(--paper-bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 14.5px;
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    /* ================= TOP HEADER ================= */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: rgba(255, 253, 249, 0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      justify-content: space-between;
+      box-shadow: 0 1px 6px rgba(31, 36, 44, 0.04);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(145deg, var(--accent), #2a7899);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--serif);
+      font-size: 18px;
+      font-weight: 700;
+      box-shadow: 0 2px 8px rgba(28, 90, 120, 0.25);
+    }
+    .brand-copy {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+    .brand-title {
+      font-family: var(--serif);
+      font-weight: 700;
+      font-size: 17px;
+      color: var(--ink);
+      letter-spacing: 0.1px;
+    }
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ro-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--jade);
+      display: inline-block;
+    }
+
+    .topbar-selectors {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 10px;
+      flex: 1 1 420px;
+      min-width: 240px;
+    }
+
+    .field-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 4px 8px 4px 10px;
+      min-width: 190px;
+      max-width: 310px;
+      flex: 1 1 190px;
+    }
+    .field-group label {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      letter-spacing: 0.2px;
+    }
+    .field-group select {
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      outline: none;
+      width: 100%;
+      min-width: 0;
+      padding: 3px 2px;
+      cursor: pointer;
+    }
+    .field-group.universe-group {
+      background: var(--plum-soft);
+      border-color: var(--plum-border);
+    }
+    .field-group.universe-group label {
+      color: var(--plum);
+    }
+
+    /* Quick Search */
+    .quick-search-wrap {
+      position: relative;
+      flex: 1 1 220px;
+      min-width: 190px;
+      max-width: 340px;
+    }
+    .quick-search-input {
+      width: 100%;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 32px 7px 34px;
+      font-family: var(--sans);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .quick-search-input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(28, 90, 120, 0.12);
+    }
+    .quick-search-icon {
+      position: absolute;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--ink-muted);
+      font-size: 13px;
+      pointer-events: none;
+    }
+    .quick-search-clear {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      cursor: pointer;
+      font-size: 14px;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .quick-search-clear:hover {
+      background: var(--surface-hover);
+      color: var(--ink);
+    }
+    .quick-search-results {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      min-width: 320px;
+      max-height: 440px;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-md);
+      z-index: 90;
+      padding: 8px;
+    }
+    .qs-group-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      color: var(--ink-muted);
+      padding: 6px 8px 4px 8px;
+    }
+    .qs-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: none;
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: var(--ink);
+      font-family: var(--sans);
+    }
+    .qs-item:hover {
+      background: var(--accent-soft);
+    }
+    .qs-item-title {
+      font-weight: 600;
+      font-size: 13.2px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .qs-item-sub {
+      font-size: 12px;
+      color: var(--ink-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+
+    /* Right Controls */
+    .topbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s, border-color 0.15s;
+      white-space: nowrap;
+    }
+    .btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--accent);
+      padding: 4px 8px;
+    }
+    .btn-ghost:hover {
+      background: var(--accent-soft);
+    }
+    .btn-sm {
+      padding: 4px 9px;
+      font-size: 12px;
+    }
+
+    .switch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 11px 5px 8px;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .switch-label input {
+      position: absolute;
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .switch-track {
+      width: 30px;
+      height: 17px;
+      border-radius: 999px;
+      background: #cfc6b6;
+      position: relative;
+      transition: background 0.18s;
+      flex-shrink: 0;
+    }
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      transition: transform 0.18s;
+    }
+    .switch-label input:checked + .switch-track {
+      background: var(--accent);
+    }
+    .switch-label input:checked + .switch-track::after {
+      transform: translateX(13px);
+    }
+    .switch-label.active {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .switch-label.tech-active {
+      border-color: var(--tech-border);
+      background: var(--tech-bg);
+      color: var(--tech-text);
+    }
+    .switch-label.tech-active input:checked + .switch-track {
+      background: #4e8fc2;
+    }
+
+    .sync-clock {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    /* ================= 3-SPACE NAVIGATION ================= */
+    .spaces-nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+    }
+    .space-tab {
+      background: transparent;
+      border: none;
+      border-bottom: 2.5px solid transparent;
+      color: var(--ink-secondary);
+      font-family: var(--sans);
+      font-size: 14px;
+      font-weight: 600;
+      padding: 13px 16px 11px 16px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      transition: color 0.15s, border-color 0.15s;
+    }
+    .space-tab:hover { color: var(--ink); }
+    .space-tab.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    .space-badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      color: var(--ink-muted);
+      border: 1px solid var(--border);
+    }
+    .space-tab.active .space-badge {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-border);
+    }
+
+    /* ================= MAIN CONTAINER ================= */
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 22px 22px 48px 22px;
+    }
+
+    .error-banner {
+      background: var(--crimson-soft);
+      border: 1px solid var(--crimson-border);
+      color: var(--crimson);
+      border-radius: var(--radius-md);
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-weight: 600;
+    }
+
+    .tech-banner {
+      background: var(--tech-bg);
+      color: var(--tech-text);
+      border: 1px solid var(--tech-border);
+      border-radius: var(--radius-md);
+      padding: 9px 14px;
+      margin-bottom: 16px;
+      font-size: 12.5px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Empty State */
+    .empty-state {
+      max-width: 620px;
+      margin: 56px auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 36px 32px;
+      text-align: center;
+      box-shadow: var(--shadow-sm);
+    }
+    .empty-emblem {
+      width: 58px;
+      height: 58px;
+      border-radius: 16px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--serif);
+      font-size: 26px;
+      margin-bottom: 14px;
+    }
+    .empty-state h2 {
+      font-family: var(--serif);
+      font-size: 22px;
+      margin: 0 0 10px 0;
+    }
+    .empty-state p {
+      color: var(--ink-secondary);
+      margin: 0 0 18px 0;
+    }
+    .guide-box {
+      text-align: left;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      margin: 18px 0;
+    }
+    .guide-box ol {
+      margin: 0;
+      padding-left: 20px;
+    }
+    .guide-box li {
+      margin: 8px 0;
+    }
+    .cmd-pill {
+      display: inline-block;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      border-radius: 5px;
+      padding: 1px 7px;
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    /* ================= CARDS & TYPOGRAPHY ================= */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 18px;
+    }
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .card-title {
+      font-family: var(--serif);
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-kicker {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--ink-muted);
+      margin: 0 0 6px 0;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .badge-jade { background: var(--jade-soft); color: var(--jade); border-color: var(--jade-border); }
+    .badge-ochre { background: var(--ochre-soft); color: var(--ochre); border-color: var(--ochre-border); }
+    .badge-crimson { background: var(--crimson-soft); color: var(--crimson); border-color: var(--crimson-border); }
+    .badge-plum { background: var(--plum-soft); color: var(--plum); border-color: var(--plum-border); }
+
+    .link-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      cursor: pointer;
+      font-family: var(--sans);
+      transition: background 0.14s;
+    }
+    .link-chip:hover {
+      background: #d5e8f2;
+    }
+
+    /* Technical Block (only rendered in techMode) */
+    .tech-block {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: var(--tech-bg);
+      color: var(--tech-text);
+      border: 1px solid var(--tech-border);
+      border-radius: var(--radius-sm);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .tech-inline {
+      display: inline-block;
+      background: var(--tech-bg);
+      color: var(--tech-text);
+      border: 1px solid var(--tech-border);
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      vertical-align: middle;
+    }
+    .tech-pre {
+      margin: 6px 0 0 0;
+      padding: 8px 10px;
+      background: #141921;
+      color: #d6e2f0;
+      border: 1px solid var(--tech-border);
+      border-radius: 6px;
+      overflow-x: auto;
+      max-height: 260px;
+      font-family: var(--mono);
+      font-size: 11.8px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .tech-block summary {
+      cursor: pointer;
+      color: #8cc2f2;
+      font-weight: 600;
+    }
+
+    /* ================= SPACE 1: WORLD ATLAS ================= */
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 18px;
+      margin-bottom: 18px;
+    }
+    .world-hero-name {
+      font-family: var(--serif);
+      font-size: 26px;
+      font-weight: 700;
+      margin: 2px 0 8px 0;
+      line-height: 1.25;
+      color: var(--ink);
+    }
+    .world-hero-desc {
+      font-size: 15px;
+      color: var(--ink-secondary);
+      margin: 0 0 16px 0;
+    }
+    .atlas-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+    }
+    .stat-pill {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 12px;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .stat-num {
+      font-family: var(--serif);
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .stat-lbl {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    /* User State Card */
+    .state-card {
+      position: relative;
+      overflow: hidden;
+      border-width: 1.5px;
+    }
+    .state-card.mode-admin { border-color: var(--plum-border); background: linear-gradient(180deg, #faf7fe, var(--surface)); }
+    .state-card.mode-observer { border-color: var(--accent-border); background: linear-gradient(180deg, #f3f9fc, var(--surface)); }
+    .state-card.mode-possessing { border-color: var(--ochre-border); background: linear-gradient(180deg, #fef9f0, var(--surface)); }
+    .state-card.mode-t3 { border-color: var(--crimson-border); background: linear-gradient(180deg, #fef4f4, var(--surface)); }
+
+    .state-headline {
+      font-family: var(--serif);
+      font-size: 19px;
+      font-weight: 700;
+      margin: 4px 0 8px 0;
+    }
+    .state-desc {
+      font-size: 13.8px;
+      color: var(--ink-secondary);
+      margin: 0 0 12px 0;
+    }
+    .tier-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin: 12px 0 4px 0;
+    }
+    .tier-box {
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+    .tier-box strong { display: block; font-size: 12.5px; }
+    .tier-box.active {
+      border-color: var(--ochre);
+      background: var(--ochre-soft);
+      color: var(--ochre);
+    }
+    .tier-box.active-t3 {
+      border-color: var(--crimson);
+      background: var(--crimson-soft);
+      color: var(--crimson);
+    }
+
+    /* Notices */
+    .notices-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .notice-bar {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .notice-bar.sev-critical { background: var(--crimson-soft); border-color: var(--crimson-border); }
+    .notice-bar.sev-high { background: var(--ochre-soft); border-color: var(--ochre-border); }
+    .notice-bar.sev-medium { background: var(--plum-soft); border-color: var(--plum-border); }
+    .notice-bar.sev-info { background: var(--accent-soft); border-color: var(--accent-border); }
+    .notice-icon { font-size: 16px; line-height: 1.4; flex-shrink: 0; }
+    .notice-title { font-weight: 700; font-size: 13.8px; }
+    .notice-msg { font-size: 13px; color: var(--ink-secondary); }
+
+    /* Ontology Grid */
+    .ontology-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .onto-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .onto-card.special {
+      background: var(--plum-soft);
+      border-color: var(--plum-border);
+    }
+    .onto-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .onto-val {
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--ink);
+    }
+    .onto-sub {
+      font-size: 12.6px;
+      color: var(--ink-secondary);
+    }
+
+    /* Locations Strip */
+    .locations-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px dashed var(--border);
+    }
+    .loc-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .loc-name { font-weight: 700; font-size: 13.8px; color: var(--accent); }
+    .loc-desc { font-size: 12.8px; color: var(--ink-secondary); margin-top: 2px; }
+
+    /* Rules & Threads */
+    .rule-group {
+      margin-bottom: 16px;
+    }
+    .rule-group:last-child { margin-bottom: 0; }
+    .rule-group-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink-secondary);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .entry-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .rule-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 13px 15px;
+    }
+    .rule-card.kind-outchat_premise {
+      border-left-color: var(--plum);
+      background: linear-gradient(90deg, rgba(242, 235, 251, 0.7), var(--surface-soft));
+    }
+    .rule-card.kind-amendment {
+      border-left-color: var(--ochre);
+      background: linear-gradient(90deg, rgba(252, 241, 224, 0.7), var(--surface-soft));
+    }
+    .rule-card.inactive {
+      opacity: 0.68;
+      border-left-color: var(--ink-muted);
+    }
+    .entry-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px 10px;
+      margin-bottom: 5px;
+    }
+    .entry-title {
+      font-weight: 700;
+      font-size: 14.8px;
+      color: var(--ink);
+    }
+    .entry-body {
+      font-size: 14px;
+      color: var(--ink);
+      white-space: pre-wrap;
+    }
+    .entry-foot {
+      margin-top: 8px;
+      font-size: 12.4px;
+      color: var(--ink-secondary);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+    }
+
+    .threads-2col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+
+    /* ================= SPACE 2: MASTER-DETAIL DOSSIER ================= */
+    .dossier-layout {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    .master-col {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+      position: sticky;
+      top: 76px;
+      max-height: calc(100vh - 96px);
+      display: flex;
+      flex-direction: column;
+    }
+    .master-head {
+      padding: 14px 14px 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+    .master-search {
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      font-family: var(--sans);
+      font-size: 13px;
+      color: var(--ink);
+      outline: none;
+    }
+    .master-search:focus { border-color: var(--accent); }
+    .master-list {
+      overflow-y: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .master-section-lbl {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--ink-muted);
+      padding: 8px 8px 4px 8px;
+    }
+    .master-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+      padding: 10px 11px;
+      cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-family: var(--sans);
+      color: var(--ink);
+      transition: background 0.14s, border-color 0.14s;
+    }
+    .master-item:hover {
+      background: var(--surface-hover);
+    }
+    .master-item.selected {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+    .avatar-circle {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: var(--paper-bg-deep);
+      color: var(--accent);
+      font-family: var(--serif);
+      font-weight: 700;
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      border: 1px solid var(--border-strong);
+    }
+    .master-item.selected .avatar-circle {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .avatar-circle.items-icon {
+      border-radius: 9px;
+      background: var(--ochre-soft);
+      color: var(--ochre);
+      border-color: var(--ochre-border);
+    }
+    .master-item-body {
+      min-width: 0;
+      flex: 1;
+    }
+    .master-item-name {
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .master-item-sub {
+      font-size: 12.2px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .master-divider {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 6px 4px;
+    }
+
+    /* Detail Column */
+    .detail-col {
+      min-width: 0;
+    }
+    .dossier-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .dossier-name {
+      font-family: var(--serif);
+      font-size: 24px;
+      font-weight: 700;
+      margin: 0 0 4px 0;
+    }
+    .dossier-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+    .attr-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 9px;
+      margin-top: 14px;
+    }
+    .attr-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 11px;
+    }
+    .attr-k {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      font-weight: 600;
+    }
+    .attr-v {
+      font-size: 13.8px;
+      font-weight: 700;
+      color: var(--ink);
+      word-break: break-word;
+    }
+
+    .dossier-subgrid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .perm-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+    }
+    .perm-card.layer-reality { border-left-color: var(--ochre); background: #fffaf2; }
+    .perm-card.layer-admin { border-left-color: var(--plum); background: #faf7fe; }
+    .perm-dl {
+      display: grid;
+      grid-template-columns: 115px 1fr;
+      gap: 4px 10px;
+      font-size: 13px;
+      margin-top: 8px;
+    }
+    .perm-dl dt { color: var(--ink-muted); font-weight: 600; }
+    .perm-dl dd { margin: 0; color: var(--ink); }
+
+    .item-tile {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+    }
+    .items-catalog-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 12px;
+    }
+
+    .rel-row {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .strength-bar {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      width: 90px;
+      display: inline-block;
+      vertical-align: middle;
+    }
+    .strength-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+    }
+
+    /* Memory Filters & Cards */
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 14px;
+    }
+    .filter-pill {
+      background: var(--surface-soft);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-family: var(--sans);
+      font-size: 12.8px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.14s;
+    }
+    .filter-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--ink);
+    }
+    .filter-pill.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .filter-pill .pill-cnt {
+      font-size: 11.5px;
+      opacity: 0.85;
+    }
+
+    .mem-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--jade);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+    }
+    .mem-card.kind-uncertain { border-left-color: var(--accent); }
+    .mem-card.kind-refuted { border-left-color: var(--ink-muted); opacity: 0.82; }
+    .mem-card.kind-t4 {
+      border-left-color: var(--ochre);
+      background: #fefaf2;
+    }
+    .mem-card.kind-paradox {
+      border-left-color: var(--plum);
+      background: #f9f5fe;
+    }
+    .mem-card.kind-pruned {
+      border-left-color: var(--crimson);
+      background: #fef6f6;
+      opacity: 0.78;
+    }
+    .mem-text {
+      font-size: 14.2px;
+      color: var(--ink);
+      white-space: pre-wrap;
+      margin: 4px 0;
+    }
+    .mem-text.t4-erased {
+      color: var(--ink-secondary);
+      text-decoration: line-through;
+      text-decoration-color: rgba(159, 90, 16, 0.55);
+    }
+    .mem-note-box {
+      margin-top: 7px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 12.5px;
+    }
+    .mem-note-t4 { background: var(--ochre-soft); color: var(--ochre); border: 1px solid var(--ochre-border); }
+    .mem-note-paradox { background: var(--plum-soft); color: var(--plum); border: 1px solid var(--plum-border); }
+    .mem-note-t3 { background: var(--crimson-soft); color: var(--crimson); border: 1px solid var(--crimson-border); }
+
+    /* ================= SPACE 3: TIMELINE & ADMIN LOG ================= */
+    .timeline-layout {
+      display: grid;
+      grid-template-columns: 1.95fr 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+
+    .timeline-rail {
+      position: relative;
+      padding-left: 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .timeline-rail::before {
+      content: "";
+      position: absolute;
+      left: 8px;
+      top: 10px;
+      bottom: 10px;
+      width: 2.5px;
+      background: linear-gradient(180deg, var(--accent-border), var(--jade));
+      border-radius: 999px;
+    }
+
+    .tl-step {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .tl-step::before {
+      content: "";
+      position: absolute;
+      left: -23px;
+      top: 18px;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--surface);
+      border: 3px solid var(--accent);
+    }
+    .tl-step.is-head {
+      border-color: var(--jade-border);
+      box-shadow: 0 0 0 2px rgba(29, 114, 84, 0.12), var(--shadow-sm);
+    }
+    .tl-step.is-head::before {
+      background: var(--jade);
+      border-color: var(--jade);
+      box-shadow: 0 0 0 4px var(--jade-soft);
+    }
+    .tl-step.is-outchat::before {
+      border-color: var(--plum);
+    }
+
+    .tl-events {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .tl-event-item {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      font-size: 13.5px;
+    }
+
+    /* Rolled-back Pruned Branch (Dimmed & Collapsible) */
+    .pruned-branch-box {
+      position: relative;
+      margin-top: -4px;
+      margin-left: 16px;
+      background: rgba(251, 234, 234, 0.42);
+      border: 1.5px dashed var(--crimson-border);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      color: var(--ink-secondary);
+      transition: opacity 0.15s;
+    }
+    .pruned-branch-box:not([open]) {
+      opacity: 0.78;
+    }
+    .pruned-branch-box:hover {
+      opacity: 1;
+    }
+    .pruned-branch-box > summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 13.2px;
+      color: var(--crimson);
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+    }
+    .pruned-branch-box > summary::-webkit-details-marker { display: none; }
+    .pruned-step-list {
+      margin-top: 10px;
+      padding-left: 14px;
+      border-left: 2px dashed var(--crimson-border);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .pruned-step {
+      background: rgba(255, 253, 249, 0.72);
+      border: 1px solid var(--crimson-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      opacity: 0.85;
+    }
+
+    /* Side Admin Log */
+    .audit-col {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+      position: sticky;
+      top: 76px;
+      max-height: calc(100vh - 96px);
+      display: flex;
+      flex-direction: column;
+    }
+    .audit-feed {
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-right: 2px;
+    }
+    .audit-entry {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-left: 3.5px solid var(--plum);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .audit-entry.is-rollback {
+      border-left-color: var(--crimson);
+      background: #fdf5f5;
+    }
+    .audit-entry.is-init {
+      border-left-color: var(--accent);
+    }
+    .audit-title {
+      font-weight: 700;
+      font-size: 13.4px;
+      color: var(--ink);
+    }
+    .audit-desc {
+      font-size: 12.8px;
+      color: var(--ink-secondary);
+      margin-top: 3px;
+    }
+    .audit-time {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      margin-top: 5px;
+    }
+
+    .highlight-pulse {
+      animation: pulseGlow 1.8s ease;
+    }
+    @keyframes pulseGlow {
+      0% { box-shadow: 0 0 0 0 rgba(28, 90, 120, 0.45); }
+      35% { box-shadow: 0 0 0 5px rgba(28, 90, 120, 0.25); }
+      100% { box-shadow: 0 0 0 0 rgba(28, 90, 120, 0); }
+    }
+
+    .muted { color: var(--ink-muted); }
+    .hidden { display: none !important; }
+
+    /* Responsive */
+    @media (max-width: 980px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .dossier-layout { grid-template-columns: 1fr; }
+      .master-col { position: static; max-height: none; }
+      .timeline-layout { grid-template-columns: 1fr; }
+      .audit-col { position: static; max-height: none; }
+    }
+    @media (max-width: 680px) {
+      html, body { overflow-x: hidden; }
+      .topbar { padding: 10px 12px; gap: 8px; }
+      .topbar-selectors {
+        flex: 1 1 100%;
+        min-width: 0;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+      .field-group {
+        min-width: 0;
+        max-width: 100%;
+        width: 100%;
+        flex: 0 0 auto;
+      }
+      .quick-search-wrap {
+        min-width: 0;
+        max-width: 100%;
+        width: 100%;
+        flex: 0 0 auto;
+      }
+      .quick-search-results {
+        min-width: 0;
+        max-width: 100%;
+        width: 100%;
+      }
+      .topbar-actions {
+        width: 100%;
+        justify-content: flex-start;
+        gap: 6px;
+      }
+      .spaces-nav {
+        padding: 0 8px;
+        gap: 2px;
+        -webkit-overflow-scrolling: touch;
+      }
+      .space-tab {
+        padding: 10px 11px 9px 11px;
+        font-size: 13px;
+        gap: 5px;
+      }
+      .container { padding: 12px 10px 32px 10px; }
+      .dossier-layout {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+      }
+      .master-col {
+        position: static;
+        max-height: 280px;
+        min-width: 0;
+        max-width: 100%;
+      }
+      .detail-col {
+        min-width: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      .tier-strip { grid-template-columns: repeat(2, 1fr); }
+      .perm-dl { grid-template-columns: 1fr; gap: 2px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">❖</div>
+      <div class="brand-copy">
+        <span class="brand-title">Sổ tay Thế giới</span>
+        <span class="brand-sub"><span class="ro-dot"></span>Chỉ đọc • Không tốn lượt AI</span>
+      </div>
+    </div>
+
+    <div class="topbar-selectors">
+      <div class="field-group">
+        <label for="sessionSelect">Phiên chơi</label>
+        <select id="sessionSelect" aria-label="Chọn phiên chơi">
+          <option value="">Đang tải danh sách phiên chơi...</option>
+        </select>
+      </div>
+
+      <div id="universeWrap" class="field-group universe-group hidden">
+        <label for="universeSelect">Thế giới / Vũ trụ</label>
+        <select id="universeSelect" aria-label="Chọn thế giới hoặc vũ trụ trong phiên"></select>
+      </div>
+
+      <div class="quick-search-wrap">
+        <span class="quick-search-icon" aria-hidden="true">⌕</span>
+        <input
+          id="quickSearchInput"
+          class="quick-search-input"
+          type="search"
+          placeholder="Tìm nhân vật, đồ vật, ký ức, sự kiện..."
+          aria-label="Tìm kiếm nhanh"
+          autocomplete="off"
+        />
+        <button id="quickSearchClear" class="quick-search-clear hidden" type="button" aria-label="Xóa tìm kiếm">×</button>
+        <div id="quickSearchResults" class="quick-search-results hidden" role="listbox"></div>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="refreshBtn" class="btn btn-primary" type="button">↻ Làm mới</button>
+
+      <label id="autoRefreshLabel" class="switch-label" title="Tự động kiểm tra thay đổi mỗi 3 giây">
+        <input id="autoRefreshToggle" type="checkbox" />
+        <span class="switch-track" aria-hidden="true"></span>
+        <span>Tự làm mới (3s)</span>
+      </label>
+
+      <label id="techModeLabel" class="switch-label" title="Bật để xem mã định danh, mã phiên bản và dữ liệu JSON gốc">
+        <input id="techModeToggle" type="checkbox" />
+        <span class="switch-track" aria-hidden="true"></span>
+        <span>Chế độ kỹ thuật</span>
+      </label>
+
+      <span id="syncClock" class="sync-clock">--:--</span>
+    </div>
+  </header>
+
+  <nav id="spacesNav" class="spaces-nav hidden" role="tablist" aria-label="Các không gian Sổ tay Thế giới">
+    <button class="space-tab active" data-space="atlas" role="tab" aria-selected="true">
+      Bức tranh Thế giới <span class="space-badge" id="badgeAtlas">0</span>
+    </button>
+    <button class="space-tab" data-space="dossier" role="tab" aria-selected="false">
+      Hồ sơ Thực thể &amp; Vật phẩm <span class="space-badge" id="badgeDossier">0</span>
+    </button>
+    <button class="space-tab" data-space="timeline" role="tab" aria-selected="false">
+      Dòng diễn biến &amp; Hoàn tác <span class="space-badge" id="badgeTimeline">0</span>
+    </button>
+  </nav>
+
+  <main class="container">
+    <div id="errorBanner" class="error-banner hidden"></div>
+    <div id="techBanner" class="tech-banner hidden"></div>
+
+    <section id="emptyState" class="empty-state hidden">
+      <div class="empty-emblem" aria-hidden="true">❖</div>
+      <h2>Chưa có thế giới nào được ghi chép</h2>
+      <p>
+        Sổ tay Thế giới hiện chưa tìm thấy phiên mô phỏng nào đang lưu trên máy.
+      </p>
+      <div class="guide-box">
+        <ol>
+          <li>Mở một cuộc trò chuyện mới trong dự án <strong>SimWorld</strong>.</li>
+          <li>Gõ <span class="cmd-pill">/sim</span> để khởi tạo Hệ thống mô phỏng phân tầng và dựng thế giới đầu tiên.</li>
+          <li>Quay lại đây và nhấn <strong>Làm mới</strong> (hoặc bật <strong>Tự làm mới (3s)</strong>).</li>
+        </ol>
+      </div>
+      <p class="muted" style="font-size: 12.8px; margin-bottom: 0;">
+        Trang này chỉ đọc dữ liệu để bạn theo dõi thế giới trực quan, không bao giờ chỉnh sửa dữ liệu hay làm gián đoạn quá trình chơi.
+      </p>
+    </section>
+
+    <div id="spacesContainer" class="hidden">
+      <section id="space-atlas"></section>
+      <section id="space-dossier" class="hidden"></section>
+      <section id="space-timeline" class="hidden"></section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const state = {
+        sessions: [],
+        worldsDir: "",
+        selectedConvId: null,
+        selectedWorldId: null,
+        worldData: null,
+        lastRaw: "",
+        activeSpace: "atlas", // 'atlas' | 'dossier' | 'timeline'
+        autoRefresh: false,
+        autoTimer: null,
+        techMode: false, // Default strictly OFF
+        // Space 1 options
+        showHistoricalRules: false,
+        // Space 2 Master-Detail options
+        dossierSelection: null, // entity_id or '__ITEMS__'
+        dossierSearch: "",
+        memFilter: "all", // 'all' | 'remembered' | 'uncertain' | 'refuted' | 't4_erased' | 'paradox' | 'pruned_tech'
+        // Space 3 Timeline options
+        expandAllPruned: false,
+        reverseTimeline: false,
+        // Quick search
+        quickQuery: "",
+        highlightTargetId: null,
+      };
+
+      const el = {
+        sessionSelect: document.getElementById("sessionSelect"),
+        universeWrap: document.getElementById("universeWrap"),
+        universeSelect: document.getElementById("universeSelect"),
+        quickInput: document.getElementById("quickSearchInput"),
+        quickClear: document.getElementById("quickSearchClear"),
+        quickResults: document.getElementById("quickSearchResults"),
+        refreshBtn: document.getElementById("refreshBtn"),
+        autoToggle: document.getElementById("autoRefreshToggle"),
+        autoLabel: document.getElementById("autoRefreshLabel"),
+        techToggle: document.getElementById("techModeToggle"),
+        techLabel: document.getElementById("techModeLabel"),
+        syncClock: document.getElementById("syncClock"),
+        spacesNav: document.getElementById("spacesNav"),
+        errorBanner: document.getElementById("errorBanner"),
+        techBanner: document.getElementById("techBanner"),
+        emptyState: document.getElementById("emptyState"),
+        spacesContainer: document.getElementById("spacesContainer"),
+        panes: {
+          atlas: document.getElementById("space-atlas"),
+          dossier: document.getElementById("space-dossier"),
+          timeline: document.getElementById("space-timeline"),
+        },
+        badges: {
+          atlas: document.getElementById("badgeAtlas"),
+          dossier: document.getElementById("badgeDossier"),
+          timeline: document.getElementById("badgeTimeline"),
+        },
+      };
+
+      // ==============================================================
+      // Utilities & Vietnamese Natural-Language Dictionaries
+      // ==============================================================
+
+      function esc(val) {
+        if (val === null || val === undefined) return "";
+        return String(val)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function fmtDateTime(iso) {
+        if (!iso) return "—";
+        try {
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return iso;
+          return d.toLocaleString("vi-VN", {
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+        } catch {
+          return iso;
+        }
+      }
+
+      function fmtShortDate(iso) {
+        if (!iso) return "";
+        try {
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return "";
+          return d.toLocaleString("vi-VN", {
+            day: "2-digit",
+            month: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+        } catch {
+          return "";
+        }
+      }
+
+      function nowClock() {
+        return new Date().toLocaleTimeString("vi-VN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+      }
+
+      function humanizeSlug(str) {
+        if (!str) return "";
+        const s = String(str).trim();
+        if (!s) return "";
+        // If it already contains spaces or Vietnamese diacritics, preserve naturally
+        if (/\s/.test(s) || /[^\x00-\x7F]/.test(s)) return s;
+        const cleaned = s.replace(/^(loc|ent|item|rule|perm|thr|evt|rev)_/i, "");
+        return cleaned
+          .replace(/[_-]+/g, " ")
+          .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      }
+
+      const COMMON_LOCATIONS = {
+        lobby: "Sảnh chính",
+        bridge: "Cầu chỉ huy",
+        vault: "Phòng két / Kho bảo mật",
+        reactor: "Khoang lò phản ứng",
+        citadel: "Pháo đài",
+        corridor: "Hành lang",
+        hallway: "Hành lang",
+        forest: "Khu rừng",
+        village: "Ngôi làng",
+        city: "Thành phố",
+        market: "Khu chợ",
+        temple: "Đền thờ",
+        library: "Thư viện",
+        laboratory: "Phòng thí nghiệm",
+        lab: "Phòng thí nghiệm",
+        gate: "Cổng chính",
+        room: "Căn phòng",
+        unknown: "Chưa xác định",
+      };
+
+      function resolveLocation(ref) {
+        if (!ref) return "Chưa xác định vị trí";
+        const d = state.worldData;
+        const locMap = (d && d.location_name_map) || {};
+        if (locMap[ref]) return locMap[ref];
+        const low = String(ref).trim().toLowerCase();
+        if (COMMON_LOCATIONS[low]) return COMMON_LOCATIONS[low];
+        return humanizeSlug(ref);
+      }
+
+      function resolveLocationDesc(ref) {
+        if (!ref || !state.worldData) return "";
+        const det = (state.worldData.location_details_map || {})[ref];
+        return det && det.description ? det.description : "";
+      }
+
+      const ENTITY_KIND_VI = {
+        biological: "Sinh thể",
+        human: "Con người",
+        creature: "Sinh vật",
+        animal: "Động vật",
+        mechanical: "Cơ khí / Máy móc",
+        machine: "Máy móc",
+        construct: "Tạo vật nhân tạo",
+        robot: "Người máy",
+        ai: "Trí tuệ nhân tạo",
+        consciousness: "Ý thức",
+        mind: "Tâm trí",
+        soul: "Linh hồn",
+        spirit: "Linh thể",
+        concept: "Khái niệm sống",
+        abstract: "Thực thể trừu tượng",
+        entity: "Thực thể",
+        npc: "Nhân vật",
+        character: "Nhân vật",
+        organization: "Tổ chức",
+        faction: "Phe phái",
+        group: "Nhóm / Tập thể",
+        deity: "Thần linh",
+      };
+
+      function viEntityKind(kind) {
+        if (!kind) return "Thực thể";
+        const k = String(kind).trim().toLowerCase();
+        return ENTITY_KIND_VI[k] || humanizeSlug(kind);
+      }
+
+      const ENTITY_STATUS_VI = {
+        active: { label: "Đang tồn tại", cls: "badge-jade" },
+        alive: { label: "Còn sống", cls: "badge-jade" },
+        inactive: { label: "Tạm ngưng", cls: "" },
+        unconscious: { label: "Bất tỉnh", cls: "badge-ochre" },
+        injured: { label: "Bị thương", cls: "badge-ochre" },
+        dead: { label: "Đã qua đời", cls: "badge-crimson" },
+        deceased: { label: "Đã qua đời", cls: "badge-crimson" },
+        destroyed: { label: "Đã bị phá hủy", cls: "badge-crimson" },
+        missing: { label: "Mất tích", cls: "badge-ochre" },
+        pruned_by_rollback: { label: "Thuộc nhánh đã hoàn tác", cls: "badge-crimson" },
+      };
+
+      function viEntityStatus(st) {
+        const k = String(st || "active").trim().toLowerCase();
+        return ENTITY_STATUS_VI[k] || { label: humanizeSlug(st), cls: "" };
+      }
+
+      const ITEM_KIND_VI = {
+        object: "Vật phẩm",
+        key: "Chìa khóa",
+        weapon: "Vũ khí",
+        armor: "Trang bị bảo hộ",
+        tool: "Công cụ",
+        device: "Thiết bị",
+        structure: "Công trình / Cửa",
+        door: "Cánh cửa",
+        document: "Tài liệu",
+        book: "Sách / Ghi chép",
+        resource: "Tài nguyên",
+        consumable: "Vật tiêu hao",
+        artifact: "Cổ vật / Tạo vật",
+        currency: "Tiền tệ",
+        vehicle: "Phương tiện",
+      };
+
+      function viItemKind(kind) {
+        if (!kind) return "Vật phẩm";
+        return ITEM_KIND_VI[String(kind).trim().toLowerCase()] || humanizeSlug(kind);
+      }
+
+      const ITEM_STATE_VI = {
+        operational: { label: "Hoạt động bình thường", cls: "badge-jade" },
+        active: { label: "Đang dùng được", cls: "badge-jade" },
+        locked: { label: "Đang khóa", cls: "badge-ochre" },
+        sealed: { label: "Đang phong ấn", cls: "badge-plum" },
+        broken: { label: "Bị hỏng", cls: "badge-crimson" },
+        damaged: { label: "Hư hại", cls: "badge-ochre" },
+        depleted: { label: "Đã cạn kiệt", cls: "badge-ochre" },
+        consumed: { label: "Đã dùng hết", cls: "" },
+        destroyed: { label: "Đã phá hủy", cls: "badge-crimson" },
+        disabled: { label: "Ngưng hoạt động", cls: "badge-crimson" },
+        unpowered: { label: "Mất năng lượng", cls: "badge-ochre" },
+      };
+
+      function viItemState(st) {
+        const k = String(st || "operational").trim().toLowerCase();
+        return ITEM_STATE_VI[k] || { label: humanizeSlug(st), cls: "" };
+      }
+
+      const RELATION_VI = {
+        ally: "Đồng minh",
+        friend: "Bạn bè",
+        close_friend: "Bạn thân",
+        enemy: "Kẻ thù",
+        rival: "Đối thủ",
+        hostile: "Thù địch",
+        family: "Gia đình",
+        sibling: "Anh chị em",
+        parent: "Cha / Mẹ",
+        child: "Con",
+        mentor: "Người dẫn dắt",
+        student: "Học trò",
+        leader: "Thủ lĩnh",
+        subordinate: "Thuộc hạ",
+        colleague: "Đồng nghiệp",
+        partner: "Cộng sự",
+        romantic: "Tình cảm",
+        lover: "Người yêu",
+        suspicious: "Nghi ngờ",
+        neutral: "Trung lập",
+        stranger: "Người lạ",
+        trust: "Tin tưởng",
+        fear: "Sợ hãi",
+        worship: "Sùng bái",
+      };
+
+      function viRelation(relType) {
+        if (!relType) return "Liên kết";
+        return RELATION_VI[String(relType).trim().toLowerCase()] || humanizeSlug(relType);
+      }
+
+      const STATE_KEY_VI = {
+        role: "Vai trò",
+        hp: "Sinh lực",
+        health: "Sức khỏe",
+        stamina: "Thể lực",
+        energy: "Năng lượng",
+        mana: "Ma lực",
+        mood: "Tâm trạng",
+        emotion: "Cảm xúc",
+        mental_state: "Trạng thái tinh thần",
+        physical_state: "Thể trạng",
+        has_admin_permission: "Quyền quản trị",
+        injury: "Chấn thương",
+        wound: "Vết thương",
+        scar_on_hand: "Vết sẹo trên tay",
+        age: "Tuổi",
+        title: "Danh hiệu",
+        faction: "Phe phái",
+        occupation: "Nghề nghiệp",
+        goal: "Mục tiêu",
+        personality: "Tính cách",
+        appearance: "Ngoại hình",
+        trust: "Mức độ tin cậy",
+        lock_state: "Tình trạng khóa",
+        material: "Chất liệu",
+        location: "Khu vực",
+        weight: "Trọng lượng",
+        durability: "Độ bền",
+        note: "Ghi chú",
+        notes: "Ghi chú",
+        description: "Mô tả",
+        domain: "Lĩnh vực",
+      };
+
+      const STATE_VAL_VI = {
+        high: "Cao",
+        medium: "Trung bình",
+        low: "Thấp",
+        locked: "Đang khóa",
+        unlocked: "Đã mở khóa",
+        open: "Đang mở",
+        closed: "Đang đóng",
+        engineer: "Kỹ sư",
+        guard: "Người gác",
+        physics: "Vật lý",
+        time: "Thời gian",
+        space: "Không gian",
+        memory: "Ký ức",
+        reality: "Thực tại",
+        magic: "Phép thuật",
+        mind: "Tâm trí",
+        matter: "Vật chất",
+        combat: "Chiến đấu",
+        social: "Giao tiếp",
+        perception: "Nhận thức",
+      };
+
+      function viAttrKey(key) {
+        const k = String(key || "").trim().toLowerCase();
+        return STATE_KEY_VI[k] || humanizeSlug(key);
+      }
+
+      function viAttrValue(val) {
+        if (val === null || val === undefined || val === "") return "—";
+        if (typeof val === "boolean") return val ? "Có" : "Không";
+        if (typeof val === "number") return String(val);
+        if (typeof val === "string") {
+          const low = val.trim().toLowerCase();
+          if (STATE_VAL_VI[low]) return STATE_VAL_VI[low];
+          if (COMMON_LOCATIONS[low]) return COMMON_LOCATIONS[low];
+          const locMap = (state.worldData && state.worldData.location_name_map) || {};
+          if (locMap[val]) return locMap[val];
+          return val;
+        }
+        if (Array.isArray(val)) {
+          if (!val.length) return "Không có";
+          return val.map(viAttrValue).join(", ");
+        }
+        if (typeof val === "object") {
+          const entries = Object.entries(val);
+          if (!entries.length) return "—";
+          return entries.map(([k, v]) => `${viAttrKey(k)}: ${viAttrValue(v)}`).join(" • ");
+        }
+        return String(val);
+      }
+
+      // Possession Tiers (aligned strictly with luat_nen_goc.txt Mục 7.3)
+      const POSSESSION_INFO = {
+        T1: {
+          short: "T1 • Nhập vai cốt lõi",
+          name: "Nhập vai cốt lõi (Mặc định)",
+          desc: "Bạn đồng hóa hoàn toàn và chỉ sử dụng hiểu biết của vật chủ. Khi rời đi, vật chủ giữ nguyên mọi ký ức và tin rằng tất cả quyết định đều do chính mình đưa ra.",
+        },
+        T2: {
+          short: "T2 • Thực thể Quan sát",
+          name: "Thực thể Quan sát",
+          desc: "Bạn nhập thể như một thực thể siêu việt có thật trong cốt truyện, mang theo ký ức xuyên suốt. Khi bạn rời đi, vật chủ biết rõ mình vừa bị một thực thể khác chiếm quyền kiểm soát.",
+        },
+        T3: {
+          short: "T3 • Ký ức Xuyên thấu",
+          name: "Ký ức Xuyên thấu (Cấy ghép ký ức)",
+          desc: "Vật chủ được nạp bản sao ký ức của bạn đúng tại thời điểm bắt đầu nhập thể và bị đóng băng không nhận thêm thông tin tầng trên. Dù biết rõ về hệ thống, vật chủ tuyệt đối KHÔNG có quyền gọi lệnh quản trị.",
+        },
+        T4: {
+          short: "T4 • Người chơi Giáng lâm",
+          name: "Người chơi Giáng lâm (Đoạt xá vô hình)",
+          desc: "Bạn giữ toàn bộ hiểu biết bên ngoài để điều khiển vật chủ. Khi tách ra, toàn bộ ký ức của vật chủ trong thời gian bị nhập thể sẽ bị xóa trắng, nhưng đồ vật và hậu quả vật lý vẫn còn nguyên.",
+        },
+      };
+
+      // Ontology Translator
+      const ONTOLOGY_VALUE_MAP = {
+        minimal_default: {
+          label: "Mặc định tối thiểu",
+          desc: "Vận hành theo khung tối giản, sẵn sàng thay đổi bất cứ lúc nào khi bạn đặt luật riêng.",
+          special: false,
+        },
+        default: {
+          label: "Mặc định chuẩn",
+          desc: "Tuân theo quy luật thông thường khi chưa có ngoại lệ đặc biệt.",
+          special: false,
+        },
+        linear: {
+          label: "Tuyến tính thông thường",
+          desc: "Diễn tiến tuần tự theo một chiều cố định, trước gây ra sau.",
+          special: false,
+        },
+        standard: {
+          label: "Tiêu chuẩn thông thường",
+          desc: "Vận hành theo quy luật quen thuộc, ổn định.",
+          special: false,
+        },
+        classical: {
+          label: "Cổ điển thông thường",
+          desc: "Tuân theo quy luật vật lý và logic cổ điển.",
+          special: false,
+        },
+        euclidean: {
+          label: "Không gian Euclid (3 chiều)",
+          desc: "Khoảng cách, hướng đi và hình học tuân theo không gian ba chiều thông thường.",
+          special: false,
+        },
+        "3d": {
+          label: "Không gian ba chiều",
+          desc: "Vị trí và khoảng cách vận hành như đời thực.",
+          special: false,
+        },
+        deterministic: {
+          label: "Nhân quả tất định",
+          desc: "Mọi hệ quả đều bắt nguồn trực tiếp từ nguyên nhân trước đó.",
+          special: false,
+        },
+        singular: {
+          label: "Cá thể đơn nhất",
+          desc: "Mỗi thực thể giữ một bản sắc thống nhất và liên tục.",
+          special: false,
+        },
+        unified: {
+          label: "Bản sắc thống nhất",
+          desc: "Mỗi nhân vật có một ý thức liền mạch, không phân mảnh.",
+          special: false,
+        },
+        personal: {
+          label: "Ký ức cá nhân tách biệt",
+          desc: "Mỗi thực thể chỉ biết những gì bản thân trải qua hoặc được tiếp nhận.",
+          special: false,
+        },
+        individual: {
+          label: "Ký ức riêng từng cá thể",
+          desc: "Tri thức được cô lập theo từng chủ thể.",
+          special: false,
+        },
+        "non-euclidean": {
+          label: "Phi Euclid (Uốn cong / Bất định)",
+          desc: "Hình học, lối đi và khoảng cách có thể bẻ cong hoặc trái trực giác thông thường.",
+          special: true,
+        },
+        non_euclidean: {
+          label: "Phi Euclid (Uốn cong / Bất định)",
+          desc: "Hình học, lối đi và khoảng cách có thể bẻ cong hoặc trái trực giác thông thường.",
+          special: true,
+        },
+        discrete: {
+          label: "Không gian rời rạc",
+          desc: "Gồm các vùng tách biệt kết nối theo quy tắc riêng thay vì liên tục.",
+          special: true,
+        },
+        overlapping: {
+          label: "Địa điểm chồng lấn",
+          desc: "Nhiều không gian có thể tồn tại đồng thời tại cùng một tọa độ.",
+          special: true,
+        },
+        perception_dependent: {
+          label: "Phụ thuộc nhận thức",
+          desc: "Khoảng cách hoặc hình thái thay đổi theo góc nhìn của người quan sát.",
+          special: true,
+        },
+        branching_time: {
+          label: "Thời gian phân nhánh",
+          desc: "Thực tại có thể rẽ thành nhiều nhánh thời gian song song hoặc chồng chéo.",
+          special: true,
+        },
+        branching: {
+          label: "Phân nhánh đa tuyến",
+          desc: "Nguyên nhân và kết quả có thể tách thành nhiều hướng diễn biến khác nhau.",
+          special: true,
+        },
+        nonlinear: {
+          label: "Phi tuyến",
+          desc: "Không bị bó buộc theo một đường thẳng cố định từ quá khứ đến tương lai.",
+          special: true,
+        },
+        "non-linear": {
+          label: "Phi tuyến",
+          desc: "Không bị bó buộc theo một đường thẳng cố định.",
+          special: true,
+        },
+        non_linear: {
+          label: "Phi tuyến",
+          desc: "Không bị bó buộc theo một đường thẳng cố định.",
+          special: true,
+        },
+        time_loop: {
+          label: "Vòng lặp thời gian",
+          desc: "Các sự kiện có thể lặp lại theo chu kỳ đã xác lập.",
+          special: true,
+        },
+        timeloop: {
+          label: "Vòng lặp thời gian",
+          desc: "Các sự kiện có thể lặp lại theo chu kỳ đã xác lập.",
+          special: true,
+        },
+        cyclic: {
+          label: "Tuần hoàn theo chu kỳ",
+          desc: "Thời gian quay vòng thay vì trôi thẳng một chiều.",
+          special: true,
+        },
+        retrocausal: {
+          label: "Nhân quả đảo ngược",
+          desc: "Sự kiện ở tương lai có thể tác động ngược trở lại hiện tại hoặc quá khứ.",
+          special: true,
+        },
+        acausal: {
+          label: "Phi nhân quả",
+          desc: "Hiện tượng có thể phát sinh mà không cần chuỗi nguyên nhân thông thường.",
+          special: true,
+        },
+        timeless: {
+          label: "Phi thời gian",
+          desc: "Thế giới không tồn tại dòng chảy thời gian thông thường.",
+          special: true,
+        },
+        fragmented: {
+          label: "Bản sắc phân mảnh",
+          desc: "Một thực thể có thể tách thành nhiều mảnh ý thức hoặc phiên bản đồng thời.",
+          special: true,
+        },
+        fluid: {
+          label: "Bản sắc biến chuyển linh hoạt",
+          desc: "Danh tính và tính cách có thể đổi thay tức thời theo luật thế giới.",
+          special: true,
+        },
+        collective: {
+          label: "Ký ức tập thể",
+          desc: "Nhiều thực thể cùng chia sẻ chung một kho ký ức.",
+          special: true,
+        },
+        shared: {
+          label: "Chia sẻ chung",
+          desc: "Thông tin hoặc ký ức lan truyền chung giữa các thực thể liên kết.",
+          special: true,
+        },
+      };
+
+      function interpretOntologyValue(rawVal, fallbackLabel) {
+        if (rawVal === undefined || rawVal === null || rawVal === "") {
+          return {
+            label: fallbackLabel || "Mặc định tối thiểu",
+            desc: "Chưa đặt luật riêng; vận hành theo mô hình tối giản cho đến khi bạn thiết lập.",
+            special: false,
+          };
+        }
+        if (typeof rawVal === "boolean") {
+          return {
+            label: rawVal ? "Có kích hoạt" : "Không kích hoạt",
+            desc: "",
+            special: rawVal,
+          };
+        }
+        if (typeof rawVal === "string") {
+          const low = rawVal.trim().toLowerCase();
+          if (ONTOLOGY_VALUE_MAP[low]) return ONTOLOGY_VALUE_MAP[low];
+          const isSpecial = /non|branch|loop|retro|acausal|fragment|phi tuyến|đảo ngược|nghịch lý/i.test(low);
+          return {
+            label: /[^\x00-\x7F]|\s/.test(rawVal) ? rawVal : humanizeSlug(rawVal),
+            desc: isSpecial ? "Cơ chế đặc thù do tầng Quản trị thiết lập riêng cho thế giới này." : "",
+            special: isSpecial,
+          };
+        }
+        return {
+          label: "Cơ chế tùy chỉnh",
+          desc: viAttrValue(rawVal),
+          special: true,
+        };
+      }
+
+      function buildOntologyCards(ontology) {
+        const ont = ontology && typeof ontology === "object" ? ontology : {};
+        const usedKeys = new Set(["note", "notes", "description"]);
+
+        const pickFirst = (keys) => {
+          for (const k of keys) {
+            if (Object.prototype.hasOwnProperty.call(ont, k)) {
+              usedKeys.add(k);
+              return ont[k];
+            }
+          }
+          return undefined;
+        };
+
+        const axes = [
+          {
+            title: "Không gian",
+            raw: pickFirst(["space", "space_model", "spatial", "spatial_model"]),
+            fallback: "Không gian mặc định",
+          },
+          {
+            title: "Thời gian",
+            raw: pickFirst(["time", "time_model", "temporal", "temporal_model"]),
+            fallback: "Thời gian mặc định",
+          },
+          {
+            title: "Nhân quả",
+            raw: pickFirst(["causality", "causality_model", "causal", "causal_model"]),
+            fallback: "Nhân quả mặc định",
+          },
+          {
+            title: "Ký ức & Nhận thức",
+            raw: pickFirst(["memory", "memory_model", "cognition", "perception"]),
+            fallback: "Ký ức riêng từng cá thể",
+          },
+          {
+            title: "Bản sắc",
+            raw: pickFirst(["identity", "identity_model", "self", "self_model"]),
+            fallback: "Bản sắc cá thể thống nhất",
+          },
+        ];
+
+        const cards = axes.map((ax) => {
+          const info = interpretOntologyValue(ax.raw, ax.fallback);
+          return { title: ax.title, ...info };
+        });
+
+        // Include any extra custom ontology keys cleanly
+        for (const [k, v] of Object.entries(ont)) {
+          if (usedKeys.has(k)) continue;
+          if (k === "nonlinear" || k === "non_linear") {
+            if (v === true) {
+              cards.push({
+                title: "Cấu trúc tổng thể",
+                label: "Thế giới phi tuyến",
+                desc: "Các chiều vận hành không tuân theo mô hình tuyến tính chuẩn.",
+                special: true,
+              });
+            }
+            continue;
+          }
+          const info = interpretOntologyValue(v, "");
+          cards.push({ title: viAttrKey(k), ...info });
+        }
+
+        const note = ont.note || ont.notes || ont.description || "";
+        return { cards, note: typeof note === "string" ? note : "" };
+      }
+
+      // Permission Translation
+      function viPermissionLayer(layer) {
+        if (layer === "sim_reality_edit_granted") {
+          return {
+            label: "Sửa luật trong Mô phỏng",
+            badgeCls: "badge-ochre",
+            cardCls: "layer-reality",
+            explain: "Được phép sửa đổi quy luật thế giới ngay trong diễn biến thuộc phạm vi cho phép; không vượt lên tầng Quản trị.",
+          };
+        }
+        if (layer === "outchat_admin") {
+          return {
+            label: "Thẩm quyền Quản trị",
+            badgeCls: "badge-plum",
+            cardCls: "layer-admin",
+            explain: "Có quyền can thiệp trực tiếp ở tầng thiết lập và quản trị toàn cục.",
+          };
+        }
+        return {
+          label: "Tầng Mô phỏng",
+          badgeCls: "badge-accent",
+          cardCls: "",
+          explain: "Chỉ có hiệu lực bên trong diễn biến thế giới, không thể tự sửa luật nền.",
+        };
+      }
+
+      function viTargetScope(scope) {
+        if (!scope) return "Chưa nêu rõ";
+        const s = String(scope).trim();
+        const low = s.toLowerCase();
+        if (["*", "all", "global"].includes(low)) return "Toàn bộ đối tượng trong thế giới";
+        if (["world_rules", "rules"].includes(low)) return "Các quy luật của thế giới";
+        const titleMap = (state.worldData && state.worldData.rule_title_map) || {};
+        return s
+          .split(",")
+          .map((part) => {
+            const p = part.trim();
+            if (!p) return "";
+            if (titleMap[p]) return `Luật "${titleMap[p]}"`;
+            const stripped = p.replace(/^rule:/i, "");
+            if (titleMap[stripped]) return `Luật "${titleMap[stripped]}"`;
+            if (p.toLowerCase().startsWith("rule:")) return `Luật: ${humanizeSlug(stripped)}`;
+            return humanizeSlug(p);
+          })
+          .filter(Boolean)
+          .join(", ");
+      }
+
+      function viDomainScope(domain) {
+        if (!domain) return "Mọi lĩnh vực";
+        const s = String(domain).trim();
+        const low = s.toLowerCase();
+        if (["*", "all", "global"].includes(low)) return "Mọi lĩnh vực";
+        return s
+          .split(",")
+          .map((part) => {
+            const p = part.trim();
+            if (!p) return "";
+            return STATE_VAL_VI[p.toLowerCase()] || humanizeSlug(p);
+          })
+          .filter(Boolean)
+          .join(", ");
+      }
+
+      function viPermStatus(st) {
+        if (st === "active") return { label: "Đang hiệu lực", cls: "badge-jade" };
+        if (st === "revoked") return { label: "Đã thu hồi", cls: "badge-crimson" };
+        if (st === "expired") return { label: "Đã hết hạn", cls: "" };
+        return { label: humanizeSlug(st), cls: "" };
+      }
+
+      // Memory Labels
+      const SOURCE_BASIS_VI = {
+        direct_experience: "Trải nghiệm trực tiếp",
+        outchat_established: "Thiết lập ban đầu",
+        t3_implanted_meta_snapshot: "Ký ức cấy ghép tầng T3",
+        outchat_meta: "Thông tin từ tầng Quản trị",
+        told: "Nghe kể lại",
+        hearsay: "Tin đồn / Truyền miệng",
+        conversation: "Qua đối thoại",
+        observed: "Quan sát được",
+        observation: "Quan sát được",
+        inferred: "Suy luận",
+        deduction: "Tự suy luận",
+        reasoning: "Suy đoán hợp lý",
+        learned: "Học được / Nghiên cứu",
+        study: "Học được / Nghiên cứu",
+        archive: "Tra cứu tài liệu",
+        special_perception: "Nhận thức đặc biệt",
+        paradox: "Dư âm từ nhánh đã hoàn tác",
+      };
+
+      const TAG_VI = {
+        daily: "Thường ngày",
+        secret: "Bí mật",
+        vault: "Kho bảo mật",
+        anomaly: "Dị thường",
+        alarm: "Báo động",
+        meta: "Tầng trên",
+        identity: "Danh tính",
+        role: "Vai trò",
+        location: "Địa điểm",
+        implanted_meta: "Ký ức cấy ghép",
+        no_outchat_authority: "Không có quyền quản trị",
+      };
+
+      function viSourceBasis(src) {
+        if (!src) return "";
+        const low = String(src).trim().toLowerCase();
+        return SOURCE_BASIS_VI[low] || humanizeSlug(src);
+      }
+
+      function viTag(tag) {
+        const low = String(tag || "").trim().toLowerCase();
+        if (TAG_VI[low]) return TAG_VI[low];
+        if (low === "t1" || low === "t2" || low === "t3" || low === "t4") return tag.toUpperCase();
+        return humanizeSlug(tag);
+      }
+
+      function viEpistemic(ep) {
+        const map = {
+          confirmed: { label: "Đang nhớ (đã xác nhận)", cls: "badge-jade" },
+          inferred: { label: "Suy luận", cls: "badge-accent" },
+          unverified: { label: "Chưa kiểm chứng", cls: "badge-accent" },
+          unknown: { label: "Chưa rõ thực hư", cls: "" },
+          refuted: { label: "Đã bác bỏ", cls: "" },
+        };
+        return map[ep] || { label: "Ghi nhớ", cls: "" };
+      }
+
+      // Timeline & Audit Translations
+      const CAUSE_SOURCE_VI = {
+        sim_action: "Hành động trong cảnh",
+        outchat: "Thiết lập từ Quản trị",
+        world_law: "Quy luật thế giới",
+        logical_consequence: "Hệ quả tự nhiên",
+      };
+
+      const AUDIT_CMD_VI = {
+        init_sim_session: "Khởi tạo thế giới",
+        start_possession: "Bắt đầu nhập thể",
+        detach_possession: "Tách khỏi vật chủ",
+        set_session_state: "Đổi trạng thái của bạn",
+        grant_permission: "Cấp quyền hạn",
+        revoke_permission: "Thu hồi quyền hạn",
+        upsert_rule: "Thiết lập luật thế giới",
+        set_rule: "Thiết lập luật thế giới",
+        amend_rule: "Sửa đổi luật thế giới",
+        revoke_rule: "Thu hồi luật thế giới",
+        set_outchat_premise: "Đặt tiền đề định mệnh",
+        upsert_entity: "Cập nhật thực thể",
+        create_entity: "Tạo thực thể mới",
+        edit_entity: "Chỉnh sửa thực thể",
+        upsert_item: "Cập nhật vật phẩm",
+        create_item: "Tạo vật phẩm mới",
+        edit_item: "Chỉnh sửa vật phẩm",
+        add_memory: "Nạp ký ức / kiến thức",
+        upsert_relationship: "Cập nhật quan hệ",
+        edit_relationship: "Chỉnh sửa quan hệ",
+        upsert_thread: "Cập nhật diễn biến ngầm",
+        add_thread: "Thêm diễn biến ngầm",
+        update_world: "Cập nhật thông tin thế giới",
+        set_world_ontology: "Đặt quy luật vận hành",
+        record_event: "Ghi nhận sự kiện",
+        batch_update: "Cập nhật gộp nhiều mục",
+        rollback: "Hoàn tác thực tại",
+      };
+
+      function viCommandType(cmd) {
+        if (!cmd) return "Lệnh quản trị";
+        return AUDIT_CMD_VI[cmd] || humanizeSlug(cmd);
+      }
+
+      function humanizeRevisionSummary(rv) {
+        const raw = String(rv.summary || "").trim();
+        if (!raw) return rv.turn_kind === "outchat" ? "Điều chỉnh từ tầng Quản trị" : "Một bước diễn biến mới";
+        const mInit = raw.match(/^Initialize world '(.+)'$/i);
+        if (mInit) return `Khởi tạo thế giới "${mInit[1]}"`;
+        if (/^Sim-chat turn commit$/i.test(raw)) return "Diễn biến mới trong thế giới";
+        const mCmd = raw.match(/^Out-chat command:\s*(.+)$/i);
+        if (mCmd) return `Lệnh quản trị: ${viCommandType(mCmd[1].trim())}`;
+        return raw;
+      }
+
+      function humanizeAuditSummary(a, nameMap, revById) {
+        const raw = String(a.result_summary || "").trim();
+        const payload = a.command_payload && typeof a.command_payload === "object" ? a.command_payload : {};
+        const input = payload.input && typeof payload.input === "object" ? payload.input : payload;
+
+        if (a.command_type === "rollback") {
+          const reason = payload.reason ? `Lý do: ${payload.reason}. ` : "";
+          const prunedCount = Array.isArray(payload.pruned_revision_ids)
+            ? payload.pruned_revision_ids.length
+            : 0;
+          const targetRev = a.target_revision_id && revById ? revById.get(a.target_revision_id) : null;
+          const targetDesc = targetRev ? ` ("${humanizeRevisionSummary(targetRev)}")` : "";
+          const paradoxMap = payload.paradox_granted_memories || {};
+          const pHolders = Object.keys(paradoxMap)
+            .filter((eid) => Array.isArray(paradoxMap[eid]) && paradoxMap[eid].length > 0)
+            .map((eid) => nameMap[eid] || humanizeSlug(eid));
+          const paradoxNote = pHolders.length
+            ? ` Giữ ký ức nghịch lý cho ${pHolders.join(", ")}.`
+            : "";
+          return `${reason}Đã hoàn tác ${prunedCount} bước về mốc trước${targetDesc}.${paradoxNote}`;
+        }
+
+        const mInit = raw.match(/^Initialized world '(.+)' at revision '.+'\.$/i);
+        if (mInit) return `Đã khởi tạo thế giới "${mInit[1]}".`;
+
+        const mApplied = raw.match(/^Applied Out-chat command '(.+)' at revision '.+'\.$/i);
+        if (mApplied) {
+          if (a.command_type === "start_possession" && input.host_entity_id) {
+            const hName = nameMap[input.host_entity_id] || humanizeSlug(input.host_entity_id);
+            const pm = input.possession_mode ? ` tầng ${input.possession_mode}` : "";
+            return `Bắt đầu nhập thể${pm} vào ${hName}.`;
+          }
+          return `Đã thực hiện: ${viCommandType(mApplied[1])}.`;
+        }
+
+        // Append helpful Vietnamese context for T4 detach if not already mentioned
+        if (a.command_type === "detach_possession") {
+          const erased = payload.applied && Array.isArray(payload.applied.t4_erased_memory_ids)
+            ? payload.applied.t4_erased_memory_ids.length
+            : 0;
+          if (erased > 0 && !/xóa/i.test(raw)) {
+            return `${raw || "Đã tách khỏi vật chủ."} (Đã xóa trắng ${erased} ký ức trong giai đoạn T4.)`;
+          }
+        }
+
+        if (raw && !/\brev_[0-9a-z_]+/i.test(raw)) return raw;
+        return raw.replace(/\brev_[0-9a-z_]+/gi, "mốc trước").replace(/\bent_[0-9a-z_]+/gi, (m) => nameMap[m] || "thực thể");
+      }
+
+      function techTag(label, val) {
+        if (!state.techMode || val === null || val === undefined || val === "") return "";
+        return `<span class="tech-inline">${esc(label)}: ${esc(val)}</span>`;
+      }
+
+      function techDetails(summary, obj) {
+        if (!state.techMode) return "";
+        return `<details class="tech-block"><summary>${esc(summary)}</summary><pre class="tech-pre">${esc(
+          JSON.stringify(obj, null, 2)
+        )}</pre></details>`;
+      }
+
+      // ==============================================================
+      // Error & Navigation Helpers
+      // ==============================================================
+
+      function setError(msg) {
+        if (!msg) {
+          el.errorBanner.classList.add("hidden");
+          el.errorBanner.textContent = "";
+          return;
+        }
+        el.errorBanner.textContent = msg;
+        el.errorBanner.classList.remove("hidden");
+      }
+
+      function switchSpace(spaceName) {
+        state.activeSpace = spaceName;
+        document.querySelectorAll(".space-tab").forEach((btn) => {
+          const isAct = btn.dataset.space === spaceName;
+          btn.classList.toggle("active", isAct);
+          btn.setAttribute("aria-selected", isAct ? "true" : "false");
+        });
+        Object.entries(el.panes).forEach(([name, node]) => {
+          node.classList.toggle("hidden", name !== spaceName);
+        });
+      }
+
+      function openEntityDossier(entityId, memFilter = "all", highlightId = null) {
+        state.dossierSelection = entityId;
+        state.memFilter = memFilter;
+        state.highlightTargetId = highlightId;
+        switchSpace("dossier");
+        renderDossierSpace();
+        scrollToHighlight();
+      }
+
+      function openItemsCatalog(highlightId = null) {
+        state.dossierSelection = "__ITEMS__";
+        state.highlightTargetId = highlightId;
+        switchSpace("dossier");
+        renderDossierSpace();
+        scrollToHighlight();
+      }
+
+      function openTimelineHighlight(highlightId) {
+        state.highlightTargetId = highlightId;
+        switchSpace("timeline");
+        renderTimelineSpace();
+        scrollToHighlight();
+      }
+
+      function scrollToHighlight() {
+        if (!state.highlightTargetId) {
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        const targetId = state.highlightTargetId;
+        state.highlightTargetId = null;
+        requestAnimationFrame(() => {
+          const node = document.querySelector(`[data-anchor="${CSS.escape(targetId)}"]`);
+          if (node) {
+            // Open enclosing <details> if inside a collapsed pruned branch
+            const parentDet = node.closest("details");
+            if (parentDet) parentDet.open = true;
+            node.scrollIntoView({ behavior: "smooth", block: "center" });
+            node.classList.remove("highlight-pulse");
+            void node.offsetWidth;
+            node.classList.add("highlight-pulse");
+          }
+        });
+      }
+
+      // ==============================================================
+      // Data Fetching (Multi-session + Multi-world within Session)
+      // ==============================================================
+
+      async function fetchSessionsAndCurrent(forceRender = false) {
+        setError(null);
+        try {
+          const res = await fetch("/api/worlds", { cache: "no-store" });
+          if (!res.ok) throw new Error(`Máy chủ trả về mã ${res.status}`);
+          const data = await res.json();
+          state.sessions = Array.isArray(data.worlds) ? data.worlds : [];
+          state.worldsDir = data.worlds_dir || "";
+
+          if (state.sessions.length === 0) {
+            state.selectedConvId = null;
+            state.selectedWorldId = null;
+            state.worldData = null;
+            state.lastRaw = "";
+            renderSessionSelector();
+            renderUniverseSelector();
+            el.emptyState.classList.remove("hidden");
+            el.spacesNav.classList.add("hidden");
+            el.spacesContainer.classList.add("hidden");
+            el.techBanner.classList.add("hidden");
+            el.syncClock.textContent = nowClock();
+            return;
+          }
+
+          el.emptyState.classList.add("hidden");
+          el.spacesNav.classList.remove("hidden");
+          el.spacesContainer.classList.remove("hidden");
+
+          const stillExists = state.sessions.some(
+            (s) => s.conversation_id === state.selectedConvId
+          );
+          if (!stillExists) {
+            state.selectedConvId = state.sessions[0].conversation_id;
+            state.selectedWorldId = null;
+            state.dossierSelection = null;
+            state.lastRaw = "";
+            forceRender = true;
+          }
+
+          renderSessionSelector();
+          await fetchSelectedWorld(forceRender);
+        } catch (err) {
+          setError(`Không thể kết nối đến Sổ tay Thế giới: ${err.message}`);
+        }
+      }
+
+      async function fetchSelectedWorld(forceRender = false) {
+        if (!state.selectedConvId) return;
+        let url = `/api/world/${encodeURIComponent(state.selectedConvId)}`;
+        if (state.selectedWorldId) {
+          url += `?world_id=${encodeURIComponent(state.selectedWorldId)}`;
+        }
+        const res = await fetch(url, { cache: "no-store" });
+        const rawText = await res.text();
+        if (!res.ok) {
+          let errMsg = `Mã lỗi ${res.status}`;
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed.message) errMsg = parsed.message;
+          } catch {}
+          setError(`Không thể tải dữ liệu thế giới: ${errMsg}`);
+          return;
+        }
+
+        el.syncClock.textContent = nowClock();
+        if (!forceRender && rawText === state.lastRaw) {
+          return;
+        }
+        state.lastRaw = rawText;
+        state.worldData = JSON.parse(rawText);
+        if (state.worldData && state.worldData.world) {
+          state.selectedWorldId = state.worldData.world.world_id;
+        }
+
+        // Preserve valid dossier selection across refreshes
+        const entities = (state.worldData && state.worldData.entities) || [];
+        if (
+          state.dossierSelection !== "__ITEMS__" &&
+          !entities.some((e) => e.entity_id === state.dossierSelection)
+        ) {
+          state.dossierSelection = entities.length ? entities[0].entity_id : "__ITEMS__";
+        }
+
+        renderSessionSelector();
+        renderUniverseSelector();
+        renderAllSpaces();
+        if (state.quickQuery.trim()) renderQuickSearch();
+      }
+
+      function renderSessionSelector() {
+        el.sessionSelect.innerHTML = "";
+        if (!state.sessions.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "Chưa có phiên chơi nào";
+          el.sessionSelect.appendChild(opt);
+          el.sessionSelect.disabled = true;
+          return;
+        }
+        el.sessionSelect.disabled = false;
+        const nameFreq = {};
+        state.sessions.forEach((s) => {
+          nameFreq[s.name] = (nameFreq[s.name] || 0) + 1;
+        });
+
+        state.sessions.forEach((s, idx) => {
+          const opt = document.createElement("option");
+          opt.value = s.conversation_id;
+          const wCount = Number(s.world_count || (s.worlds_in_session ? s.worlds_in_session.length : 1));
+          const multiTag = wCount >= 2 ? ` (${wCount} vũ trụ)` : "";
+          const dupTime = nameFreq[s.name] > 1 ? ` • ${fmtShortDate(s.updated_at) || `#${idx + 1}`}` : "";
+          const techSuffix = state.techMode ? ` [${s.conversation_id}]` : "";
+          opt.textContent = `${s.name || `Phiên #${idx + 1}`}${multiTag}${dupTime}${techSuffix}`;
+          el.sessionSelect.appendChild(opt);
+        });
+        if (state.selectedConvId) {
+          el.sessionSelect.value = state.selectedConvId;
+        }
+      }
+
+      function renderUniverseSelector() {
+        const d = state.worldData;
+        const list = (d && Array.isArray(d.worlds_in_session)) ? d.worlds_in_session : [];
+        if (list.length < 2) {
+          el.universeWrap.classList.add("hidden");
+          el.universeSelect.innerHTML = "";
+          return;
+        }
+        el.universeWrap.classList.remove("hidden");
+        el.universeSelect.innerHTML = "";
+        list.forEach((w, idx) => {
+          const opt = document.createElement("option");
+          opt.value = w.world_id;
+          const stats = `${w.entity_count ?? 0} thực thể`;
+          const techSuffix = state.techMode ? ` [${w.world_id}]` : "";
+          opt.textContent = `${w.name || `Vũ trụ #${idx + 1}`} • ${stats}${techSuffix}`;
+          el.universeSelect.appendChild(opt);
+        });
+        if (state.selectedWorldId) {
+          el.universeSelect.value = state.selectedWorldId;
+        }
+      }
+
+      function renderTechBanner() {
+        const d = state.worldData;
+        if (!state.techMode || !d) {
+          el.techBanner.classList.add("hidden");
+          el.techBanner.innerHTML = "";
+          return;
+        }
+        const w = d.world || {};
+        el.techBanner.classList.remove("hidden");
+        el.techBanner.innerHTML = `
+          <div>
+            <strong>Chế độ kỹ thuật đang BẬT</strong> —
+            Phiên: <code>${esc(d.conversation_id)}</code> •
+            World: <code>${esc(w.world_id)}</code> •
+            Nhánh: <code>${esc(w.active_branch_id)}</code> •
+            HEAD: <code>${esc(w.active_head_revision_id || "—")}</code>
+          </div>
+          <span style="color:var(--tech-muted);">${esc(d.db_file || "")}</span>
+        `;
+      }
+
+      function renderAllSpaces() {
+        const d = state.worldData;
+        if (!d) return;
+        const sc = d.summary_counts || {};
+        el.badges.atlas.textContent = `${sc.active_rules ?? 0} luật`;
+        el.badges.dossier.textContent = `${sc.entities ?? 0} thực thể • ${sc.items ?? 0} vật phẩm`;
+        el.badges.timeline.textContent = `${sc.revisions_active ?? 0} bước`;
+
+        renderTechBanner();
+        renderAtlasSpace();
+        renderDossierSpace();
+        renderTimelineSpace();
+      }
+
+      // ==============================================================
+      // QUICK SEARCH (Entities, Items, Memories, Rules, Events)
+      // ==============================================================
+
+      function renderQuickSearch() {
+        const q = state.quickQuery.trim().toLowerCase();
+        el.quickClear.classList.toggle("hidden", !q);
+        if (!q || !state.worldData) {
+          el.quickResults.classList.add("hidden");
+          el.quickResults.innerHTML = "";
+          return;
+        }
+
+        const d = state.worldData;
+        const groups = [];
+
+        // 1. Entities
+        const matchedEntities = (d.entities || []).filter((e) => {
+          const hay = `${e.name} ${viEntityKind(e.entity_kind)} ${resolveLocation(e.location_ref)} ${viAttrValue(e.state)} ${state.techMode ? e.entity_id : ""}`.toLowerCase();
+          return hay.includes(q);
+        });
+        if (matchedEntities.length) {
+          groups.push({
+            title: `Thực thể (${matchedEntities.length})`,
+            items: matchedEntities.slice(0, 6).map((e) => ({
+              kind: "entity",
+              id: e.entity_id,
+              title: e.name,
+              badge: viEntityKind(e.entity_kind),
+              sub: `Vị trí: ${resolveLocation(e.location_ref)}`,
+            })),
+          });
+        }
+
+        // 2. Items
+        const matchedItems = (d.items_and_resources || []).filter((it) => {
+          const hay = `${it.name} ${viItemKind(it.item_kind)} ${resolveLocation(it.location_ref)} ${it.owner_or_holder_name || ""} ${it.access_conditions || ""} ${viAttrValue(it.properties)} ${state.techMode ? it.item_id : ""}`.toLowerCase();
+          return hay.includes(q);
+        });
+        if (matchedItems.length) {
+          groups.push({
+            title: `Vật phẩm & Tài nguyên (${matchedItems.length})`,
+            items: matchedItems.slice(0, 6).map((it) => ({
+              kind: "item",
+              id: it.item_id,
+              ownerId: it.owner_or_holder,
+              title: it.name,
+              badge: viItemState(it.operational_state).label,
+              sub: it.owner_or_holder_name
+                ? `Đang do ${it.owner_or_holder_name} giữ • Tại ${resolveLocation(it.location_ref)}`
+                : `Tại ${resolveLocation(it.location_ref)}`,
+            })),
+          });
+        }
+
+        // 3. Memories
+        const matchedMems = (d.memories_and_knowledge || []).filter((m) => {
+          if (!state.techMode && m.visibility_status === "pruned_by_rollback" && !m.is_paradox) {
+            return false;
+          }
+          const hay = `${m.content} ${m.owner_entity_name} ${viSourceBasis(m.source_basis)} ${(m.tags || []).map(viTag).join(" ")} ${state.techMode ? m.memory_id : ""}`.toLowerCase();
+          return hay.includes(q);
+        });
+        if (matchedMems.length) {
+          groups.push({
+            title: `Ký ức & Kiến thức (${matchedMems.length})`,
+            items: matchedMems.slice(0, 6).map((m) => {
+              const targetOwner =
+                m.is_paradox &&
+                Array.isArray(m.paradox_visible_to) &&
+                m.paradox_visible_to.length &&
+                !m.paradox_visible_to.includes(m.owner_entity_id)
+                  ? m.paradox_visible_to[0]
+                  : m.owner_entity_id;
+              const targetOwnerName =
+                (d.entity_name_map && d.entity_name_map[targetOwner]) || m.owner_entity_name;
+              return {
+                kind: "memory",
+                id: m.memory_id,
+                ownerId: targetOwner,
+                title: targetOwnerName,
+                badge: m.is_paradox
+                  ? "Ký ức nghịch lý"
+                  : m.visibility_status === "erased_by_T4_detach"
+                  ? "Đã quên sau T4"
+                  : m.record_type === "knowledge"
+                  ? "Kiến thức"
+                  : "Ký ức",
+                sub: m.content,
+              };
+            }),
+          });
+        }
+
+        // 4. Rules
+        const matchedRules = (d.active_rules || []).filter((r) => {
+          const hay = `${r.title} ${r.content} ${state.techMode ? r.rule_key + " " + r.rule_id : ""}`.toLowerCase();
+          return hay.includes(q);
+        });
+        if (matchedRules.length) {
+          groups.push({
+            title: `Luật & Tiền đề (${matchedRules.length})`,
+            items: matchedRules.slice(0, 5).map((r) => ({
+              kind: "rule",
+              id: r.rule_id,
+              title: r.title,
+              badge:
+                r.rule_kind === "outchat_premise"
+                  ? "Tiền đề định mệnh"
+                  : r.rule_kind === "amendment"
+                  ? "Bản sửa luật"
+                  : "Luật nền",
+              sub: r.content,
+            })),
+          });
+        }
+
+        // 5. Timeline Events
+        const allEvents = [];
+        (d.revisions || []).forEach((rv) => {
+          if (!state.techMode && rv.status === "pruned_branch") return;
+          (rv.events || []).forEach((ev) => {
+            allEvents.push({ ev, rv });
+          });
+        });
+        const matchedEvents = allEvents.filter(({ ev }) => {
+          const hay = `${ev.summary} ${(ev.actor_entity_names || []).join(" ")} ${resolveLocation(ev.location_ref)} ${state.techMode ? ev.event_id : ""}`.toLowerCase();
+          return hay.includes(q);
+        });
+        if (matchedEvents.length) {
+          groups.push({
+            title: `Sự kiện diễn biến (${matchedEvents.length})`,
+            items: matchedEvents.slice(0, 6).map(({ ev, rv }) => ({
+              kind: "event",
+              id: ev.event_id,
+              title: ev.summary,
+              badge: rv.status === "pruned_branch" ? "Nhánh đã hoàn tác" : CAUSE_SOURCE_VI[ev.cause_source] || "Sự kiện",
+              sub: [
+                ev.actor_entity_names && ev.actor_entity_names.length
+                  ? `Liên quan: ${ev.actor_entity_names.join(", ")}`
+                  : "",
+                ev.location_ref ? `Tại ${resolveLocation(ev.location_ref)}` : "",
+              ]
+                .filter(Boolean)
+                .join(" • "),
+            })),
+          });
+        }
+
+        if (!groups.length) {
+          el.quickResults.innerHTML = `<div style="padding:14px 10px;text-align:center;color:var(--ink-muted);font-size:13px;">Không tìm thấy kết quả nào cho "<strong>${esc(state.quickQuery)}</strong>".</div>`;
+          el.quickResults.classList.remove("hidden");
+          return;
+        }
+
+        el.quickResults.innerHTML = groups
+          .map(
+            (g) => `
+              <div class="qs-group-title">${esc(g.title)}</div>
+              ${g.items
+                .map(
+                  (it) => `
+                <button
+                  type="button"
+                  class="qs-item"
+                  data-qs-kind="${esc(it.kind)}"
+                  data-qs-id="${esc(it.id)}"
+                  data-qs-owner="${esc(it.ownerId || "")}"
+                >
+                  <div class="qs-item-title">
+                    <span>${esc(it.title)}</span>
+                    <span class="badge">${esc(it.badge)}</span>
+                  </div>
+                  ${it.sub ? `<div class="qs-item-sub">${esc(it.sub)}</div>` : ""}
+                </button>`
+                )
+                .join("")}`
+          )
+          .join("");
+
+        el.quickResults.classList.remove("hidden");
+        el.quickResults.querySelectorAll(".qs-item").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const kind = btn.dataset.qsKind;
+            const id = btn.dataset.qsId;
+            const owner = btn.dataset.qsOwner;
+            el.quickResults.classList.add("hidden");
+            if (kind === "entity") {
+              openEntityDossier(id, "all");
+            } else if (kind === "item") {
+              if (owner) openEntityDossier(owner, "all", `item:${id}`);
+              else openItemsCatalog(`item:${id}`);
+            } else if (kind === "memory") {
+              openEntityDossier(owner, "all", `mem:${id}`);
+            } else if (kind === "rule") {
+              state.highlightTargetId = `rule:${id}`;
+              switchSpace("atlas");
+              renderAtlasSpace();
+              scrollToHighlight();
+            } else if (kind === "event") {
+              openTimelineHighlight(`evt:${id}`);
+            }
+          });
+        });
+      }
+
+      // ==============================================================
+      // SPACE 1: BỨC TRANH THẾ GIỚI (WORLD ATLAS)
+      // ==============================================================
+
+      function renderUserStateCard(sess) {
+        const s = sess || {};
+        const mode = s.mode || "admin";
+        const pmode = s.possession_mode;
+        const hostId = s.host_entity_id;
+        const hostName = s.host_entity_name || "vật chủ";
+
+        let cardCls = "mode-admin";
+        let modeBadge = `<span class="badge badge-plum">Tầng Quản trị</span>`;
+        let headline = "Bạn đang ở tầng Quản trị";
+        let desc = "Bạn đứng ngoài thế giới để thiết lập bối cảnh, luật nền, thực thể, quyền hạn hoặc hoàn tác diễn biến bằng lệnh (...).";
+
+        if (mode === "observer") {
+          cardCls = "mode-observer";
+          modeBadge = `<span class="badge badge-accent">Chế độ Quan sát</span>`;
+          headline = "Bạn đang quan sát thế giới";
+          desc = "Bạn hiện diện trong mô phỏng nhưng không gắn vào cơ thể cụ thể nào. Khả năng nhìn thấy và tác động phụ thuộc hoàn toàn vào quyền đã được thiết lập.";
+        } else if (mode === "possessing") {
+          const pInfo = POSSESSION_INFO[pmode] || POSSESSION_INFO.T1;
+          cardCls = pmode === "T3" ? "mode-t3" : "mode-possessing";
+          modeBadge = `<span class="badge ${pmode === "T3" ? "badge-crimson" : "badge-ochre"}">Nhập thể • ${esc(pmode || "T1")}</span>`;
+          headline = `Đang nhập thể vào ${hostName}`;
+          desc = `<strong>${esc(pInfo.name)}:</strong> ${esc(pInfo.desc)}`;
+        }
+
+        const tiersHtml = ["T1", "T2", "T3", "T4"]
+          .map((t) => {
+            const isAct = mode === "possessing" && pmode === t;
+            const cls = isAct ? (t === "T3" ? "tier-box active-t3" : "tier-box active") : "tier-box";
+            const shortNames = {
+              T1: "Nhập vai",
+              T2: "Quan sát thể",
+              T3: "Cấy ký ức",
+              T4: "Đoạt xá xóa nhớ",
+            };
+            return `<div class="${cls}"><strong>${t}</strong>${shortNames[t]}</div>`;
+          })
+          .join("");
+
+        const lastT4Erased =
+          s.session_meta && Number(s.session_meta.last_t4_erased_memory_count || 0);
+        const lastT4HostId = s.session_meta && s.session_meta.last_t4_detached_host_entity_id;
+        const lastT4HostName =
+          lastT4HostId && state.worldData && state.worldData.entity_name_map
+            ? state.worldData.entity_name_map[lastT4HostId] || "vật chủ trước"
+            : null;
+        const detachNote =
+          mode !== "possessing" && lastT4Erased > 0
+            ? `<div class="mem-note-box mem-note-t4" style="margin-top:10px;">
+                Lần tách nhập thể T4 gần nhất khỏi <strong>${esc(lastT4HostName || "vật chủ")}</strong> đã xóa trắng <strong>${lastT4Erased}</strong> ký ức trong lúc đoạt xá; đồ vật và hậu quả vật lý vẫn được giữ nguyên.
+              </div>`
+            : "";
+
+        const techPart = state.techMode
+          ? `<div class="tech-block">
+              mode=<strong>${esc(s.mode || "—")}</strong> • possession_mode=<strong>${esc(s.possession_mode || "null")}</strong> • host_entity_id=<strong>${esc(s.host_entity_id || "null")}</strong><br/>
+              linked_at_revision=${esc(s.linked_at_revision || "—")} • implanted_meta_cutoff_revision=${esc(s.implanted_meta_cutoff_revision || "—")} • detached_at_revision=${esc(s.detached_at_revision || "—")}
+              ${s.session_meta && Object.keys(s.session_meta).length ? `<pre class="tech-pre">${esc(JSON.stringify(s.session_meta, null, 2))}</pre>` : ""}
+            </div>`
+          : "";
+
+        return `
+          <div class="card state-card ${cardCls}" style="margin-bottom:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div class="section-kicker" style="margin:0;">Trạng thái hiện tại của bạn</div>
+              ${modeBadge}
+            </div>
+            <div class="state-headline">${esc(headline)}</div>
+            <div class="state-desc">${mode === "possessing" ? desc : esc(desc)}</div>
+            ${
+              mode === "possessing" && hostId
+                ? `<div style="margin-bottom:10px;"><button type="button" class="link-chip" data-open-entity="${esc(hostId)}">Mở hồ sơ của ${esc(hostName)} →</button></div>`
+                : ""
+            }
+            <div class="tier-strip" aria-label="Bốn tầng nhập thể T1 đến T4">${tiersHtml}</div>
+            ${detachNote}
+            ${techPart}
+          </div>`;
+      }
+
+      function renderRuleCard(r) {
+        const isInactive = r.status !== "active";
+        const kindBadge =
+          r.rule_kind === "outchat_premise"
+            ? `<span class="badge badge-plum">Tiền đề định mệnh</span>`
+            : r.rule_kind === "amendment"
+            ? `<span class="badge badge-ochre">Bản sửa luật • Phiên bản ${esc(r.rule_version)}</span>`
+            : `<span class="badge badge-accent">Luật nền${r.rule_version > 1 ? ` • Phiên bản ${esc(r.rule_version)}` : ""}</span>`;
+        const statusBadge =
+          r.status === "active"
+            ? `<span class="badge badge-jade">Đang hiệu lực</span>`
+            : r.status === "superseded"
+            ? `<span class="badge">Đã thay thế bởi bản mới</span>`
+            : `<span class="badge badge-crimson">Đã thu hồi</span>`;
+
+        const scopeText =
+          r.scope && Object.keys(r.scope).length
+            ? `<span>Phạm vi: <strong>${esc(viAttrValue(r.scope))}</strong></span>`
+            : "";
+        const grantorText = r.granted_by_entity_name
+          ? `<span>Được sửa trong diễn biến bởi: <strong>${esc(r.granted_by_entity_name)}</strong></span>`
+          : "";
+
+        const techPart = state.techMode
+          ? `<div class="tech-block">
+              rule_id=${esc(r.rule_id)} • rule_key=${esc(r.rule_key)} • v${esc(r.rule_version)} • priority_tier=${esc(r.priority_tier)} • status=${esc(r.status)} • rev=${esc(r.created_at_revision)}
+              ${r.supersedes_rule_id ? ` • supersedes=${esc(r.supersedes_rule_id)}` : ""}
+              ${r.granted_by_permission_id ? ` • perm=${esc(r.granted_by_permission_id)}` : ""}
+              ${r.scope && Object.keys(r.scope).length ? `<pre class="tech-pre">${esc(JSON.stringify(r.scope, null, 2))}</pre>` : ""}
+            </div>`
+          : "";
+
+        return `
+          <div class="rule-card kind-${esc(r.rule_kind)} ${isInactive ? "inactive" : ""}" data-anchor="rule:${esc(r.rule_id)}">
+            <div class="entry-top">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;">
+                ${kindBadge}
+                <span class="entry-title">${esc(r.title)}</span>
+              </div>
+              ${statusBadge}
+            </div>
+            <div class="entry-body">${esc(r.content)}</div>
+            ${
+              scopeText || grantorText
+                ? `<div class="entry-foot">${grantorText}${scopeText}</div>`
+                : ""
+            }
+            ${techPart}
+          </div>`;
+      }
+
+      function renderThreadCard(t) {
+        const prioLabel =
+          t.priority <= 20
+            ? { text: "Khẩn cấp", cls: "badge-crimson" }
+            : t.priority <= 40
+            ? { text: "Quan trọng", cls: "badge-ochre" }
+            : { text: "Đang theo dõi", cls: "badge-accent" };
+
+        const entityLinks = (t.related_entity_ids || [])
+          .map((eid, i) => {
+            const name = (t.related_entity_names && t.related_entity_names[i]) || humanizeSlug(eid);
+            return `<button type="button" class="link-chip" data-open-entity="${esc(eid)}">${esc(name)}</button>`;
+          })
+          .join(" ");
+
+        return `
+          <div class="rule-card kind-${esc(t.thread_kind)}">
+            <div class="entry-top">
+              <span class="entry-title">${esc(t.title)}</span>
+              <span class="badge ${prioLabel.cls}">${prioLabel.text}</span>
+            </div>
+            ${t.description ? `<div class="entry-body">${esc(t.description)}</div>` : ""}
+            <div class="entry-foot">
+              ${t.due_trigger ? `<span>Điều kiện kích hoạt: <strong>${esc(t.due_trigger)}</strong></span>` : ""}
+              ${entityLinks ? `<span>Liên quan: ${entityLinks}</span>` : ""}
+            </div>
+            ${state.techMode ? `<div class="tech-block">thread_id=${esc(t.thread_id)} • kind=${esc(t.thread_kind)} • priority=${esc(t.priority)} • status=${esc(t.status)}</div>` : ""}
+          </div>`;
+      }
+
+      function renderAtlasSpace() {
+        const d = state.worldData;
+        const w = d.world || {};
+        const sc = d.summary_counts || {};
+        const alerts = d.active_rule_alerts || [];
+
+        // Contextual Notices (pure Vietnamese, no raw codes unless techMode ON)
+        const sevIcons = { critical: "⚠", high: "◈", medium: "✦", info: "ℹ" };
+        const noticesHtml = alerts.length
+          ? `<div class="notices-list">${alerts
+              .map(
+                (a) => `
+              <div class="notice-bar sev-${esc(a.severity || "info")}">
+                <span class="notice-icon" aria-hidden="true">${sevIcons[a.severity] || "ℹ"}</span>
+                <div>
+                  <div class="notice-title">
+                    ${esc(a.title || "Lưu ý vận hành")}
+                    ${state.techMode ? `<span class="tech-inline" style="margin-left:6px;">${esc(a.code)}</span>` : ""}
+                  </div>
+                  <div class="notice-msg">${esc(a.message)}</div>
+                </div>
+              </div>`
+              )
+              .join("")}</div>`
+          : "";
+
+        // Ontology Cards
+        const { cards: ontoCards, note: ontoNote } = buildOntologyCards(w.ontology_schema);
+        const ontoGridHtml = `<div class="ontology-grid">${ontoCards
+          .map(
+            (c) => `
+            <div class="onto-card ${c.special ? "special" : ""}">
+              <div class="onto-head">
+                <span>${esc(c.title)}</span>
+                ${c.special ? `<span class="badge badge-plum">Đặc thù</span>` : ""}
+              </div>
+              <div class="onto-val">${esc(c.label)}</div>
+              ${c.desc ? `<div class="onto-sub">${esc(c.desc)}</div>` : ""}
+            </div>`
+          )
+          .join("")}</div>`;
+
+        // Known Locations
+        const locDetails = d.location_details_map || {};
+        const locEntries = Object.entries(locDetails);
+        const locationsHtml = locEntries.length
+          ? `<div class="locations-grid">${locEntries
+              .map(
+                ([locKey, info]) => `
+                <div class="loc-card">
+                  <div class="loc-name">⌖ ${esc(info.name || resolveLocation(locKey))} ${techTag("mã", locKey)}</div>
+                  ${info.description ? `<div class="loc-desc">${esc(info.description)}</div>` : ""}
+                </div>`
+              )
+              .join("")}</div>`
+          : "";
+
+        // Rules separated into 3 clear groups: Tiền đề định mệnh, Bản sửa luật mới nhất, Luật nền
+        const rulePool = state.showHistoricalRules ? (d.world_rules || []) : (d.active_rules || []);
+        const premiseRules = rulePool.filter((r) => r.rule_kind === "outchat_premise");
+        const premiseThreads = (d.active_threads || []).filter((t) => t.thread_kind === "outchat_premise");
+        const amendmentRules = rulePool.filter((r) => r.rule_kind === "amendment");
+        const baseLaws = rulePool.filter((r) => r.rule_kind === "world_law");
+        const inactiveCount = (d.world_rules || []).length - (d.active_rules || []).length;
+
+        let rulesContentHtml = "";
+        if (!premiseRules.length && !premiseThreads.length && !amendmentRules.length && !baseLaws.length) {
+          rulesContentHtml = `<p class="muted" style="margin:0;">Thế giới này chưa ghi nhận luật văn bản hay tiền đề định mệnh riêng nào — đang vận hành theo quy luật nền mặc định.</p>`;
+        } else {
+          if (premiseRules.length || premiseThreads.length) {
+            rulesContentHtml += `
+              <div class="rule-group">
+                <div class="rule-group-label"><span class="badge badge-plum">Ưu tiên cao nhất</span> Tiền đề định mệnh (Out-chat)</div>
+                <div class="entry-stack">
+                  ${premiseRules.map(renderRuleCard).join("")}
+                  ${premiseThreads.map(renderThreadCard).join("")}
+                </div>
+              </div>`;
+          }
+          if (amendmentRules.length) {
+            rulesContentHtml += `
+              <div class="rule-group">
+                <div class="rule-group-label"><span class="badge badge-ochre">Mới cập nhật</span> Bản sửa luật mới nhất</div>
+                <div class="entry-stack">${amendmentRules.map(renderRuleCard).join("")}</div>
+              </div>`;
+          }
+          if (baseLaws.length) {
+            rulesContentHtml += `
+              <div class="rule-group">
+                <div class="rule-group-label"><span class="badge badge-accent">Nền tảng</span> Luật nền của thế giới</div>
+                <div class="entry-stack">${baseLaws.map(renderRuleCard).join("")}</div>
+              </div>`;
+          }
+        }
+
+        // Background Threads (Hậu quả chưa giải quyết & Kế hoạch ngoài cảnh)
+        const pendingThreads = (d.active_threads || []).filter(
+          (t) => t.thread_kind === "pending_consequence"
+        );
+        const planThreads = (d.active_threads || []).filter(
+          (t) => t.thread_kind === "entity_plan"
+        );
+
+        const bgThreadsHtml =
+          pendingThreads.length || planThreads.length
+            ? `<div class="threads-2col">
+                <div>
+                  <div class="rule-group-label"><span class="badge badge-ochre">${pendingThreads.length}</span> Hậu quả chưa giải quyết</div>
+                  ${
+                    pendingThreads.length
+                      ? `<div class="entry-stack">${pendingThreads.map(renderThreadCard).join("")}</div>`
+                      : `<p class="muted" style="margin:0;font-size:13.2px;">Chưa có hậu quả tồn đọng nào.</p>`
+                  }
+                </div>
+                <div>
+                  <div class="rule-group-label"><span class="badge badge-accent">${planThreads.length}</span> Kế hoạch của thực thể ngoài cảnh</div>
+                  ${
+                    planThreads.length
+                      ? `<div class="entry-stack">${planThreads.map(renderThreadCard).join("")}</div>`
+                      : `<p class="muted" style="margin:0;font-size:13.2px;">Chưa ghi nhận kế hoạch âm thầm nào.</p>`
+                  }
+                </div>
+              </div>`
+            : `<p class="muted" style="margin:0;">Hiện chưa có hậu quả tồn đọng hay kế hoạch ngoài cảnh nào đang chạy ngầm.</p>`;
+
+        const multiWorldHint =
+          d.worlds_in_session && d.worlds_in_session.length >= 2
+            ? `<span class="badge badge-plum">Đang xem 1 trong ${d.worlds_in_session.length} vũ trụ của phiên này</span>`
+            : "";
+
+        el.panes.atlas.innerHTML = `
+          ${noticesHtml}
+
+          <div class="hero-grid">
+            <div class="card" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;">
+              <div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div class="section-kicker" style="margin:0;">Bối cảnh Thế giới</div>
+                  ${multiWorldHint}
+                </div>
+                <h1 class="world-hero-name">${esc(w.name || "Thế giới chưa đặt tên")}</h1>
+                <p class="world-hero-desc">${
+                  w.description
+                    ? esc(w.description)
+                    : "Chưa có lời giới thiệu chi tiết cho thế giới này."
+                }</p>
+              </div>
+              <div>
+                <div class="atlas-stats">
+                  <div class="stat-pill"><span class="stat-num">${sc.entities ?? 0}</span><span class="stat-lbl">Thực thể</span></div>
+                  <div class="stat-pill"><span class="stat-num">${sc.items ?? 0}</span><span class="stat-lbl">Vật phẩm</span></div>
+                  <div class="stat-pill"><span class="stat-num">${sc.active_rules ?? 0}</span><span class="stat-lbl">Luật hiệu lực</span></div>
+                  <div class="stat-pill"><span class="stat-num">${sc.revisions_active ?? 0}</span><span class="stat-lbl">Bước diễn biến</span></div>
+                  <div class="stat-pill"><span class="stat-num">${sc.active_threads ?? 0}</span><span class="stat-lbl">Mạch chạy ngầm</span></div>
+                </div>
+                <div style="margin-top:10px;font-size:12.2px;color:var(--ink-muted);">
+                  Cập nhật gần nhất: ${esc(fmtDateTime(w.updated_at))}
+                </div>
+                ${techDetails("Dữ liệu gốc của thế giới & bản thể luận (JSON)", {
+                  world_id: w.world_id,
+                  conversation_id: w.conversation_id,
+                  active_branch_id: w.active_branch_id,
+                  active_head_revision_id: w.active_head_revision_id,
+                  ontology_schema: w.ontology_schema,
+                  metadata: w.metadata,
+                })}
+              </div>
+            </div>
+
+            ${renderUserStateCard(d.user_session_state)}
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Quy luật vận hành của Thế giới</h2>
+              <span class="badge">${ontoCards.length} trụ cột</span>
+            </div>
+            ${ontoGridHtml}
+            ${ontoNote ? `<p class="muted" style="margin:12px 0 0 0;font-size:13px;"><em>Ghi chú bối cảnh:</em> ${esc(ontoNote)}</p>` : ""}
+            ${locationsHtml}
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Luật đang hiệu lực &amp; Tiền đề định mệnh</h2>
+              ${
+                inactiveCount > 0
+                  ? `<label class="switch-label" style="font-size:12px;">
+                      <input id="toggleHistoricalRules" type="checkbox" ${state.showHistoricalRules ? "checked" : ""} />
+                      <span class="switch-track" aria-hidden="true"></span>
+                      <span>Xem cả ${inactiveCount} luật cũ đã thay thế / thu hồi</span>
+                    </label>`
+                  : `<span class="badge badge-jade">${sc.active_rules ?? 0} đang hiệu lực</span>`
+              }
+            </div>
+            ${rulesContentHtml}
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Diễn biến đang chạy ngầm</h2>
+              <span class="badge badge-ochre">${pendingThreads.length + planThreads.length} mạch đang mở</span>
+            </div>
+            ${bgThreadsHtml}
+          </div>
+        `;
+
+        document.getElementById("toggleHistoricalRules")?.addEventListener("change", (ev) => {
+          state.showHistoricalRules = ev.target.checked;
+          renderAtlasSpace();
+        });
+        el.panes.atlas.querySelectorAll("[data-open-entity]").forEach((btn) => {
+          btn.addEventListener("click", () => openEntityDossier(btn.dataset.openEntity));
+        });
+      }
+
+      // ==============================================================
+      // SPACE 2: HỒ SƠ THỰC THỂ & VẬT PHẨM (MASTER-DETAIL 2 COLUMNS)
+      // ==============================================================
+
+      function getEntityMemoriesPool(entityId) {
+        const d = state.worldData;
+        const owned = (d.memories_and_knowledge || []).filter(
+          (m) => m.owner_entity_id === entityId
+        );
+        const paradoxGranted = ((d.paradox_memories_by_viewer || {})[entityId] || []);
+
+        const mergedMap = new Map();
+        owned.forEach((m) => mergedMap.set(m.memory_id, m));
+        paradoxGranted.forEach((m) => {
+          if (!mergedMap.has(m.memory_id)) mergedMap.set(m.memory_id, m);
+        });
+        return Array.from(mergedMap.values());
+      }
+
+      function classifyMemoryBucket(m, entityId) {
+        if (m.is_paradox && (m.paradox_visible_to || []).includes(entityId)) return "paradox";
+        if (m.visibility_status === "erased_by_T4_detach") return "t4_erased";
+        if (m.visibility_status === "pruned_by_rollback") return "pruned_tech";
+        if (m.epistemic_status === "refuted") return "refuted";
+        if (["inferred", "unverified", "unknown"].includes(m.epistemic_status)) return "uncertain";
+        return "remembered";
+      }
+
+      function renderDossierMemoryCard(m, entityId) {
+        const bucket = classifyMemoryBucket(m, entityId);
+        const cardKind =
+          bucket === "paradox"
+            ? "kind-paradox"
+            : bucket === "t4_erased"
+            ? "kind-t4"
+            : bucket === "pruned_tech"
+            ? "kind-pruned"
+            : bucket === "refuted"
+            ? "kind-refuted"
+            : bucket === "uncertain"
+            ? "kind-uncertain"
+            : "";
+
+        const badges = [];
+        badges.push(
+          `<span class="badge ${m.record_type === "knowledge" ? "badge-accent" : ""}">${
+            m.record_type === "knowledge" ? "Kiến thức" : "Ký ức"
+          }</span>`
+        );
+
+        if (bucket === "paradox") {
+          badges.push(`<span class="badge badge-plum">✦ Ký ức nghịch lý</span>`);
+        } else if (bucket === "t4_erased") {
+          badges.push(`<span class="badge badge-ochre">Đã quên sau T4</span>`);
+        } else if (bucket === "pruned_tech") {
+          badges.push(`<span class="badge badge-crimson">Thuộc nhánh đã hoàn tác</span>`);
+        } else {
+          const ep = viEpistemic(m.epistemic_status);
+          badges.push(`<span class="badge ${ep.cls}">${esc(ep.label)}</span>`);
+        }
+
+        const extraNotes = [];
+        if (bucket === "t4_erased") {
+          extraNotes.push(
+            `<div class="mem-note-box mem-note-t4">Nhân vật đã quên hoàn toàn ký ức này sau khi bạn tách nhập thể T4, nhưng các dấu vết và đồ vật vật lý vẫn còn nguyên.</div>`
+          );
+        }
+        if (bucket === "paradox") {
+          const fromOther =
+            m.owner_entity_id !== entityId
+              ? ` (gốc từ trải nghiệm của ${esc(m.owner_entity_name)})`
+              : "";
+          extraNotes.push(
+            `<div class="mem-note-box mem-note-paradox">Ký ức còn sót lại từ một nhánh thực tại đã bị hoàn tác${fromOther}. Chỉ thực thể được chỉ định mới nhớ điều này.</div>`
+          );
+        }
+        if (m.t3_hidden_post_cutoff) {
+          extraNotes.push(
+            `<div class="mem-note-box mem-note-t3">Phát sinh ở tầng trên sau mốc đóng băng T3 — vật chủ hiện không thể nhận thức thông tin này.</div>`
+          );
+        }
+
+        const tagsHtml = (m.tags || [])
+          .map((t) => `<span class="badge">#${esc(viTag(t))}</span>`)
+          .join(" ");
+
+        const techPart = state.techMode
+          ? `<div class="tech-block">
+              memory_id=${esc(m.memory_id)} • visibility=${esc(m.visibility_status)} • epistemic=${esc(m.epistemic_status)} • source=${esc(m.source_basis || "—")} • rev=${esc(m.created_at_revision)}
+            </div>`
+          : "";
+
+        return `
+          <div class="mem-card ${cardKind}" data-anchor="mem:${esc(m.memory_id)}">
+            <div class="entry-top">
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">${badges.join("")}</div>
+              <span class="muted" style="font-size:12px;">${esc(fmtShortDate(m.created_at))}</span>
+            </div>
+            <div class="mem-text ${bucket === "t4_erased" ? "t4-erased" : ""}">${esc(m.content)}</div>
+            ${extraNotes.join("")}
+            <div class="entry-foot">
+              ${m.source_basis ? `<span>Nguồn: <strong>${esc(viSourceBasis(m.source_basis))}</strong></span>` : ""}
+              ${tagsHtml}
+            </div>
+            ${techPart}
+          </div>`;
+      }
+
+      function renderItemCard(it, showHolder = false) {
+        const st = viItemState(it.operational_state);
+        const propEntries =
+          it.properties && typeof it.properties === "object"
+            ? Object.entries(it.properties).filter(
+                ([k]) => k.toLowerCase() !== "location" && k.toLowerCase() !== "location_name"
+              )
+            : [];
+
+        const holderHtml = showHolder
+          ? it.owner_or_holder
+            ? `<span>Người giữ: <button type="button" class="link-chip" data-open-entity="${esc(it.owner_or_holder)}">${esc(it.owner_or_holder_name)}</button></span>`
+            : `<span class="muted">Chưa có ai cầm giữ</span>`
+          : "";
+
+        return `
+          <div class="item-tile" data-anchor="item:${esc(it.item_id)}">
+            <div class="entry-top">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                <strong>${esc(it.name)}</strong>
+                <span class="badge">${esc(viItemKind(it.item_kind))}</span>
+                ${Number(it.quantity) !== 1 ? `<span class="badge badge-accent">Số lượng: ${esc(it.quantity)}</span>` : ""}
+              </div>
+              <span class="badge ${st.cls}">${esc(st.label)}</span>
+            </div>
+            <div class="entry-foot" style="margin-top:6px;">
+              ${holderHtml}
+              <span>Vị trí: <strong>${esc(resolveLocation(it.location_ref))}</strong></span>
+              ${it.access_conditions ? `<span>Điều kiện tiếp cận: <strong>${esc(it.access_conditions)}</strong></span>` : ""}
+              ${it.cost_or_depletion ? `<span>Tiêu hao: <strong>${esc(it.cost_or_depletion)}</strong></span>` : ""}
+            </div>
+            ${
+              propEntries.length
+                ? `<div class="entry-foot" style="margin-top:6px;">${propEntries
+                    .map(([k, v]) => `<span class="badge">${esc(viAttrKey(k))}: ${esc(viAttrValue(v))}</span>`)
+                    .join(" ")}</div>`
+                : ""
+            }
+            ${
+              state.techMode
+                ? `<div class="tech-block">item_id=${esc(it.item_id)} • state=${esc(it.operational_state)} • qty=${esc(it.quantity)} • loc=${esc(it.location_ref || "—")}${
+                    it.properties && Object.keys(it.properties).length
+                      ? `<pre class="tech-pre">${esc(JSON.stringify(it.properties, null, 2))}</pre>`
+                      : ""
+                  }</div>`
+                : ""
+            }
+          </div>`;
+      }
+
+      function renderEntityDetail(e) {
+        const d = state.worldData;
+        const sess = d.user_session_state || {};
+        const isHost = sess.mode === "possessing" && sess.host_entity_id === e.entity_id;
+        const pmode = isHost ? sess.possession_mode : null;
+        const pInfo = pmode ? POSSESSION_INFO[pmode] : null;
+        const stInfo = viEntityStatus(e.status);
+        const locName = resolveLocation(e.location_ref);
+        const locDesc = resolveLocationDesc(e.location_ref);
+
+        // State attributes (filter out redundant internal T3/possession flags in normal mode)
+        const hiddenInNormal = new Set(["possession_mode", "t3_implanted", "location_name"]);
+        const stateEntries =
+          e.state && typeof e.state === "object"
+            ? Object.entries(e.state).filter(
+                ([k]) => state.techMode || !hiddenInNormal.has(k.toLowerCase())
+              )
+            : [];
+
+        const attrsHtml = stateEntries.length
+          ? `<div class="attr-grid">${stateEntries
+              .map(
+                ([k, v]) => `
+                <div class="attr-box">
+                  <div class="attr-k">${esc(viAttrKey(k))}</div>
+                  <div class="attr-v">${esc(viAttrValue(v))}</div>
+                </div>`
+              )
+              .join("")}</div>`
+          : "";
+
+        // Permissions
+        const perms = e.permissions || [];
+        const permsHtml = perms.length
+          ? `<div class="entry-stack">${perms
+              .map((p) => {
+                const layer = viPermissionLayer(p.effective_layer);
+                const pst = viPermStatus(p.status);
+                return `
+                  <div class="perm-card ${layer.cardCls}">
+                    <div class="entry-top">
+                      <span class="badge ${layer.badgeCls}">${esc(layer.label)}</span>
+                      <span class="badge ${pst.cls}">${esc(pst.label)}</span>
+                    </div>
+                    <div style="font-size:12.8px;color:var(--ink-secondary);margin-top:4px;">${esc(layer.explain)}</div>
+                    <dl class="perm-dl">
+                      <dt>Phạm vi tác động</dt><dd><strong>${esc(viTargetScope(p.target_scope))}</strong></dd>
+                      <dt>Lĩnh vực</dt><dd>${esc(viDomainScope(p.domain_scope))}</dd>
+                      <dt>Điều kiện</dt><dd>${p.conditions ? esc(p.conditions) : '<span class="muted">Không có điều kiện riêng</span>'}</dd>
+                      <dt>Giới hạn</dt><dd>${p.limits ? esc(p.limits) : '<span class="muted">Chưa đặt giới hạn</span>'}</dd>
+                    </dl>
+                    ${
+                      state.techMode
+                        ? `<div class="tech-block">permission_id=${esc(p.permission_id)} • effective_layer=${esc(p.effective_layer)} • target_scope=${esc(p.target_scope)} • domain_scope=${esc(p.domain_scope)}</div>`
+                        : ""
+                    }
+                  </div>`;
+              })
+              .join("")}</div>`
+          : `<p class="muted" style="margin:0;font-size:13.5px;">Thực thể này chưa được cấp quyền đặc biệt nào ngoài khả năng tự nhiên của nó.</p>`;
+
+        // Held Items
+        const heldItems = e.items || [];
+        const itemsHtml = heldItems.length
+          ? `<div class="entry-stack">${heldItems.map((it) => renderItemCard(it, false)).join("")}</div>`
+          : `<p class="muted" style="margin:0;font-size:13.5px;">Hiện không mang theo vật phẩm hay tài nguyên nào.</p>`;
+
+        // Relationships (outgoing + incoming combined clearly)
+        const rels = [
+          ...(e.relationships_out || []).map((r) => ({ ...r, _dir: "out" })),
+          ...(e.relationships_in || []).map((r) => ({ ...r, _dir: "in" })),
+        ];
+        const relsHtml = rels.length
+          ? `<div class="entry-stack">${rels
+              .map((r) => {
+                const otherId = r._dir === "out" ? r.to_entity_id : r.from_entity_id;
+                const otherName = r._dir === "out" ? r.to_entity_name : r.from_entity_name;
+                const dirLabel =
+                  r._dir === "out"
+                    ? `<span>${esc(e.name)} →</span> <button type="button" class="link-chip" data-open-entity="${esc(otherId)}">${esc(otherName)}</button>`
+                    : `<button type="button" class="link-chip" data-open-entity="${esc(otherId)}">${esc(otherName)}</button> <span>→ ${esc(e.name)}</span>`;
+                const pct =
+                  r.strength !== null && r.strength !== undefined
+                    ? Math.max(0, Math.min(100, Math.round(Number(r.strength) <= 1 ? Number(r.strength) * 100 : Number(r.strength))))
+                    : null;
+                const detEntries =
+                  r.details && typeof r.details === "object" ? Object.entries(r.details) : [];
+                return `
+                  <div class="rel-row">
+                    <div class="entry-top" style="margin:0;">
+                      <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-weight:600;">
+                        ${dirLabel}
+                      </div>
+                      <span class="badge badge-accent">${esc(viRelation(r.relation_type))}</span>
+                    </div>
+                    <div class="entry-foot" style="margin-top:2px;">
+                      ${
+                        pct !== null
+                          ? `<span>Mức độ gắn kết: <strong>${pct}%</strong> <span class="strength-bar"><span class="strength-fill" style="width:${pct}%"></span></span></span>`
+                          : ""
+                      }
+                      ${detEntries.map(([k, v]) => `<span>${esc(viAttrKey(k))}: <strong>${esc(viAttrValue(v))}</strong></span>`).join("")}
+                    </div>
+                    ${state.techMode ? `<div class="tech-block">relationship_id=${esc(r.relationship_id)} • type=${esc(r.relation_type)} • strength=${esc(r.strength)} • status=${esc(r.status)}</div>` : ""}
+                  </div>`;
+              })
+              .join("")}</div>`
+          : `<p class="muted" style="margin:0;font-size:13.5px;">Chưa ghi nhận mối quan hệ nào với các thực thể khác.</p>`;
+
+        // Memories & Knowledge with the exact 5 user-requested state filters
+        const pool = getEntityMemoriesPool(e.entity_id);
+        const counts = {
+          remembered: 0,
+          uncertain: 0,
+          refuted: 0,
+          t4_erased: 0,
+          paradox: 0,
+          pruned_tech: 0,
+        };
+        pool.forEach((m) => {
+          counts[classifyMemoryBucket(m, e.entity_id)]++;
+        });
+        const visibleInAll = pool.filter(
+          (m) => state.techMode || classifyMemoryBucket(m, e.entity_id) !== "pruned_tech"
+        );
+        const filteredMems =
+          state.memFilter === "all"
+            ? visibleInAll
+            : pool.filter((m) => classifyMemoryBucket(m, e.entity_id) === state.memFilter);
+
+        const memPills = [
+          { key: "all", label: "Tất cả", cnt: visibleInAll.length },
+          { key: "remembered", label: "Đang nhớ", cnt: counts.remembered },
+          { key: "uncertain", label: "Suy luận / Chưa kiểm chứng", cnt: counts.uncertain },
+          { key: "refuted", label: "Đã bác bỏ", cnt: counts.refuted },
+          { key: "t4_erased", label: "Đã quên sau T4", cnt: counts.t4_erased },
+          { key: "paradox", label: "Ký ức nghịch lý", cnt: counts.paradox },
+        ];
+        if (state.techMode && counts.pruned_tech > 0) {
+          memPills.push({
+            key: "pruned_tech",
+            label: "Nhánh Rollback [KT]",
+            cnt: counts.pruned_tech,
+          });
+        }
+
+        const memListHtml = filteredMems.length
+          ? `<div class="entry-stack">${filteredMems
+              .map((m) => renderDossierMemoryCard(m, e.entity_id))
+              .join("")}</div>`
+          : `<p class="muted" style="margin:0;font-size:13.5px;">Không có ký ức hay kiến thức nào thuộc nhóm lọc này.</p>`;
+
+        return `
+          <div class="card">
+            <div class="dossier-header">
+              <div>
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+                  <h2 class="dossier-name">${esc(e.name)}</h2>
+                  <span class="badge badge-accent">${esc(viEntityKind(e.entity_kind))}</span>
+                  <span class="badge ${stInfo.cls}">${esc(stInfo.label)}</span>
+                  ${isHost ? `<span class="badge ${pmode === "T3" ? "badge-crimson" : "badge-ochre"}">★ Vật chủ đang nhập thể (${esc(pmode)})</span>` : ""}
+                </div>
+                <div class="dossier-meta-row" style="margin-top:6px;">
+                  <span>⌖ Vị trí hiện tại: <strong>${esc(locName)}</strong>${locDesc ? ` — <span class="muted">${esc(locDesc)}</span>` : ""}</span>
+                  ${
+                    e.parent_identity_id
+                      ? `<span>Bản thể gốc: <button type="button" class="link-chip" data-open-entity="${esc(e.parent_identity_id)}">${esc(e.parent_identity_name || e.parent_identity_id)}</button></span>`
+                      : ""
+                  }
+                </div>
+              </div>
+              <span class="muted" style="font-size:12px;">Cập nhật: ${esc(fmtShortDate(e.updated_at))}</span>
+            </div>
+
+            ${
+              pInfo
+                ? `<div class="notice-bar ${pmode === "T3" ? "sev-critical" : "sev-high"}" style="margin-bottom:12px;">
+                    <span class="notice-icon" aria-hidden="true">◈</span>
+                    <div>
+                      <div class="notice-title">Đang là vật chủ của bạn — ${esc(pInfo.short)}</div>
+                      <div class="notice-msg">${esc(pInfo.desc)}</div>
+                    </div>
+                  </div>`
+                : ""
+            }
+
+            ${attrsHtml}
+            ${techDetails(`Thông số kỹ thuật thực thể (${e.entity_id})`, {
+              entity_id: e.entity_id,
+              entity_kind: e.entity_kind,
+              status: e.status,
+              location_ref: e.location_ref,
+              created_at_revision: e.created_at_revision,
+              updated_at_revision: e.updated_at_revision,
+              state: e.state,
+            })}
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Quyền hạn</h3>
+              <span class="badge">${perms.length} quyền</span>
+            </div>
+            ${permsHtml}
+          </div>
+
+          <div class="dossier-subgrid">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header">
+                <h3 class="card-title">Đồ vật đang giữ</h3>
+                <span class="badge">${heldItems.length} vật phẩm</span>
+              </div>
+              ${itemsHtml}
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header">
+                <h3 class="card-title">Quan hệ với các thực thể khác</h3>
+                <span class="badge">${rels.length} liên kết</span>
+              </div>
+              ${relsHtml}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Ký ức &amp; Kiến thức của ${esc(e.name)}</h3>
+              <span class="badge badge-accent">${visibleInAll.length} mục</span>
+            </div>
+            <div class="filter-pills" role="group" aria-label="Lọc trạng thái ký ức">
+              ${memPills
+                .map(
+                  (p) => `<button type="button" class="filter-pill ${
+                    state.memFilter === p.key ? "active" : ""
+                  }" data-mem-filter="${esc(p.key)}">${esc(p.label)} <span class="pill-cnt">(${p.cnt})</span></button>`
+                )
+                .join("")}
+            </div>
+            ${memListHtml}
+          </div>
+        `;
+      }
+
+      function renderWorldItemsDetail() {
+        const items = (state.worldData && state.worldData.items_and_resources) || [];
+        return `
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="section-kicker" style="margin:0;">Tổng hợp toàn thế giới</div>
+                <h2 class="card-title" style="font-size:21px;">Kho Vật phẩm &amp; Tài nguyên</h2>
+              </div>
+              <span class="badge badge-ochre">${items.length} vật phẩm</span>
+            </div>
+            ${
+              items.length
+                ? `<div class="items-catalog-grid">${items.map((it) => renderItemCard(it, true)).join("")}</div>`
+                : `<p class="muted" style="margin:0;">Thế giới này hiện chưa ghi nhận vật phẩm hay tài nguyên nào.</p>`
+            }
+          </div>`;
+      }
+
+      function renderDossierSpace() {
+        const d = state.worldData;
+        const entities = d.entities || [];
+        const items = d.items_and_resources || [];
+        const sess = d.user_session_state || {};
+        const q = state.dossierSearch.trim().toLowerCase();
+
+        const filteredEntities = entities.filter((e) => {
+          if (!q) return true;
+          const hay = `${e.name} ${viEntityKind(e.entity_kind)} ${resolveLocation(e.location_ref)} ${state.techMode ? e.entity_id : ""}`.toLowerCase();
+          return hay.includes(q);
+        });
+
+        const masterEntitiesHtml = filteredEntities.length
+          ? filteredEntities
+              .map((e) => {
+                const isSel = state.dossierSelection === e.entity_id;
+                const isHost = sess.mode === "possessing" && sess.host_entity_id === e.entity_id;
+                const pmode = isHost ? sess.possession_mode : null;
+                const initials = (e.name || "?").trim().charAt(0).toUpperCase();
+                const mc = e.memory_counts || {};
+                const hostTag = isHost
+                  ? `<span class="badge ${pmode === "T3" ? "badge-crimson" : "badge-ochre"}" style="font-size:10.5px;padding:1px 6px;">Vật chủ ${esc(pmode)}</span>`
+                  : "";
+                const paradoxForViewer = ((d.paradox_memories_by_viewer || {})[e.entity_id] || []).length;
+                const specialDots = [
+                  mc.erased_by_T4_detach ? "Quên T4" : "",
+                  paradoxForViewer > 0 ? "Nghịch lý" : "",
+                  (e.permissions || []).some((p) => p.status === "active" && p.effective_layer === "sim_reality_edit_granted")
+                    ? "Sửa luật"
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" • ");
+
+                return `
+                  <button type="button" class="master-item ${isSel ? "selected" : ""}" data-select-entity="${esc(e.entity_id)}">
+                    <span class="avatar-circle" aria-hidden="true">${esc(initials)}</span>
+                    <span class="master-item-body">
+                      <span class="master-item-name">
+                        <span>${esc(e.name)}</span>
+                        ${hostTag}
+                      </span>
+                      <span class="master-item-sub">⌖ ${esc(resolveLocation(e.location_ref))}</span>
+                      <span class="master-item-sub" style="color:var(--ink-muted);font-size:11.5px;">
+                        ${mc.active ?? 0} ký ức • ${(e.items || []).length} vật phẩm${specialDots ? ` • ${esc(specialDots)}` : ""}
+                      </span>
+                    </span>
+                  </button>`;
+              })
+              .join("")
+          : `<div class="muted" style="padding:10px;font-size:13px;">Không có thực thể khớp từ khóa.</div>`;
+
+        let detailHtml = "";
+        if (state.dossierSelection === "__ITEMS__") {
+          detailHtml = renderWorldItemsDetail();
+        } else {
+          const selectedEnt = entities.find((e) => e.entity_id === state.dossierSelection) || entities[0];
+          detailHtml = selectedEnt ? renderEntityDetail(selectedEnt) : renderWorldItemsDetail();
+        }
+
+        el.panes.dossier.innerHTML = `
+          <div class="dossier-layout">
+            <aside class="master-col" aria-label="Danh sách thực thể và kho vật phẩm">
+              <div class="master-head">
+                <input
+                  id="dossierSearchInput"
+                  class="master-search"
+                  type="search"
+                  placeholder="Lọc nhanh tên thực thể, vị trí..."
+                  value="${esc(state.dossierSearch)}"
+                />
+              </div>
+              <div class="master-list">
+                <div class="master-section-lbl">Thực thể trong thế giới (${entities.length})</div>
+                ${masterEntitiesHtml}
+                <hr class="master-divider" />
+                <div class="master-section-lbl">Tài sản &amp; Đồ vật chung</div>
+                <button
+                  type="button"
+                  class="master-item ${state.dossierSelection === "__ITEMS__" ? "selected" : ""}"
+                  data-select-items="1"
+                >
+                  <span class="avatar-circle items-icon" aria-hidden="true">❖</span>
+                  <span class="master-item-body">
+                    <span class="master-item-name">Toàn bộ Vật phẩm &amp; Tài nguyên</span>
+                    <span class="master-item-sub">${items.length} vật phẩm trong toàn thế giới</span>
+                  </span>
+                </button>
+              </div>
+            </aside>
+
+            <div class="detail-col">
+              ${detailHtml}
+            </div>
+          </div>
+        `;
+
+        // Wire master list & detail interactions
+        el.panes.dossier.querySelectorAll("[data-select-entity]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.dossierSelection = btn.dataset.selectEntity;
+            state.memFilter = "all";
+            renderDossierSpace();
+          });
+        });
+        el.panes.dossier.querySelector("[data-select-items]")?.addEventListener("click", () => {
+          state.dossierSelection = "__ITEMS__";
+          renderDossierSpace();
+        });
+        el.panes.dossier.querySelectorAll("[data-mem-filter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.memFilter = btn.dataset.memFilter;
+            renderDossierSpace();
+          });
+        });
+        el.panes.dossier.querySelectorAll("[data-open-entity]").forEach((btn) => {
+          btn.addEventListener("click", () => openEntityDossier(btn.dataset.openEntity));
+        });
+
+        const dSearch = document.getElementById("dossierSearchInput");
+        if (dSearch) {
+          dSearch.addEventListener("input", (ev) => {
+            state.dossierSearch = ev.target.value;
+            const pos = ev.target.selectionStart;
+            renderDossierSpace();
+            const again = document.getElementById("dossierSearchInput");
+            if (again) {
+              again.focus();
+              if (pos !== null) again.setSelectionRange(pos, pos);
+            }
+          });
+        }
+      }
+
+      // ==============================================================
+      // SPACE 3: DÒNG DIỄN BIẾN & HOÀN TÁC (TIMELINE + ADMIN LOG)
+      // ==============================================================
+
+      function renderTimelineEventItem(ev) {
+        const actorChips = (ev.actor_entity_ids || [])
+          .map((aid, idx) => {
+            const name = (ev.actor_entity_names && ev.actor_entity_names[idx]) || humanizeSlug(aid);
+            return `<button type="button" class="link-chip" data-open-entity="${esc(aid)}">${esc(name)}</button>`;
+          })
+          .join(" ");
+
+        return `
+          <div class="tl-event-item" data-anchor="evt:${esc(ev.event_id)}">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;">
+              <strong>${esc(ev.summary)}</strong>
+              <span class="badge">${esc(CAUSE_SOURCE_VI[ev.cause_source] || "Sự kiện")}</span>
+            </div>
+            <div class="entry-foot" style="margin-top:5px;">
+              ${ev.location_ref ? `<span>⌖ ${esc(resolveLocation(ev.location_ref))}</span>` : ""}
+              ${actorChips ? `<span>Nhân vật: ${actorChips}</span>` : ""}
+            </div>
+            ${
+              state.techMode && ev.details && Object.keys(ev.details).length
+                ? techDetails(`Chi tiết sự kiện (${ev.event_id})`, ev.details)
+                : state.techMode
+                ? `<div class="tech-block">event_id=${esc(ev.event_id)} • cause_source=${esc(ev.cause_source)}</div>`
+                : ""
+            }
+          </div>`;
+      }
+
+      function buildTimelineStructure(revisions) {
+        const byId = new Map(revisions.map((r) => [r.revision_id, r]));
+        const children = new Map();
+        revisions.forEach((r) => {
+          if (r.parent_revision_id && byId.has(r.parent_revision_id)) {
+            if (!children.has(r.parent_revision_id)) children.set(r.parent_revision_id, []);
+            children.get(r.parent_revision_id).push(r);
+          }
+        });
+
+        const activeSteps = revisions
+          .filter((r) => r.status === "active")
+          .sort((a, b) => a.seq_no - b.seq_no);
+
+        // Helper: collect all pruned descendants hanging off a given active revision
+        function collectPrunedSubtree(parentRevId) {
+          const collected = [];
+          const directPruned = (children.get(parentRevId) || [])
+            .filter((c) => c.status === "pruned_branch")
+            .sort((a, b) => a.seq_no - b.seq_no);
+
+          function walk(node) {
+            collected.push(node);
+            const kids = (children.get(node.revision_id) || []).sort((a, b) => a.seq_no - b.seq_no);
+            kids.forEach(walk);
+          }
+          directPruned.forEach(walk);
+          return collected;
+        }
+
+        const seenPruned = new Set();
+        const items = activeSteps.map((rev, index) => {
+          const prunedAfter = collectPrunedSubtree(rev.revision_id);
+          prunedAfter.forEach((p) => seenPruned.add(p.revision_id));
+          return {
+            stepNumber: index + 1,
+            rev,
+            prunedBranch: prunedAfter,
+          };
+        });
+
+        // Any orphan pruned revisions (edge case)
+        const orphanPruned = revisions
+          .filter((r) => r.status === "pruned_branch" && !seenPruned.has(r.revision_id))
+          .sort((a, b) => a.seq_no - b.seq_no);
+
+        return { items, orphanPruned };
+      }
+
+      function renderPrunedDrawer(prunedSteps, paradoxByRev) {
+        const totalEvents = prunedSteps.reduce((acc, r) => acc + (r.events ? r.events.length : 0), 0);
+        const paradoxNotes = [];
+        prunedSteps.forEach((r) => {
+          const pNames = paradoxByRev.get(r.revision_id);
+          if (pNames && pNames.size) {
+            paradoxNotes.push(...Array.from(pNames));
+          }
+        });
+        const uniqueParadoxHolders = Array.from(new Set(paradoxNotes));
+
+        return `
+          <details class="pruned-branch-box" ${state.expandAllPruned ? "open" : ""}>
+            <summary>
+              <span>↶ Nhánh đã hoàn tác (${prunedSteps.length} bước${totalEvents ? ` • ${totalEvents} sự kiện` : ""}) — Đã xóa khỏi thực tại đang chạy</span>
+              <span class="badge badge-crimson">Bấm để xem / thu gọn</span>
+            </summary>
+            ${
+              uniqueParadoxHolders.length
+                ? `<div class="mem-note-box mem-note-paradox" style="margin-top:8px;">
+                    ✦ Dù nhánh này đã bị hoàn tác, <strong>${esc(uniqueParadoxHolders.join(", "))}</strong> vẫn giữ ký ức nghịch lý về nó.
+                  </div>`
+                : ""
+            }
+            <div class="pruned-step-list">
+              ${prunedSteps
+                .map(
+                  (rv) => `
+                <div class="pruned-step">
+                  <div class="entry-top">
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                      <span class="badge badge-crimson">Đã hoàn tác</span>
+                      <strong>${esc(humanizeRevisionSummary(rv))}</strong>
+                    </div>
+                    <span class="muted" style="font-size:11.8px;">${esc(fmtShortDate(rv.created_at))}</span>
+                  </div>
+                  ${
+                    rv.events && rv.events.length
+                      ? `<div class="tl-events">${rv.events.map(renderTimelineEventItem).join("")}</div>`
+                      : ""
+                  }
+                  ${
+                    state.techMode
+                      ? `<div class="tech-block">rev=${esc(rv.revision_id)} • seq=#${esc(rv.seq_no)} • parent=${esc(rv.parent_revision_id || "ROOT")} • branch=${esc(rv.branch_id)} • status=${esc(rv.status)}</div>`
+                      : ""
+                  }
+                </div>`
+                )
+                .join("")}
+            </div>
+          </details>`;
+      }
+
+      function renderTimelineSpace() {
+        const d = state.worldData;
+        const revisions = d.revisions || [];
+        const audits = d.outchat_audit_log || [];
+        const nameMap = d.entity_name_map || {};
+        const rs = d.revision_summary || {};
+
+        // Map revision_id -> set of paradox holder names (for subtle annotation on pruned branches)
+        const paradoxByRev = new Map();
+        (d.memories_and_knowledge || []).forEach((m) => {
+          if (m.is_paradox && m.created_at_revision) {
+            if (!paradoxByRev.has(m.created_at_revision)) {
+              paradoxByRev.set(m.created_at_revision, new Set());
+            }
+            (m.paradox_visible_to_names || []).forEach((n) =>
+              paradoxByRev.get(m.created_at_revision).add(n)
+            );
+          }
+        });
+
+        const { items, orphanPruned } = buildTimelineStructure(revisions);
+        const orderedItems = state.reverseTimeline ? items.slice().reverse() : items;
+        const hasPruned = (rs.pruned_branch || 0) > 0;
+
+        const timelineHtml = orderedItems.length
+          ? `<div class="timeline-rail">
+              ${orderedItems
+                .map(({ stepNumber, rev, prunedBranch }) => {
+                  const isOutchat = rev.turn_kind === "outchat";
+                  const turnBadge = isOutchat
+                    ? `<span class="badge badge-plum">Can thiệp Quản trị</span>`
+                    : `<span class="badge badge-accent">Diễn biến</span>`;
+                  const headBadge = rev.is_active_head
+                    ? `<span class="badge badge-jade">★ Thực tại hiện tại</span>`
+                    : "";
+
+                  const stepCard = `
+                    <div class="tl-step ${rev.is_active_head ? "is-head" : ""} ${isOutchat ? "is-outchat" : ""}">
+                      <div class="entry-top">
+                        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;">
+                          <span class="badge">Bước ${stepNumber}</span>
+                          ${turnBadge}
+                          ${headBadge}
+                        </div>
+                        <span class="muted" style="font-size:12px;">${esc(fmtShortDate(rev.created_at))}</span>
+                      </div>
+                      <div class="entry-title" style="margin-top:4px;">${esc(humanizeRevisionSummary(rev))}</div>
+                      ${
+                        rev.events && rev.events.length
+                          ? `<div class="tl-events">${rev.events.map(renderTimelineEventItem).join("")}</div>`
+                          : ""
+                      }
+                      ${
+                        rev.memory_count > 0
+                          ? `<div class="entry-foot"><span>Ghi nhận ${rev.memory_count} ký ức / kiến thức mới ở bước này</span></div>`
+                          : ""
+                      }
+                      ${
+                        state.techMode
+                          ? `<div class="tech-block">revision_id=${esc(rev.revision_id)} • seq=#${esc(rev.seq_no)} • parent=${esc(rev.parent_revision_id || "ROOT")} • branch=${esc(rev.branch_id)} • turn_kind=${esc(rev.turn_kind)}${rev.has_snapshot ? " • Snapshot" : ""}</div>`
+                          : ""
+                      }
+                    </div>`;
+
+                  const prunedHtml = prunedBranch.length
+                    ? renderPrunedDrawer(prunedBranch, paradoxByRev)
+                    : "";
+
+                  return stepCard + prunedHtml;
+                })
+                .join("")}
+              ${orphanPruned.length ? renderPrunedDrawer(orphanPruned, paradoxByRev) : ""}
+            </div>`
+          : `<p class="muted" style="margin:0;">Chưa có diễn biến nào được ghi lại.</p>`;
+
+        // Right Side Column: Immutable Admin Audit Log
+        const revById = new Map(revisions.map((r) => [r.revision_id, r]));
+        const auditList = state.reverseTimeline ? audits.slice().reverse() : audits;
+        const auditHtml = auditList.length
+          ? `<div class="audit-feed">${auditList
+              .map((a) => {
+                const cls =
+                  a.command_type === "rollback"
+                    ? "is-rollback"
+                    : a.command_type === "init_sim_session"
+                    ? "is-init"
+                    : "";
+                return `
+                  <div class="audit-entry ${cls}">
+                    <div class="entry-top" style="margin-bottom:2px;">
+                      <span class="audit-title">${esc(viCommandType(a.command_type))}</span>
+                      ${a.command_type === "rollback" ? `<span class="badge badge-crimson">Hoàn tác</span>` : ""}
+                    </div>
+                    <div class="audit-desc">${esc(humanizeAuditSummary(a, nameMap, revById))}</div>
+                    <div class="audit-time">${esc(fmtDateTime(a.created_at))}</div>
+                    ${
+                      state.techMode
+                        ? techDetails(`Mã lệnh ${a.command_type} (${a.audit_id})`, {
+                            audit_id: a.audit_id,
+                            command_type: a.command_type,
+                            revision_id: a.revision_id,
+                            target_revision_id: a.target_revision_id,
+                            command_payload: a.command_payload,
+                          })
+                        : ""
+                    }
+                  </div>`;
+              })
+              .join("")}</div>`
+          : `<p class="muted" style="margin:0;font-size:13.2px;">Chưa có lệnh quản trị nào.</p>`;
+
+        el.panes.timeline.innerHTML = `
+          <div class="timeline-layout">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Dòng diễn biến Thế giới</h2>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+                    <span class="badge badge-jade">Thực tại đang chạy: ${rs.active ?? 0} bước</span>
+                    ${
+                      hasPruned
+                        ? `<span class="badge badge-crimson">Nhánh đã hoàn tác: ${rs.pruned_branch} bước</span>`
+                        : ""
+                    }
+                  </div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  ${
+                    hasPruned
+                      ? `<button id="togglePrunedBtn" class="btn btn-sm" type="button">${
+                          state.expandAllPruned ? "Thu gọn nhánh hoàn tác" : "Mở nhánh hoàn tác"
+                        }</button>`
+                      : ""
+                  }
+                  <button id="toggleOrderBtn" class="btn btn-sm" type="button">
+                    ${state.reverseTimeline ? "⇅ Mới nhất trước" : "⇅ Theo thứ tự diễn biến"}
+                  </button>
+                </div>
+              </div>
+              ${timelineHtml}
+            </div>
+
+            <aside class="audit-col" aria-label="Nhật ký lệnh quản trị">
+              <div class="card-header" style="margin-bottom:10px;padding-bottom:10px;">
+                <div>
+                  <h3 class="card-title" style="font-size:16.5px;">Nhật ký lệnh quản trị</h3>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">
+                    Lưu cố định mọi lệnh thiết lập &amp; hoàn tác (Out-chat)
+                  </div>
+                </div>
+                <span class="badge badge-plum">${audits.length}</span>
+              </div>
+              ${auditHtml}
+            </aside>
+          </div>
+        `;
+
+        document.getElementById("togglePrunedBtn")?.addEventListener("click", () => {
+          state.expandAllPruned = !state.expandAllPruned;
+          renderTimelineSpace();
+        });
+        document.getElementById("toggleOrderBtn")?.addEventListener("click", () => {
+          state.reverseTimeline = !state.reverseTimeline;
+          renderTimelineSpace();
+        });
+        el.panes.timeline.querySelectorAll("[data-open-entity]").forEach((btn) => {
+          btn.addEventListener("click", () => openEntityDossier(btn.dataset.openEntity));
+        });
+      }
+
+      // ==============================================================
+      // Event Wiring
+      // ==============================================================
+
+      document.querySelectorAll(".space-tab").forEach((btn) => {
+        btn.addEventListener("click", () => switchSpace(btn.dataset.space));
+      });
+
+      el.sessionSelect.addEventListener("change", () => {
+        state.selectedConvId = el.sessionSelect.value || null;
+        state.selectedWorldId = null;
+        state.dossierSelection = null;
+        state.memFilter = "all";
+        state.lastRaw = "";
+        fetchSelectedWorld(true);
+      });
+
+      el.universeSelect.addEventListener("change", () => {
+        state.selectedWorldId = el.universeSelect.value || null;
+        state.dossierSelection = null;
+        state.memFilter = "all";
+        state.lastRaw = "";
+        fetchSelectedWorld(true);
+      });
+
+      el.refreshBtn.addEventListener("click", () => {
+        fetchSessionsAndCurrent(true);
+      });
+
+      // Quick Search wiring
+      el.quickInput.addEventListener("input", (ev) => {
+        state.quickQuery = ev.target.value;
+        renderQuickSearch();
+      });
+      el.quickInput.addEventListener("focus", () => {
+        if (state.quickQuery.trim()) renderQuickSearch();
+      });
+      el.quickClear.addEventListener("click", () => {
+        state.quickQuery = "";
+        el.quickInput.value = "";
+        el.quickClear.classList.add("hidden");
+        el.quickResults.classList.add("hidden");
+        el.quickInput.focus();
+      });
+      document.addEventListener("click", (ev) => {
+        if (!ev.target.closest(".quick-search-wrap")) {
+          el.quickResults.classList.add("hidden");
+        }
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          el.quickResults.classList.add("hidden");
+        }
+      });
+
+      // Auto-refresh (3s)
+      function setAutoRefresh(enabled) {
+        state.autoRefresh = Boolean(enabled);
+        el.autoToggle.checked = state.autoRefresh;
+        el.autoLabel.classList.toggle("active", state.autoRefresh);
+        if (state.autoTimer) {
+          clearInterval(state.autoTimer);
+          state.autoTimer = null;
+        }
+        if (state.autoRefresh) {
+          state.autoTimer = setInterval(() => {
+            fetchSessionsAndCurrent(false);
+          }, 3000);
+        }
+        try {
+          localStorage.setItem("simworld_atlas_autorefresh", state.autoRefresh ? "1" : "0");
+        } catch {}
+      }
+
+      el.autoToggle.addEventListener("change", (ev) => setAutoRefresh(ev.target.checked));
+      try {
+        if (localStorage.getItem("simworld_atlas_autorefresh") === "1") {
+          setAutoRefresh(true);
+        }
+      } catch {}
+
+      // Technical Mode Toggle (strictly OFF by default on every load)
+      el.techToggle.checked = false;
+      el.techToggle.addEventListener("change", (ev) => {
+        state.techMode = Boolean(ev.target.checked);
+        el.techLabel.classList.toggle("tech-active", state.techMode);
+        if (!state.techMode && state.memFilter === "pruned_tech") {
+          state.memFilter = "all";
+        }
+        renderSessionSelector();
+        renderUniverseSelector();
+        renderAllSpaces();
+        if (state.quickQuery.trim()) renderQuickSearch();
+      });
+
+      fetchSessionsAndCurrent(true);
+    })();
+  </script>
+</body>
+</html>

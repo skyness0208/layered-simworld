@@ -1,0 +1,33 @@
+{
+  "mcpServers": {
+    "sim-db": {
+      "command": "python",
+      "args": [
+        "sim_engine/mcp_server.py"
+      ],
+      "cwd": ".",
+      "env": {
+        "PYTHONUTF8": "1",
+        "SIMWORLD_DATA_DIR": "data/worlds"
+      },
+      "timeoutSeconds": 60,
+      "tools": {
+        "init_sim_session": {
+          "eager": true
+        },
+        "load_turn_context": {
+          "eager": true
+        },
+        "commit_sim_turn": {
+          "eager": true
+        },
+        "apply_outchat_command": {
+          "eager": true
+        },
+        "rollback_to_revision": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

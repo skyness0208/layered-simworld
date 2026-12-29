@@ -1,0 +1,2389 @@
+"""Comprehensive unit & integration tests for SimWorld core engine, Auto-GC, and MCP stdio server."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+from sim_engine.db import (
+    VALID_OUTCHAT_COMMANDS,
+    InvalidItemError,
+    NotFoundError,
+    PermissionDeniedError,
+    RevisionConflictError,
+    SimEngineDB,
+    T3GuardrailError,
+    ValidationError,
+)
+from sim_engine.gc import run_auto_gc
+from sim_engine.mcp_server import SimWorldMCPServer
+
+
+class SimEngineTestSuite(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        self.worlds_dir = self.tmp_path / "worlds"
+        self.db = SimEngineDB(worlds_dir=self.worlds_dir)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    # ------------------------------------------------------------------
+    # Scenario 1: Isolated per-conversation SQLite files + schema/WAL/FTS5
+    # ------------------------------------------------------------------
+    def test_01_isolated_conversations_create_independent_dbs(self) -> None:
+        conv_a = str(uuid.uuid4())
+        conv_b = str(uuid.uuid4())
+
+        init_a = self.db.init_sim_session(
+            conversation_id=conv_a,
+            world_name="World Alpha",
+            initial_entities=[
+                {
+                    "entity_id": "ent_alpha",
+                    "name": "Alpha Unit",
+                    "entity_kind": "machine",
+                    "location_ref": "sector_1",
+                    "state": {"battery": 100},
+                }
+            ],
+        )
+        init_b = self.db.init_sim_session(
+            conversation_id=conv_b,
+            world_name="World Beta",
+            initial_entities=[
+                {
+                    "entity_id": "ent_beta",
+                    "name": "Beta Consciousness",
+                    "entity_kind": "consciousness",
+                    "location_ref": "astral_plane",
+                    "state": {"coherence": 0.9},
+                }
+            ],
+        )
+
+        path_a = Path(init_a["db_path"])
+        path_b = Path(init_b["db_path"])
+        self.assertTrue(path_a.exists())
+        self.assertTrue(path_b.exists())
+        self.assertNotEqual(path_a, path_b)
+        self.assertEqual(path_a.name, f"{conv_a}.db")
+        self.assertEqual(path_b.name, f"{conv_b}.db")
+
+        # Verify WAL mode and all required tables exist
+        conn = sqlite3.connect(str(path_a))
+        try:
+            journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+            self.assertEqual(journal_mode.lower(), "wal")
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            expected_tables = {
+                "worlds",
+                "world_rules",
+                "revisions",
+                "outchat_audit_log",
+                "entities",
+                "user_session_state",
+                "permissions",
+                "items_and_resources",
+                "memories_and_knowledge",
+                "memories_fts",
+                "relationships",
+                "sim_events",
+                "events_fts",
+                "active_threads",
+            }
+            self.assertTrue(expected_tables.issubset(tables))
+        finally:
+            conn.close()
+
+        # Verify strict data separation across conversations
+        ctx_a = self.db.load_turn_context(conversation_id=conv_a)
+        ctx_b = self.db.load_turn_context(conversation_id=conv_b)
+        self.assertEqual([e["entity_id"] for e in ctx_a["entities"]], ["ent_alpha"])
+        self.assertEqual([e["entity_id"] for e in ctx_b["entities"]], ["ent_beta"])
+        self.assertEqual(ctx_a["world"]["name"], "World Alpha")
+        self.assertEqual(ctx_b["world"]["name"], "World Beta")
+
+    # ------------------------------------------------------------------
+    # Scenario 2: T3 meta cutoff frozen + hard rejection of Out-chat execution
+    # ------------------------------------------------------------------
+    def test_02_t3_freezes_meta_cutoff_and_blocks_outchat_execution(self) -> None:
+        conv_id = str(uuid.uuid4())
+        self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="T3 Sandbox",
+            initial_entities=[
+                {"entity_id": "ent_host", "name": "Kael", "location_ref": "hall"}
+            ],
+        )
+
+        # Enter T3 possession via Out-chat -> freezes implanted_meta_cutoff_revision
+        t3_start = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_host", "possession_mode": "T3"},
+            summary="Start T3 possession on Kael",
+        )
+        frozen_cutoff = t3_start["user_session_state"]["implanted_meta_cutoff_revision"]
+        self.assertEqual(frozen_cutoff, t3_start["revision_id"])
+        self.assertEqual(t3_start["user_session_state"]["possession_mode"], "T3")
+
+        # Subsequent Out-chat command must NOT advance implanted_meta_cutoff_revision
+        later_outchat = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "owner_entity_id": "ent_host",
+                "record_type": "knowledge",
+                "content": "Post-cutoff secret outchat meta directive",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            summary="Later outchat meta note after T3 cutoff",
+        )
+        self.assertEqual(
+            later_outchat["user_session_state"]["implanted_meta_cutoff_revision"],
+            frozen_cutoff,
+        )
+        head_before_violation = later_outchat["revision_id"]
+
+        # load_turn_context should flag T3_HOST_ACTIVE and hide post-cutoff meta memory
+        ctx = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        alert_codes = {a["code"] for a in ctx["active_rule_alerts"]}
+        self.assertIn("T3_HOST_ACTIVE", alert_codes)
+        self.assertEqual(ctx["memories_by_entity"]["ent_host"], [])
+
+        # Attempt 1: T3 host tries to commit a Sim turn with executes_outchat_command=True
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head_before_violation,
+                actor_entity_id="ent_host",
+                executes_outchat_command=True,
+                summary="T3 host tries to execute Out-chat",
+            )
+
+        # Attempt 2: T3 host tries to record an event with cause_source='outchat'
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head_before_violation,
+                actor_entity_id="ent_host",
+                events=[
+                    {
+                        "summary": "Host invokes admin override",
+                        "actor_entity_ids": ["ent_host"],
+                        "cause_source": "outchat",
+                    }
+                ],
+            )
+
+        # Attempt 3: T3 host passes outchat_commands list
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head_before_violation,
+                actor_entity_id="ent_host",
+                outchat_commands=[{"command": "spawn_gold"}],
+            )
+
+        # Verify active_head never moved after all 3 rejected attempts (ACID)
+        ctx_after = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        self.assertEqual(ctx_after["active_head_revision_id"], head_before_violation)
+
+        # Normal in-world Sim-chat turn by T3 host still works cleanly
+        ok_turn = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head_before_violation,
+            actor_entity_id="ent_host",
+            events=[
+                {
+                    "summary": "Kael walks across the hall",
+                    "actor_entity_ids": ["ent_host"],
+                    "cause_source": "sim_action",
+                }
+            ],
+        )
+        self.assertNotEqual(ok_turn["revision_id"], head_before_violation)
+
+    # ------------------------------------------------------------------
+    # Scenario 3: T4 detach erases in-window memories, preserves physical state
+    # ------------------------------------------------------------------
+    def test_03_t4_detach_erases_window_memories_keeps_physical_effects(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="T4 World",
+            initial_entities=[
+                {"entity_id": "ent_host", "name": "Linh", "location_ref": "lobby"}
+            ],
+            initial_items=[
+                {
+                    "item_id": "item_key",
+                    "name": "Silver Key",
+                    "owner_or_holder": None,
+                    "location_ref": "vault",
+                    "operational_state": "operational",
+                }
+            ],
+        )
+
+        # Memory created BEFORE T4 possession must survive T4 detach
+        pre_turn = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=init["active_head_revision_id"],
+            memories=[
+                {
+                    "memory_id": "mem_before_t4",
+                    "owner_entity_id": "ent_host",
+                    "record_type": "memory",
+                    "content": "Linh remembers drinking tea in the lobby",
+                    "source_basis": "direct_experience",
+                }
+            ],
+        )
+
+        # Start T4 possession
+        t4_start = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_host", "possession_mode": "T4"},
+            expected_parent_revision=pre_turn["revision_id"],
+        )
+        ctx_during = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        self.assertIn(
+            "T4_POSSESSION_ACTIVE", {a["code"] for a in ctx_during["active_rule_alerts"]}
+        )
+
+        # During T4 possession: gain memories + take physical item + move + create consequence
+        t4_turn = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=t4_start["revision_id"],
+            entity_updates=[
+                {
+                    "entity_id": "ent_host",
+                    "location_ref": "vault",
+                    "state_patch": {"scar_on_hand": True},
+                }
+            ],
+            item_updates=[
+                {
+                    "item_id": "item_key",
+                    "owner_or_holder": "ent_host",
+                    "location_ref": "vault",
+                }
+            ],
+            memories=[
+                {
+                    "memory_id": "mem_during_t4_1",
+                    "owner_entity_id": "ent_host",
+                    "record_type": "memory",
+                    "content": "Secret passcode alpha-seven unlocked the vault door",
+                    "source_basis": "direct_experience",
+                },
+                {
+                    "memory_id": "mem_during_t4_2",
+                    "owner_entity_id": "ent_host",
+                    "record_type": "knowledge",
+                    "content": "Hidden ledger location inside vault ceiling",
+                    "source_basis": "direct_observation",
+                },
+            ],
+            events=[
+                {
+                    "summary": "Linh broke the vault seal and took Silver Key",
+                    "actor_entity_ids": ["ent_host"],
+                    "location_ref": "vault",
+                    "cause_source": "sim_action",
+                }
+            ],
+            thread_updates=[
+                {
+                    "thread_id": "thr_alarm",
+                    "thread_kind": "pending_consequence",
+                    "title": "Vault alarm triggered",
+                    "description": "Guards are heading to the vault.",
+                    "related_entity_ids": ["ent_host"],
+                }
+            ],
+        )
+
+        # Detach from T4
+        detach = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=t4_turn["revision_id"],
+        )
+        self.assertEqual(
+            set(detach["applied"]["t4_erased_memory_ids"]),
+            {"mem_during_t4_1", "mem_during_t4_2"},
+        )
+
+        # Verify DB visibility_status directly
+        conn = sqlite3.connect(str(self.db.get_db_path(conv_id)))
+        try:
+            vis = dict(
+                conn.execute(
+                    "SELECT memory_id, visibility_status FROM memories_and_knowledge"
+                ).fetchall()
+            )
+            self.assertEqual(vis["mem_before_t4"], "active")
+            self.assertEqual(vis["mem_during_t4_1"], "erased_by_T4_detach")
+            self.assertEqual(vis["mem_during_t4_2"], "erased_by_T4_detach")
+        finally:
+            conn.close()
+
+        # Verify load_turn_context hides erased memories, keeps pre-T4 memory + physical items/state/threads
+        ctx_after = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        mem_ids = [m["memory_id"] for m in ctx_after["memories_by_entity"]["ent_host"]]
+        self.assertEqual(mem_ids, ["mem_before_t4"])
+        self.assertIn(
+            "T4_DETACH_MEMORY_GAP", {a["code"] for a in ctx_after["active_rule_alerts"]}
+        )
+
+        # Physical consequences remain intact
+        host = ctx_after["entities"][0]
+        self.assertEqual(host["location_ref"], "vault")
+        self.assertTrue(host["state"]["scar_on_hand"])
+        self.assertEqual(ctx_after["items_and_resources"][0]["owner_or_holder"], "ent_host")
+        self.assertEqual(
+            [t["thread_id"] for t in ctx_after["active_threads"]], ["thr_alarm"]
+        )
+
+        # FTS5 must not return erased memories, while still returning pre-T4 memory and physical event
+        search_erased = self.db.search_world_records(
+            conversation_id=conv_id, query="passcode"
+        )
+        self.assertEqual(search_erased["memories"], [])
+        search_before = self.db.search_world_records(
+            conversation_id=conv_id, query="tea"
+        )
+        self.assertEqual([m["memory_id"] for m in search_before["memories"]], ["mem_before_t4"])
+        search_event = self.db.search_world_records(
+            conversation_id=conv_id, query="vault seal"
+        )
+        self.assertEqual(len(search_event["events"]), 1)
+
+    # ------------------------------------------------------------------
+    # Scenario 4: Sim-chat world_rules gating via sim_reality_edit_granted
+    # ------------------------------------------------------------------
+    def test_04_rule_edits_require_sim_reality_edit_granted_permission(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Lawful Realm",
+            initial_entities=[
+                {"entity_id": "ent_mage", "name": "Archon", "location_ref": "tower"}
+            ],
+            initial_rules=[
+                {
+                    "rule_id": "rule_grav_v1",
+                    "rule_key": "law_gravity",
+                    "rule_kind": "world_law",
+                    "priority_tier": 20,
+                    "title": "Gravity Law",
+                    "content": "Objects fall downward at 9.8 m/s^2.",
+                }
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # 1. Rejected with NO permission_id
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_mage",
+                rule_updates=[
+                    {
+                        "rule_key": "law_gravity",
+                        "rule_kind": "amendment",
+                        "title": "Zero Gravity",
+                        "content": "Gravity is disabled inside the tower.",
+                    }
+                ],
+            )
+
+        # 2. Rejected with a sim_only permission
+        grant_sim_only = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_sim_only",
+                "holder_entity_id": "ent_mage",
+                "target_scope": "world_rules",
+                "domain_scope": "physics",
+                "conditions": "inside tower",
+                "limits": "1 use",
+                "effective_layer": "sim_only",
+            },
+        )
+        head = grant_sim_only["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_mage",
+                permission_id="perm_sim_only",
+                rule_updates=[
+                    {
+                        "rule_key": "law_gravity",
+                        "rule_kind": "amendment",
+                        "title": "Zero Gravity",
+                        "content": "Gravity is disabled inside the tower.",
+                    }
+                ],
+            )
+
+        # 3. Granted sim_reality_edit_granted via Out-chat -> Sim-chat rule + world state update SUCCEEDS
+        grant_edit = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_reality_grav",
+                "holder_entity_id": "ent_mage",
+                "target_scope": "rule:law_gravity",
+                "domain_scope": "physics",
+                "conditions": "only while holding Focus Staff",
+                "limits": "local radius 100m",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        head = grant_edit["revision_id"]
+
+        # Out-of-scope rule key must still be blocked
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_mage",
+                permission_id="perm_reality_grav",
+                rule_updates=[
+                    {
+                        "rule_key": "law_time",
+                        "rule_kind": "amendment",
+                        "content": "Time stops.",
+                    }
+                ],
+            )
+
+        # In-scope rule edit + world state update succeeds atomically
+        commit_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="ent_mage",
+            permission_id="perm_reality_grav",
+            rule_updates=[
+                {
+                    "rule_key": "law_gravity",
+                    "rule_kind": "amendment",
+                    "title": "Tower Zero Gravity Amendment",
+                    "content": "Gravity is reduced to 0 inside the tower.",
+                    "scope": {"domain": "physics", "location": "tower"},
+                }
+            ],
+            entity_updates=[
+                {
+                    "entity_id": "ent_mage",
+                    "state_patch": {"levitating": True},
+                }
+            ],
+            events=[
+                {
+                    "summary": "Archon rewrote local gravity inside the tower",
+                    "actor_entity_ids": ["ent_mage"],
+                    "cause_source": "sim_action",
+                }
+            ],
+        )
+        self.assertEqual(len(commit_ok["applied"]["rules"]), 1)
+
+        ctx = self.db.load_turn_context(
+            conversation_id=conv_id,
+            active_entity_ids=["ent_mage"],
+            include_inactive_rules=True,
+        )
+        rules_by_ver = {r["rule_version"]: r for r in ctx["world_rules"]}
+        self.assertEqual(rules_by_ver[1]["status"], "superseded")
+        self.assertEqual(rules_by_ver[2]["status"], "active")
+        self.assertEqual(
+            rules_by_ver[2]["granted_by_permission_id"], "perm_reality_grav"
+        )
+        self.assertTrue(ctx["entities"][0]["state"]["levitating"])
+
+    # ------------------------------------------------------------------
+    # Scenario 5: Invalid / non-existent / broken item usage rejection
+    # ------------------------------------------------------------------
+    def test_05_nonexistent_or_broken_item_usage_rejected(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Inventory Check World",
+            initial_entities=[
+                {"entity_id": "ent_hero", "name": "Ari", "location_ref": "camp"}
+            ],
+            initial_items=[
+                {
+                    "item_id": "item_broken_radio",
+                    "name": "Broken Radio",
+                    "owner_or_holder": "ent_hero",
+                    "location_ref": "camp",
+                    "operational_state": "broken",
+                    "quantity": 1,
+                },
+                {
+                    "item_id": "item_flare",
+                    "name": "Signal Flare",
+                    "owner_or_holder": "ent_hero",
+                    "location_ref": "camp",
+                    "operational_state": "operational",
+                    "quantity": 1,
+                },
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # 1. Non-existent item rejected with clear error
+        with self.assertRaises(InvalidItemError) as ctx_missing:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                item_usages=[{"item_id": "item_ghost_sword", "consume_quantity": 1}],
+            )
+        self.assertIn("does not exist", ctx_missing.exception.message)
+
+        # 2. Broken item rejected with clear error mentioning operational_state
+        with self.assertRaises(InvalidItemError) as ctx_broken:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                item_usages=[{"item_id": "item_broken_radio", "consume_quantity": 1}],
+            )
+        self.assertIn("broken", ctx_broken.exception.message)
+        self.assertIn("operational", ctx_broken.exception.message)
+
+        # Head unchanged after failures
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=conv_id)[
+                "active_head_revision_id"
+            ],
+            head,
+        )
+
+        # 3. Operational item consumes cleanly and becomes depleted; 2nd use fails
+        use_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            item_usages=[{"item_id": "item_flare", "consume_quantity": 1}],
+        )
+        self.assertEqual(
+            use_ok["applied"]["item_usages"][0]["operational_state"], "depleted"
+        )
+        with self.assertRaises(InvalidItemError) as ctx_depleted:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=use_ok["revision_id"],
+                item_usages=[{"item_id": "item_flare", "consume_quantity": 1}],
+            )
+        self.assertIn("depleted", ctx_depleted.exception.message)
+
+    # ------------------------------------------------------------------
+    # Scenario 6: Rollback hides pruned branch from Context & FTS5,
+    # preserves outchat_audit_log, and honors selective paradox_grants
+    # ------------------------------------------------------------------
+    def test_06_rollback_hides_pruned_branch_keeps_audit_and_paradox_grants(
+        self,
+    ) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Chrono Station",
+            initial_entities=[
+                {"entity_id": "ent_alice", "name": "Alice", "location_ref": "bridge"},
+                {"entity_id": "ent_bob", "name": "Bob", "location_ref": "bridge"},
+            ],
+        )
+
+        # Turn 1 (checkpoint we will roll back to)
+        rev1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=init["active_head_revision_id"],
+            summary="Stable orbit before anomaly",
+            memories=[
+                {
+                    "memory_id": "mem_r1_alice",
+                    "owner_entity_id": "ent_alice",
+                    "record_type": "memory",
+                    "content": "Station orbit stabilized at sector zero",
+                },
+                {
+                    "memory_id": "mem_r1_bob",
+                    "owner_entity_id": "ent_bob",
+                    "record_type": "memory",
+                    "content": "Telemetry green on bridge console",
+                },
+            ],
+            events=[
+                {
+                    "event_id": "evt_r1",
+                    "summary": "Routine bridge shift began peacefully",
+                    "actor_entity_ids": ["ent_alice", "ent_bob"],
+                    "cause_source": "sim_action",
+                }
+            ],
+        )
+
+        # Out-chat premise added before Turn 2 (also check audit log survival)
+        out_cmd = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_key": "premise_reactor",
+                "title": "Unstable Core",
+                "content": "Reactor core resonates when shielded.",
+            },
+            expected_parent_revision=rev1["revision_id"],
+        )
+
+        # Turn 2 (timeline branch that will be pruned by rollback)
+        rev2 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=out_cmd["revision_id"],
+            summary="Reactor meltdown branch",
+            entity_updates=[
+                {"entity_id": "ent_alice", "location_ref": "escape_pod"},
+            ],
+            memories=[
+                {
+                    "memory_id": "mem_r2_alice",
+                    "owner_entity_id": "ent_alice",
+                    "record_type": "memory",
+                    "content": "Saw the crimson monolith emerge during meltdown",
+                },
+                {
+                    "memory_id": "mem_r2_bob",
+                    "owner_entity_id": "ent_bob",
+                    "record_type": "memory",
+                    "content": "Heard the crimson monolith alarm before blackout",
+                },
+            ],
+            events=[
+                {
+                    "event_id": "evt_r2",
+                    "summary": "Catastrophic reactor meltdown destroyed deck four",
+                    "actor_entity_ids": ["ent_alice", "ent_bob"],
+                    "cause_source": "logical_consequence",
+                }
+            ],
+            thread_updates=[
+                {
+                    "thread_id": "thr_meltdown",
+                    "thread_kind": "pending_consequence",
+                    "title": "Escape pod drifting",
+                }
+            ],
+        )
+
+        # Rollback to rev1, granting paradox visibility ONLY to ent_alice
+        rb = self.db.rollback_to_revision(
+            conversation_id=conv_id,
+            target_revision_id=rev1["revision_id"],
+            reason="Rewind catastrophic meltdown",
+            paradox_grants=["ent_alice"],
+        )
+        self.assertEqual(rb["active_head_revision_id"], rev1["revision_id"])
+        self.assertEqual(
+            set(rb["pruned_revision_ids"]), {out_cmd["revision_id"], rev2["revision_id"]}
+        )
+        self.assertEqual(rb["paradox_granted_memories"], {"ent_alice": ["mem_r2_alice"]})
+
+        # 1. Context check: Alice restored to bridge, pruned event/thread gone, ONLY Alice has paradox memory
+        ctx = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_alice", "ent_bob"]
+        )
+        self.assertEqual(ctx["active_head_revision_id"], rev1["revision_id"])
+        ent_map = {e["entity_id"]: e for e in ctx["entities"]}
+        self.assertEqual(ent_map["ent_alice"]["location_ref"], "bridge")
+        self.assertEqual([e["event_id"] for e in ctx["recent_events"]], ["evt_r1"])
+        self.assertEqual(ctx["active_threads"], [])
+
+        # Standard active memories exclude pruned branch for BOTH entities
+        self.assertEqual(
+            [m["memory_id"] for m in ctx["memories_by_entity"]["ent_alice"]],
+            ["mem_r1_alice"],
+        )
+        self.assertEqual(
+            [m["memory_id"] for m in ctx["memories_by_entity"]["ent_bob"]],
+            ["mem_r1_bob"],
+        )
+
+        # Paradox memories visible ONLY to ent_alice, NEVER to ent_bob
+        self.assertEqual(
+            [m["memory_id"] for m in ctx["paradox_memories_by_entity"]["ent_alice"]],
+            ["mem_r2_alice"],
+        )
+        self.assertTrue(
+            ctx["paradox_memories_by_entity"]["ent_alice"][0]["is_paradox_memory"]
+        )
+        self.assertEqual(ctx["paradox_memories_by_entity"]["ent_bob"], [])
+        self.assertIn(
+            "PARADOX_MEMORY_ACTIVE", {a["code"] for a in ctx["active_rule_alerts"]}
+        )
+
+        # 2. FTS5 search must return ZERO pruned-branch hits by default
+        fts_evt = self.db.search_world_records(
+            conversation_id=conv_id, query="meltdown"
+        )
+        self.assertEqual(fts_evt["events"], [])
+        self.assertEqual(fts_evt["memories"], [])
+
+        fts_mem = self.db.search_world_records(
+            conversation_id=conv_id, query="crimson monolith"
+        )
+        self.assertEqual(fts_mem["memories"], [])
+        self.assertEqual(fts_mem["paradox_memories"], [])
+
+        # Explicit paradox search works ONLY for ent_alice, NOT ent_bob
+        paradox_alice = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="crimson monolith",
+            owner_entity_id="ent_alice",
+            include_paradox=True,
+        )
+        self.assertEqual(
+            [m["memory_id"] for m in paradox_alice["paradox_memories"]],
+            ["mem_r2_alice"],
+        )
+        paradox_bob = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="crimson monolith",
+            owner_entity_id="ent_bob",
+            include_paradox=True,
+        )
+        self.assertEqual(paradox_bob["paradox_memories"], [])
+
+        # Verify raw FTS5 tables contain zero pruned rows & audit log is immutable
+        conn = sqlite3.connect(str(self.db.get_db_path(conv_id)))
+        try:
+            raw_mem_hits = conn.execute(
+                "SELECT memory_id FROM memories_fts WHERE memories_fts MATCH 'monolith'"
+            ).fetchall()
+            raw_evt_hits = conn.execute(
+                "SELECT event_id FROM events_fts WHERE events_fts MATCH 'meltdown'"
+            ).fetchall()
+            self.assertEqual(raw_mem_hits, [])
+            self.assertEqual(raw_evt_hits, [])
+
+            # Immutability trigger prevents deleting or updating outchat_audit_log
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("DELETE FROM outchat_audit_log")
+        finally:
+            conn.close()
+
+        # 3. inspect_revision_history retains ALL outchat_audit_log entries (init + premise + rollback)
+        hist = self.db.inspect_revision_history(conversation_id=conv_id)
+        audit_types = [a["command_type"] for a in hist["outchat_audit_log"]]
+        self.assertEqual(
+            audit_types, ["init_sim_session", "set_outchat_premise", "rollback"]
+        )
+        rev_statuses = {r["revision_id"]: r["status"] for r in hist["revisions"]}
+        self.assertEqual(rev_statuses[rev1["revision_id"]], "active")
+        self.assertEqual(rev_statuses[rev2["revision_id"]], "pruned_branch")
+
+        # 4. Committing on new branch from rev1 succeeds while stale parent rev2 is rejected
+        with self.assertRaises(RevisionConflictError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=rev2["revision_id"],
+                summary="Stale branch commit",
+            )
+        new_branch_turn = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=rev1["revision_id"],
+            summary="Alternate safe timeline",
+        )
+        self.assertEqual(new_branch_turn["branch_id"], rb["active_branch_id"])
+
+    # ------------------------------------------------------------------
+    # Scenario 7: Auto-GC dry_run, real deletion, and safety locks
+    # ------------------------------------------------------------------
+    def test_07_auto_gc_dry_run_execute_and_safety_locks(self) -> None:
+        gc_worlds = self.tmp_path / "gc_worlds"
+        gc_worlds.mkdir()
+        brain_main = self.tmp_path / "brain_antigravity"
+        brain_cli = self.tmp_path / "brain_cli"
+        brain_main.mkdir()
+        brain_cli.mkdir()
+
+        uuid_live_main = str(uuid.uuid4())
+        uuid_live_cli = str(uuid.uuid4())
+        uuid_active_only = str(uuid.uuid4())
+        uuid_orphan = str(uuid.uuid4())
+
+        (brain_main / uuid_live_main).mkdir()
+        (brain_cli / uuid_live_cli).mkdir()
+
+        for uid in (uuid_live_main, uuid_live_cli, uuid_active_only, uuid_orphan):
+            (gc_worlds / f"{uid}.db").write_bytes(b"sqlite-placeholder")
+        # Sidecar WAL/SHM files for orphan
+        (gc_worlds / f"{uuid_orphan}.db-wal").write_bytes(b"wal")
+        (gc_worlds / f"{uuid_orphan}.db-shm").write_bytes(b"shm")
+        # Non-UUID file that GC must never touch
+        non_uuid_file = gc_worlds / "custom_world.db"
+        non_uuid_file.write_bytes(b"keep-me")
+
+        # 1. Dry run identifies orphan without deleting anything
+        dry_report = run_auto_gc(
+            worlds_dir=gc_worlds,
+            brain_dirs=[brain_main, brain_cli],
+            active_conversation_id=uuid_active_only,
+            dry_run=True,
+        )
+        self.assertFalse(dry_report["aborted"])
+        self.assertEqual(
+            dry_report["orphan_files"], [str(gc_worlds / f"{uuid_orphan}.db")]
+        )
+        self.assertEqual(dry_report["deleted_files"], [])
+        self.assertTrue((gc_worlds / f"{uuid_orphan}.db").exists())
+        self.assertEqual(dry_report["skipped_non_uuid_files"], [str(non_uuid_file)])
+
+        # 2. Live execution deletes ONLY orphan + its WAL/SHM sidecars
+        exec_report = run_auto_gc(
+            worlds_dir=gc_worlds,
+            brain_dirs=[brain_main, brain_cli],
+            active_conversation_id=uuid_active_only,
+            dry_run=False,
+        )
+        self.assertFalse(exec_report["aborted"])
+        self.assertEqual(
+            exec_report["deleted_files"], [str(gc_worlds / f"{uuid_orphan}.db")]
+        )
+        self.assertEqual(len(exec_report["deleted_sidecar_files"]), 2)
+        self.assertFalse((gc_worlds / f"{uuid_orphan}.db").exists())
+        self.assertFalse((gc_worlds / f"{uuid_orphan}.db-wal").exists())
+        self.assertFalse((gc_worlds / f"{uuid_orphan}.db-shm").exists())
+        self.assertTrue((gc_worlds / f"{uuid_live_main}.db").exists())
+        self.assertTrue((gc_worlds / f"{uuid_live_cli}.db").exists())
+        self.assertTrue((gc_worlds / f"{uuid_active_only}.db").exists())
+        self.assertTrue(non_uuid_file.exists())
+
+        # 3. Safety lock: empty brain directories abort and delete nothing
+        empty_brain = self.tmp_path / "empty_brain"
+        empty_brain.mkdir()
+        safety_empty = run_auto_gc(
+            worlds_dir=gc_worlds,
+            brain_dirs=[empty_brain],
+            dry_run=False,
+        )
+        self.assertTrue(safety_empty["aborted"])
+        self.assertEqual(safety_empty["deleted_files"], [])
+        self.assertTrue((gc_worlds / f"{uuid_live_main}.db").exists())
+
+        # 4. Safety lock: missing brain directories abort and delete nothing
+        safety_missing = run_auto_gc(
+            worlds_dir=gc_worlds,
+            brain_dirs=[self.tmp_path / "does_not_exist"],
+            dry_run=False,
+        )
+        self.assertTrue(safety_missing["aborted"])
+        self.assertEqual(safety_missing["deleted_files"], [])
+
+    # ------------------------------------------------------------------
+    # Scenario 8: MCP stdio protocol smoke-test via subprocess
+    # ------------------------------------------------------------------
+    def test_08_mcp_stdio_subprocess_smoke_test(self) -> None:
+        conv_id = str(uuid.uuid4())
+        repo_root = Path(__file__).resolve().parent.parent
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "sim_engine.mcp_server",
+                "--worlds-dir",
+                str(self.worlds_dir),
+            ],
+            cwd=str(repo_root),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+        def send_msg(obj: dict) -> None:
+            raw = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            proc.stdin.write(raw)
+            proc.stdin.flush()
+
+        def read_resp() -> dict:
+            line = proc.stdout.readline()
+            self.assertTrue(line, "Expected JSON-RPC response line on stdout")
+            parsed = json.loads(line.decode("utf-8"))
+            self.assertEqual(parsed.get("jsonrpc"), "2.0")
+            return parsed
+
+        try:
+            # 1. initialize (echo client protocolVersion)
+            send_msg(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "unittest-client", "version": "1.0"},
+                    },
+                }
+            )
+            init_resp = read_resp()
+            self.assertEqual(init_resp["id"], 1)
+            self.assertEqual(init_resp["result"]["protocolVersion"], "2025-03-26")
+            self.assertIn("tools", init_resp["result"]["capabilities"])
+
+            # 2. notifications/initialized (must produce NO output)
+            send_msg({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+            # 3. tools/list (must expose exactly the 7 clean tools)
+            send_msg({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            list_resp = read_resp()
+            self.assertEqual(list_resp["id"], 2)
+            tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+            self.assertEqual(
+                tool_names,
+                [
+                    "init_sim_session",
+                    "load_turn_context",
+                    "commit_sim_turn",
+                    "apply_outchat_command",
+                    "rollback_to_revision",
+                    "search_world_records",
+                    "inspect_revision_history",
+                ],
+            )
+
+            # 4. tools/call -> init_sim_session (with non-linear ontology + Out-chat premise)
+            send_msg(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "init_sim_session",
+                        "arguments": {
+                            "conversation_id": conv_id,
+                            "world_name": "Mobius Spiral",
+                            "ontology_schema": {
+                                "time_model": "nonlinear_loop",
+                                "causality_model": "retrocausal",
+                            },
+                            "initial_rules": [
+                                {
+                                    "rule_key": "premise_loop",
+                                    "rule_kind": "outchat_premise",
+                                    "title": "Echoes Repeat",
+                                    "content": "Every seventh hour folds back.",
+                                }
+                            ],
+                            "initial_entities": [
+                                {
+                                    "entity_id": "ent_watchmaker",
+                                    "name": "Watchmaker",
+                                    "entity_kind": "concept",
+                                    "location_ref": "clocktower",
+                                }
+                            ],
+                        },
+                    },
+                }
+            )
+            call_init = read_resp()
+            self.assertEqual(call_init["id"], 3)
+            self.assertFalse(call_init["result"]["isError"])
+            init_payload = json.loads(call_init["result"]["content"][0]["text"])
+            self.assertTrue(init_payload["created"])
+            self.assertEqual(init_payload["conversation_id"], conv_id)
+
+            # 5. tools/call -> load_turn_context
+            send_msg(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "load_turn_context",
+                        "arguments": {
+                            "conversation_id": conv_id,
+                            "active_entity_ids": ["ent_watchmaker"],
+                        },
+                    },
+                }
+            )
+            call_ctx = read_resp()
+            self.assertEqual(call_ctx["id"], 4)
+            self.assertFalse(call_ctx["result"]["isError"])
+            ctx_payload = json.loads(call_ctx["result"]["content"][0]["text"])
+            self.assertEqual(ctx_payload["world"]["name"], "Mobius Spiral")
+            alert_codes = {a["code"] for a in ctx_payload["active_rule_alerts"]}
+            self.assertIn("NONLINEAR_WORLD_ONTOLOGY", alert_codes)
+            self.assertIn("OUTCHAT_PREMISE_ACTIVE", alert_codes)
+
+            # Close stdin and verify clean exit with zero trailing garbage on stdout
+            proc.stdin.close()
+            trailing_stdout = proc.stdout.read()
+            stderr_output = proc.stderr.read().decode("utf-8", errors="replace")
+            exit_code = proc.wait(timeout=10)
+            self.assertEqual(exit_code, 0, f"Unexpected stderr: {stderr_output}")
+            self.assertEqual(
+                trailing_stdout, b"", f"Unexpected extra stdout bytes: {trailing_stdout!r}"
+            )
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+
+    # ------------------------------------------------------------------
+    # Extra Integrity Test: Strict per-owner memory isolation + periodic snapshots
+    # ------------------------------------------------------------------
+    def test_09_strict_owner_memory_isolation_and_periodic_snapshots(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Memory Isolation Test",
+            snapshot_interval=2,
+            initial_entities=[
+                {"entity_id": "ent_a", "name": "A"},
+                {"entity_id": "ent_b", "name": "B"},
+            ],
+        )
+        head = init["active_head_revision_id"]
+        t1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            memories=[
+                {
+                    "memory_id": "m_a",
+                    "owner_entity_id": "ent_a",
+                    "record_type": "memory",
+                    "content": "A's private secret",
+                },
+                {
+                    "memory_id": "m_b",
+                    "owner_entity_id": "ent_b",
+                    "record_type": "memory",
+                    "content": "B's private secret",
+                },
+            ],
+        )
+        self.assertFalse(t1["snapshot_taken"])  # seq_no=1, interval=2
+        t2 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=t1["revision_id"],
+            summary="Periodic snapshot tick",
+        )
+        self.assertTrue(t2["snapshot_taken"])  # seq_no=2, interval=2
+
+        ctx_only_a = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_a"]
+        )
+        self.assertEqual(list(ctx_only_a["memories_by_entity"].keys()), ["ent_a"])
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_only_a["memories_by_entity"]["ent_a"]], ["m_a"]
+        )
+
+    # ------------------------------------------------------------------
+    # Scenario 10: Recursive Gemini Function Calling Schema validation
+    # ------------------------------------------------------------------
+    def test_10_mcp_tools_list_schemas_gemini_compliant(self) -> None:
+        server = SimWorldMCPServer(db=self.db)
+        req = json.dumps(
+            {"jsonrpc": "2.0", "id": 100, "method": "tools/list", "params": {}}
+        ).encode("utf-8")
+        resp = server.handle_message(req)
+        self.assertIsNotNone(resp)
+        assert resp is not None
+        tools = resp["result"]["tools"]
+        self.assertEqual(len(tools), 7)
+
+        valid_gemini_types = {
+            "object",
+            "array",
+            "string",
+            "integer",
+            "number",
+            "boolean",
+        }
+        forbidden_combinators = {
+            "anyOf",
+            "oneOf",
+            "allOf",
+            "not",
+            "$ref",
+            "additionalProperties",
+        }
+        visited_arrays: list[str] = []
+
+        def validate_node(node: object, path: str) -> None:
+            if isinstance(node, list):
+                for idx, elem in enumerate(node):
+                    validate_node(elem, f"{path}[{idx}]")
+                return
+            if not isinstance(node, dict):
+                return
+
+            for forbidden in forbidden_combinators:
+                self.assertNotIn(
+                    forbidden,
+                    node,
+                    f"Schema node at '{path}' uses unsupported Gemini combinator '{forbidden}'.",
+                )
+
+            node_type = node.get("type")
+            if node_type is not None:
+                self.assertIsInstance(
+                    node_type,
+                    str,
+                    f"Schema 'type' at '{path}' must be a single string, got {node_type!r}.",
+                )
+                self.assertIn(
+                    node_type,
+                    valid_gemini_types,
+                    f"Schema 'type' at '{path}' is invalid for Gemini: {node_type!r}.",
+                )
+
+            if node_type == "array":
+                visited_arrays.append(path)
+                self.assertIn(
+                    "items",
+                    node,
+                    f"Array schema at '{path}' is missing required 'items' field.",
+                )
+                items = node["items"]
+                self.assertIsInstance(
+                    items,
+                    dict,
+                    f"Array 'items' at '{path}' must be a schema object, got {type(items).__name__}.",
+                )
+                self.assertIn(
+                    "type",
+                    items,
+                    f"Array 'items' at '{path}' must declare a valid 'type'.",
+                )
+                self.assertIn(
+                    items["type"],
+                    valid_gemini_types,
+                    f"Array 'items.type' at '{path}' is invalid for Gemini: {items['type']!r}.",
+                )
+                validate_node(items, f"{path}.items")
+
+            props = node.get("properties")
+            if props is not None:
+                self.assertIsInstance(
+                    props,
+                    dict,
+                    f"'properties' at '{path}' must be an object.",
+                )
+                for prop_name, prop_schema in props.items():
+                    validate_node(prop_schema, f"{path}.properties.{prop_name}")
+
+            req_fields = node.get("required")
+            if req_fields is not None:
+                self.assertIsInstance(req_fields, list)
+                for field_name in req_fields:
+                    self.assertIsInstance(field_name, str)
+                    if isinstance(props, dict):
+                        self.assertIn(
+                            field_name,
+                            props,
+                            f"Required field '{field_name}' at '{path}' missing from properties.",
+                        )
+
+            for key, value in node.items():
+                if key in ("items", "properties", "required", "enum"):
+                    continue
+                if isinstance(value, (dict, list)):
+                    validate_node(value, f"{path}.{key}")
+
+        for tool in tools:
+            tool_name = tool["name"]
+            schema = tool.get("inputSchema")
+            self.assertIsInstance(schema, dict, f"Tool '{tool_name}' missing inputSchema.")
+            self.assertEqual(schema.get("type"), "object")
+            validate_node(schema, f"{tool_name}.inputSchema")
+
+        # Confirm key top-level and nested arrays were audited and validated
+        for expected_array_path in (
+            "init_sim_session.inputSchema.properties.initial_rules",
+            "init_sim_session.inputSchema.properties.initial_entities",
+            "init_sim_session.inputSchema.properties.initial_items",
+            "init_sim_session.inputSchema.properties.initial_threads",
+            "load_turn_context.inputSchema.properties.active_entity_ids",
+            "commit_sim_turn.inputSchema.properties.events",
+            "commit_sim_turn.inputSchema.properties.memories",
+            "commit_sim_turn.inputSchema.properties.thread_updates",
+            "rollback_to_revision.inputSchema.properties.paradox_grants",
+            "rollback_to_revision.inputSchema.properties.paradox_grants.items.properties.memory_ids",
+            "rollback_to_revision.inputSchema.properties.paradox_grants.items.properties.revision_ids",
+        ):
+            self.assertIn(expected_array_path, visited_arrays)
+        self.assertGreaterEqual(len(visited_arrays), 18)
+
+        # Verify 1-to-1 alignment between mcp_server schemas and db.py enums/fields
+        tools_by_name = {t["name"]: t for t in tools}
+
+        outchat_tool = tools_by_name["apply_outchat_command"]
+        outchat_bytes = len(json.dumps(outchat_tool, ensure_ascii=False).encode("utf-8"))
+        self.assertLessEqual(
+            outchat_bytes,
+            10240,
+            f"apply_outchat_command schema should stay compact (<= 10 KB), got {outchat_bytes} bytes.",
+        )
+        outchat_props = outchat_tool["inputSchema"]["properties"]
+        self.assertEqual(
+            outchat_props["command_type"].get("enum"),
+            sorted(VALID_OUTCHAT_COMMANDS),
+        )
+        self.assertIn("host_entity_id", outchat_props["payload"]["properties"])
+        self.assertEqual(
+            outchat_props["payload"]["properties"]["possession_mode"]["enum"],
+            ["T1", "T2", "T3", "T4"],
+        )
+
+        init_props = tools_by_name["init_sim_session"]["inputSchema"]["properties"]
+        self.assertEqual(init_props["initial_mode"]["enum"], ["admin", "observer"])
+        for arr_key in (
+            "initial_rules",
+            "initial_entities",
+            "initial_items",
+            "initial_threads",
+        ):
+            self.assertTrue(
+                init_props[arr_key]["items"].get("properties"),
+                f"init_sim_session.{arr_key}.items must declare explicit properties.",
+            )
+
+        commit_props = tools_by_name["commit_sim_turn"]["inputSchema"]["properties"]
+        for arr_key in (
+            "entity_updates",
+            "item_updates",
+            "item_usages",
+            "item_consumptions",
+            "memories",
+            "relationships",
+            "events",
+            "thread_updates",
+            "rule_updates",
+        ):
+            self.assertTrue(
+                commit_props[arr_key]["items"].get("properties"),
+                f"commit_sim_turn.{arr_key}.items must declare explicit properties.",
+            )
+
+    # ------------------------------------------------------------------
+    # Scenario 11: Fail-fast anti-silent-no-op in apply_outchat_command
+    # ------------------------------------------------------------------
+    def test_11_apply_outchat_command_rejects_invalid_empty_and_wrong_keys(
+        self,
+    ) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="FailFast World",
+            description="Original world description",
+            initial_entities=[
+                {
+                    "entity_id": "ent_host",
+                    "name": "Linh",
+                    "location_ref": "lobby",
+                    "state": {"hp": 100},
+                }
+            ],
+            initial_items=[
+                {
+                    "item_id": "item_lamp",
+                    "name": "Oil Lamp",
+                    "location_ref": "lobby",
+                }
+            ],
+        )
+        initial_head = init["active_head_revision_id"]
+
+        def get_counts() -> tuple[str, int, int]:
+            hist = self.db.inspect_revision_history(conversation_id=conv_id)
+            return (
+                hist["active_head_revision_id"],
+                len(hist["revisions"]),
+                len(hist["outchat_audit_log"]),
+            )
+
+        self.assertEqual(get_counts(), (initial_head, 1, 1))
+
+        # 1. Invalid command_type (including real-world 'set_possession') must raise ValueError
+        #    and list valid commands without creating an empty revision
+        for bad_cmd in ("set_possession", "enter_possession", "unknown_cmd", "", "   "):
+            with self.assertRaises(ValueError) as cm:
+                self.db.apply_outchat_command(
+                    conversation_id=conv_id,
+                    command_type=bad_cmd,
+                    payload={"host_entity_id": "ent_host", "possession_mode": "T4"},
+                )
+            self.assertIsInstance(cm.exception, ValidationError)
+            self.assertIn("start_possession", str(cm.exception))
+
+        # Also verify MCP server returns structured isError=True (not -32603 or empty rev)
+        server = SimWorldMCPServer(db=self.db)
+        mcp_req = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {
+                    "name": "apply_outchat_command",
+                    "arguments": {
+                        "conversation_id": conv_id,
+                        "command_type": "set_possession",
+                        "payload": {
+                            "host_entity_id": "ent_host",
+                            "possession_mode": "T4",
+                        },
+                    },
+                },
+            }
+        ).encode("utf-8")
+        mcp_resp = server.handle_message(mcp_req)
+        assert mcp_resp is not None
+        self.assertTrue(mcp_resp["result"]["isError"])
+        err_body = json.loads(mcp_resp["result"]["content"][0]["text"])
+        self.assertEqual(err_body["error_code"], "VALIDATION_ERROR")
+        self.assertIn("start_possession", err_body["message"])
+
+        # Session must still be unchanged at initial_head with zero extra revisions
+        self.assertEqual(get_counts(), (initial_head, 1, 1))
+        ctx = self.db.load_turn_context(conversation_id=conv_id)
+        self.assertEqual(ctx["user_session_state"]["mode"], "admin")
+
+        # 2. Empty payload={} must fail for every state/entity/rule/item/world/batch command
+        for cmd in sorted(VALID_OUTCHAT_COMMANDS - {"detach_possession"}):
+            with self.assertRaises(ValueError, msg=f"Empty payload should fail for {cmd}"):
+                self.db.apply_outchat_command(
+                    conversation_id=conv_id,
+                    command_type=cmd,
+                    payload={},
+                )
+
+        # 3. detach_possession when NOT currently possessing must fail
+        with self.assertRaises(ValueError):
+            self.db.apply_outchat_command(
+                conversation_id=conv_id,
+                command_type="detach_possession",
+                payload={"return_mode": "observer"},
+            )
+
+        # 4. Wrong/unknown payload keys & silent no-op payloads must fail
+        bad_calls: list[tuple[str, dict]] = [
+            ("start_possession", {"entity_id": "ent_host", "tier": "T4"}),
+            ("start_possession", {"host_entity_id": "ent_host", "possession_mode": "T9"}),
+            (
+                "set_session_state",
+                {"host_entity_id": "ent_host", "possession_mode": "T4"},
+            ),
+            ("set_session_state", {"session_mode": "observer"}),
+            ("set_session_state", {"mode": "admin"}),  # already admin -> no-op
+            ("update_world", {"name": "Wrong Key"}),
+            ("update_world", {"world_name": "FailFast World"}),  # identical -> no-op
+            ("set_world_ontology", {"world_name": "Missing Ontology"}),
+            ("edit_entity", {"entity_id": "ent_host", "location": "vault"}),
+            ("edit_entity", {"entity_id": "ent_host"}),  # no fields
+            ("edit_entity", {"entity_id": "ent_host", "location_ref": "lobby"}),  # identical -> no-op
+            ("edit_item", {"item_id": "item_lamp", "owner": "ent_host"}),
+            ("upsert_rule", {"key": "law_x", "text": "Wrong keys"}),
+            ("revoke_rule", {"id": "rule_1"}),
+            ("grant_permission", {"entity_id": "ent_host", "layer": "sim_only"}),
+            ("batch_update", {"unknown_section": []}),
+        ]
+        for cmd, bad_payload in bad_calls:
+            with self.assertRaises(
+                ValueError, msg=f"Expected ValueError for {cmd} with {bad_payload}"
+            ):
+                self.db.apply_outchat_command(
+                    conversation_id=conv_id,
+                    command_type=cmd,
+                    payload=bad_payload,
+                )
+
+        # Non-existent host_entity_id raises NotFoundError (not raw sqlite3.IntegrityError)
+        with self.assertRaises(NotFoundError):
+            self.db.apply_outchat_command(
+                conversation_id=conv_id,
+                command_type="start_possession",
+                payload={"host_entity_id": "ent_ghost", "possession_mode": "T4"},
+            )
+
+        # Verify ZERO empty revisions or audit records were created by any rejected call!
+        self.assertEqual(get_counts(), (initial_head, 1, 1))
+
+        # 5. add_thread with 'description' must NOT overwrite worlds.description
+        thr_res = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_thread",
+            payload={
+                "thread_id": "thr_note",
+                "title": "Guard Patrol",
+                "description": "Thread-only description",
+            },
+        )
+        ctx_after_thr = self.db.load_turn_context(conversation_id=conv_id)
+        self.assertEqual(ctx_after_thr["world"]["description"], "Original world description")
+        self.assertFalse(thr_res["applied"]["world_updated"])
+
+        # 6. Calling start_possession twice with identical host & mode -> 2nd call is a no-op and fails
+        t4_res = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_host", "possession_mode": "T4"},
+        )
+        self.assertTrue(t4_res["applied"]["session_updated"])
+        counts_before_dup = get_counts()
+        with self.assertRaises(ValueError):
+            self.db.apply_outchat_command(
+                conversation_id=conv_id,
+                command_type="start_possession",
+                payload={"host_entity_id": "ent_host", "possession_mode": "T4"},
+            )
+        self.assertEqual(get_counts(), counts_before_dup)
+
+    # ------------------------------------------------------------------
+    # Scenario 12: Unknown-key fail-fast across commit_sim_turn, rollback, init, search
+    # ------------------------------------------------------------------
+    def test_12_commit_sim_turn_rollback_and_other_tools_reject_unknown_keys(
+        self,
+    ) -> None:
+        # init_sim_session rejects initial_mode='possessing' and unknown keys in initial records
+        with self.assertRaises(ValueError):
+            self.db.init_sim_session(
+                conversation_id=str(uuid.uuid4()),
+                initial_mode="possessing",
+            )
+        with self.assertRaises(ValueError):
+            self.db.init_sim_session(
+                conversation_id=str(uuid.uuid4()),
+                initial_entities=[{"name": "Bad", "location": "room"}],
+            )
+
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Strict Keys World",
+            initial_entities=[
+                {"entity_id": "ent_a", "name": "Alice", "location_ref": "hall"},
+                {"entity_id": "ent_b", "name": "Bob", "location_ref": "hall"},
+            ],
+            initial_items=[
+                {
+                    "item_id": "item_potion",
+                    "name": "Elixir",
+                    "owner_or_holder": "ent_a",
+                    "quantity": 2,
+                }
+            ],
+        )
+        perm_res = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "perm_edit",
+                "holder_entity_id": "ent_a",
+                "target_scope": "*",
+                "domain_scope": "*",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        head = perm_res["revision_id"]
+
+        bad_commit_kwargs: list[tuple[dict, str]] = [
+            ({"entity_updates": [{"entity_id": "ent_a", "location": "garden"}]}, "location_ref"),
+            ({"item_updates": [{"item_id": "item_potion", "owner": "ent_b"}]}, "owner_or_holder"),
+            ({"item_updates": [{"item_id": "item_potion", "operation": "destroy"}]}, "operation"),
+            ({"item_usages": [{"item_id": "item_potion", "amount": 1}]}, "consume_quantity"),
+            ({"item_consumptions": [{"item_id": "item_potion", "count": 1}]}, "consume_quantity"),
+            ({"memories": [{"entity_id": "ent_a", "content": "hi"}]}, "owner_entity_id"),
+            (
+                {
+                    "relationships": [
+                        {
+                            "source_entity_id": "ent_a",
+                            "to_entity_id": "ent_b",
+                            "relation_type": "ally",
+                        }
+                    ]
+                },
+                "from_entity_id",
+            ),
+            ({"events": [{"summary": "Walk", "actors": ["ent_a"]}]}, "actor_entity_ids"),
+            ({"thread_updates": [{"title": "Plan", "kind": "entity_plan"}]}, "thread_kind"),
+            (
+                {
+                    "actor_entity_id": "ent_a",
+                    "permission_id": "perm_edit",
+                    "rule_updates": [{"rule_key": "k1", "text": "Gravity off"}],
+                },
+                "content",
+            ),
+        ]
+        for kwargs, expected_hint in bad_commit_kwargs:
+            with self.assertRaises(ValueError) as cm:
+                self.db.commit_sim_turn(
+                    conversation_id=conv_id,
+                    expected_parent_revision=head,
+                    **kwargs,
+                )
+            self.assertIn(expected_hint, str(cm.exception))
+
+        # Verify active_head never moved after all rejected commit_sim_turn calls
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=conv_id)["active_head_revision_id"],
+            head,
+        )
+
+        # Create one turn to test rollback_to_revision paradox_grants validation
+        t1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            memories=[
+                {
+                    "memory_id": "mem_rb_1",
+                    "owner_entity_id": "ent_a",
+                    "content": "Temporary timeline secret",
+                }
+            ],
+        )
+        for bad_grants in (
+            [{"entity_id": "ent_a", "memory_id": "mem_rb_1"}],
+            [{"entity_id": "ent_a", "scope": "all"}],
+            [{"entity_id": "ent_a", "memory_ids": "mem_rb_1"}],
+            [{"entity_id": "ent_a", "revision_ids": t1["revision_id"]}],
+        ):
+            with self.assertRaises(ValueError):
+                self.db.rollback_to_revision(
+                    conversation_id=conv_id,
+                    target_revision_id=head,
+                    paradox_grants=bad_grants,
+                )
+
+        # Head must still be t1 after rejected rollbacks
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=conv_id)["active_head_revision_id"],
+            t1["revision_id"],
+        )
+
+        # search_world_records with include_paradox=True without owner_entity_id must fail
+        with self.assertRaises(ValueError):
+            self.db.search_world_records(
+                conversation_id=conv_id,
+                query="secret",
+                include_paradox=True,
+            )
+
+    # ------------------------------------------------------------------
+    # Scenario 13: Full E2E flow: create entity -> T4 -> memory -> T4 detach ->
+    # T3 frozen cutoff -> rollback with paradox_grants
+    # ------------------------------------------------------------------
+    def test_13_e2e_entity_t4_detach_t3_cutoff_and_paradox_rollback(self) -> None:
+        conv_id = str(uuid.uuid4())
+        server = SimWorldMCPServer(db=self.db)
+        req_counter = 0
+
+        def call_tool(name: str, arguments: dict) -> dict:
+            nonlocal req_counter
+            req_counter += 1
+            raw = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_counter,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            resp = server.handle_message(raw)
+            assert resp is not None
+            self.assertNotIn("error", resp, f"Unexpected JSON-RPC error: {resp}")
+            return resp["result"]
+
+        # 1. Initialize world
+        init_res = call_tool(
+            "init_sim_session",
+            {
+                "conversation_id": conv_id,
+                "world_name": "E2E Chronos",
+                "initial_mode": "admin",
+            },
+        )
+        self.assertFalse(init_res["isError"])
+        head = init_res["structuredContent"]["active_head_revision_id"]
+
+        # 2. Create entities & item via Out-chat
+        e1 = call_tool(
+            "apply_outchat_command",
+            {
+                "conversation_id": conv_id,
+                "command_type": "create_entity",
+                "payload": {
+                    "entity_id": "ent_linh",
+                    "name": "Linh",
+                    "entity_kind": "biological",
+                    "location_ref": "lobby",
+                    "state": {"hp": 100},
+                },
+                "expected_parent_revision": head,
+                "summary": "Create Linh",
+            },
+        )
+        self.assertFalse(e1["isError"])
+        head = e1["structuredContent"]["revision_id"]
+
+        e2 = call_tool(
+            "apply_outchat_command",
+            {
+                "conversation_id": conv_id,
+                "command_type": "batch_update",
+                "payload": {
+                    "entity_updates": [
+                        {
+                            "entity_id": "ent_minh",
+                            "name": "Minh",
+                            "location_ref": "lobby",
+                        }
+                    ],
+                    "item_updates": [
+                        {
+                            "item_id": "item_compass",
+                            "name": "Brass Compass",
+                            "location_ref": "vault",
+                            "operational_state": "operational",
+                        }
+                    ],
+                },
+                "expected_parent_revision": head,
+                "summary": "Create Minh and Brass Compass",
+            },
+        )
+        self.assertFalse(e2["isError"])
+        head = e2["structuredContent"]["revision_id"]
+
+        # Pre-T4 memory (must survive T4 detach)
+        pre_turn = call_tool(
+            "commit_sim_turn",
+            {
+                "conversation_id": conv_id,
+                "expected_parent_revision": head,
+                "actor_entity_id": "ent_linh",
+                "summary": "Linh drinks coffee in lobby",
+                "memories": [
+                    {
+                        "memory_id": "mem_pre_t4",
+                        "owner_entity_id": "ent_linh",
+                        "record_type": "memory",
+                        "content": "Linh drank bitter coffee in the lobby",
+                        "source_basis": "direct_experience",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(pre_turn["isError"])
+        head = pre_turn["structuredContent"]["revision_id"]
+
+        # 3. Enter T4 possession
+        t4_start = call_tool(
+            "apply_outchat_command",
+            {
+                "conversation_id": conv_id,
+                "command_type": "start_possession",
+                "payload": {"host_entity_id": "ent_linh", "possession_mode": "T4"},
+                "expected_parent_revision": head,
+                "summary": "Start T4 possession on Linh",
+            },
+        )
+        self.assertFalse(t4_start["isError"])
+        t4_sess = t4_start["structuredContent"]["user_session_state"]
+        self.assertEqual(t4_sess["mode"], "possessing")
+        self.assertEqual(t4_sess["possession_mode"], "T4")
+        self.assertEqual(t4_sess["host_entity_id"], "ent_linh")
+        head = t4_start["structuredContent"]["revision_id"]
+
+        # 4. Record memory + physical consequences during T4
+        t4_turn = call_tool(
+            "commit_sim_turn",
+            {
+                "conversation_id": conv_id,
+                "expected_parent_revision": head,
+                "actor_entity_id": "ent_linh",
+                "summary": "Linh (T4) opens vault and takes Brass Compass",
+                "entity_updates": [
+                    {
+                        "entity_id": "ent_linh",
+                        "location_ref": "vault",
+                        "state_patch": {"dust_on_coat": True},
+                    }
+                ],
+                "item_updates": [
+                    {
+                        "item_id": "item_compass",
+                        "owner_or_holder": "ent_linh",
+                        "location_ref": "vault",
+                    }
+                ],
+                "memories": [
+                    {
+                        "memory_id": "mem_t4_secret",
+                        "owner_entity_id": "ent_linh",
+                        "record_type": "memory",
+                        "content": "Vault cipher omega-nine opened the hidden drawer",
+                        "source_basis": "direct_experience",
+                    }
+                ],
+                "events": [
+                    {
+                        "summary": "Linh unlocked vault and grabbed Brass Compass",
+                        "actor_entity_ids": ["ent_linh"],
+                        "location_ref": "vault",
+                        "cause_source": "sim_action",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(t4_turn["isError"])
+        head = t4_turn["structuredContent"]["revision_id"]
+
+        # 5. Detach T4 -> erases mem_t4_secret, keeps mem_pre_t4 & physical consequences
+        t4_detach = call_tool(
+            "apply_outchat_command",
+            {
+                "conversation_id": conv_id,
+                "command_type": "detach_possession",
+                "payload": {"return_mode": "observer"},
+                "expected_parent_revision": head,
+                "summary": "Detach T4 from Linh",
+            },
+        )
+        self.assertFalse(t4_detach["isError"])
+        self.assertEqual(
+            t4_detach["structuredContent"]["applied"]["t4_erased_memory_ids"],
+            ["mem_t4_secret"],
+        )
+        self.assertEqual(
+            t4_detach["structuredContent"]["user_session_state"]["mode"], "observer"
+        )
+        head = t4_detach["structuredContent"]["revision_id"]
+
+        ctx_after_t4 = call_tool(
+            "load_turn_context",
+            {"conversation_id": conv_id, "active_entity_ids": ["ent_linh"]},
+        )["structuredContent"]
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_after_t4["memories_by_entity"]["ent_linh"]],
+            ["mem_pre_t4"],
+        )
+        self.assertEqual(ctx_after_t4["entities"][0]["location_ref"], "vault")
+        self.assertTrue(ctx_after_t4["entities"][0]["state"]["dust_on_coat"])
+        self.assertEqual(
+            ctx_after_t4["items_and_resources"][0]["owner_or_holder"], "ent_linh"
+        )
+        self.assertIn(
+            "T4_DETACH_MEMORY_GAP",
+            {a["code"] for a in ctx_after_t4["active_rule_alerts"]},
+        )
+        search_erased = call_tool(
+            "search_world_records",
+            {"conversation_id": conv_id, "query": "omega-nine"},
+        )["structuredContent"]
+        self.assertEqual(search_erased["memories"], [])
+
+        # 6. Enter T3 possession -> freezes implanted_meta_cutoff_revision
+        t3_start = call_tool(
+            "apply_outchat_command",
+            {
+                "conversation_id": conv_id,
+                "command_type": "start_possession",
+                "payload": {"host_entity_id": "ent_linh", "possession_mode": "T3"},
+                "expected_parent_revision": head,
+                "summary": "Start T3 possession on Linh",
+            },
+        )
+        self.assertFalse(t3_start["isError"])
+        t3_checkpoint_rev = t3_start["structuredContent"]["revision_id"]
+        self.assertEqual(
+            t3_start["structuredContent"]["user_session_state"][
+                "implanted_meta_cutoff_revision"
+            ],
+            t3_checkpoint_rev,
+        )
+        head = t3_checkpoint_rev
+
+        # Post-cutoff outchat meta memory must NOT move cutoff and must stay hidden from T3 host
+        post_meta = call_tool(
+            "apply_outchat_command",
+            {
+                "conversation_id": conv_id,
+                "command_type": "add_memory",
+                "payload": {
+                    "memory_id": "mem_post_t3_meta",
+                    "owner_entity_id": "ent_linh",
+                    "record_type": "knowledge",
+                    "content": "Secret post-cutoff meta directive",
+                    "source_basis": "outchat_meta",
+                    "tags": ["meta"],
+                },
+                "expected_parent_revision": head,
+                "summary": "Add post-cutoff meta note",
+            },
+        )
+        self.assertFalse(post_meta["isError"])
+        self.assertEqual(
+            post_meta["structuredContent"]["user_session_state"][
+                "implanted_meta_cutoff_revision"
+            ],
+            t3_checkpoint_rev,
+        )
+        head = post_meta["structuredContent"]["revision_id"]
+
+        ctx_t3 = call_tool(
+            "load_turn_context",
+            {"conversation_id": conv_id, "active_entity_ids": ["ent_linh"]},
+        )["structuredContent"]
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_t3["memories_by_entity"]["ent_linh"]],
+            ["mem_pre_t4"],
+        )
+        self.assertIn(
+            "T3_HOST_ACTIVE", {a["code"] for a in ctx_t3["active_rule_alerts"]}
+        )
+
+        # T3 host cannot execute Out-chat commands in Sim-chat
+        t3_blocked = call_tool(
+            "commit_sim_turn",
+            {
+                "conversation_id": conv_id,
+                "expected_parent_revision": head,
+                "actor_entity_id": "ent_linh",
+                "executes_outchat_command": True,
+                "summary": "T3 host attempts Out-chat override",
+            },
+        )
+        self.assertTrue(t3_blocked["isError"])
+        self.assertEqual(
+            t3_blocked["structuredContent"]["error_code"], "T3_OUTCHAT_FORBIDDEN"
+        )
+
+        # 7. Sim-chat turn on doomed branch -> then rollback to pre-doomed revision with paradox_grants
+        rollback_target_rev = head
+        doomed = call_tool(
+            "commit_sim_turn",
+            {
+                "conversation_id": conv_id,
+                "expected_parent_revision": head,
+                "actor_entity_id": "ent_linh",
+                "summary": "Temporal rift collapses the vault",
+                "memories": [
+                    {
+                        "memory_id": "mem_paradox_linh",
+                        "owner_entity_id": "ent_linh",
+                        "record_type": "memory",
+                        "content": "Linh witnessed the cobalt eclipse tear open the ceiling",
+                        "source_basis": "direct_experience",
+                    },
+                    {
+                        "memory_id": "mem_pruned_minh",
+                        "owner_entity_id": "ent_minh",
+                        "record_type": "memory",
+                        "content": "Minh heard the cobalt eclipse siren from the lobby",
+                        "source_basis": "direct_experience",
+                    },
+                ],
+                "events": [
+                    {
+                        "summary": "Cobalt eclipse collapsed the vault roof",
+                        "actor_entity_ids": ["ent_linh", "ent_minh"],
+                        "location_ref": "vault",
+                        "cause_source": "logical_consequence",
+                    }
+                ],
+            },
+        )
+        self.assertFalse(doomed["isError"])
+
+        rb = call_tool(
+            "rollback_to_revision",
+            {
+                "conversation_id": conv_id,
+                "target_revision_id": rollback_target_rev,
+                "reason": "Rewind cobalt eclipse; preserve paradox memory for Linh only",
+                "paradox_grants": [
+                    {"entity_id": "ent_linh", "scope": "own_memories"}
+                ],
+            },
+        )
+        self.assertFalse(rb["isError"])
+        rb_data = rb["structuredContent"]
+        self.assertEqual(rb_data["active_head_revision_id"], rollback_target_rev)
+        self.assertEqual(
+            rb_data["paradox_granted_memories"], {"ent_linh": ["mem_paradox_linh"]}
+        )
+
+        # Verify post-rollback context, T3 cutoff preservation, paradox isolation, and audit log
+        ctx_final = call_tool(
+            "load_turn_context",
+            {
+                "conversation_id": conv_id,
+                "active_entity_ids": ["ent_linh", "ent_minh"],
+            },
+        )["structuredContent"]
+        self.assertEqual(ctx_final["active_head_revision_id"], rollback_target_rev)
+        self.assertEqual(ctx_final["user_session_state"]["possession_mode"], "T3")
+        self.assertEqual(
+            ctx_final["user_session_state"]["implanted_meta_cutoff_revision"],
+            t3_checkpoint_rev,
+        )
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_final["memories_by_entity"]["ent_linh"]],
+            ["mem_pre_t4"],
+        )
+        self.assertEqual(
+            [
+                m["memory_id"]
+                for m in ctx_final["paradox_memories_by_entity"]["ent_linh"]
+            ],
+            ["mem_paradox_linh"],
+        )
+        self.assertEqual(ctx_final["paradox_memories_by_entity"]["ent_minh"], [])
+
+        # FTS5 excludes pruned memories by default; paradox search works ONLY for ent_linh
+        default_search = call_tool(
+            "search_world_records",
+            {"conversation_id": conv_id, "query": "cobalt eclipse"},
+        )["structuredContent"]
+        self.assertEqual(default_search["memories"], [])
+        self.assertEqual(default_search["events"], [])
+        self.assertEqual(default_search["paradox_memories"], [])
+
+        paradox_search_linh = call_tool(
+            "search_world_records",
+            {
+                "conversation_id": conv_id,
+                "query": "cobalt eclipse",
+                "owner_entity_id": "ent_linh",
+                "include_paradox": True,
+            },
+        )["structuredContent"]
+        self.assertEqual(
+            [m["memory_id"] for m in paradox_search_linh["paradox_memories"]],
+            ["mem_paradox_linh"],
+        )
+
+        hist = call_tool(
+            "inspect_revision_history", {"conversation_id": conv_id}
+        )["structuredContent"]
+        audit_cmds = [a["command_type"] for a in hist["outchat_audit_log"]]
+        self.assertEqual(
+            audit_cmds,
+            [
+                "init_sim_session",
+                "create_entity",
+                "batch_update",
+                "start_possession",
+                "detach_possession",
+                "start_possession",
+                "add_memory",
+                "rollback",
+            ],
+        )
+
+    # ------------------------------------------------------------------
+    # Scenario 14: search_world_records enforces T3 meta cutoff freeze
+    # ------------------------------------------------------------------
+    def test_14_t3_search_world_records_hides_post_cutoff_meta_memories(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="T3 Search Isolation",
+            initial_entities=[
+                {"entity_id": "ent_kael", "name": "Kael", "location_ref": "citadel"},
+                {"entity_id": "ent_aria", "name": "Aria", "location_ref": "citadel"},
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # Pre-cutoff meta memory for Kael MUST remain searchable under T3
+        pre_meta = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_pre_meta",
+                "owner_entity_id": "ent_kael",
+                "record_type": "knowledge",
+                "content": "Zephyr protocol pre-cutoff briefing",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=head,
+        )
+        # Start T3 possession on Kael -> freezes cutoff here
+        t3_start = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_kael", "possession_mode": "T3"},
+            expected_parent_revision=pre_meta["revision_id"],
+        )
+        # Post-cutoff meta memories (both source_basis='outchat*' and tag='meta') must be hidden!
+        post_meta_1 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_post_meta_src",
+                "owner_entity_id": "ent_kael",
+                "record_type": "knowledge",
+                "content": "Zephyr secret post-cutoff outchat directive alpha",
+                "source_basis": "outchat_meta",
+                "tags": [],
+            },
+            expected_parent_revision=t3_start["revision_id"],
+        )
+        post_meta_2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_post_meta_tag",
+                "owner_entity_id": "ent_kael",
+                "record_type": "knowledge",
+                "content": "Zephyr secret post-cutoff tagged note beta",
+                "source_basis": "direct_note",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=post_meta_1["revision_id"],
+        )
+        # Post-cutoff normal in-world memory for Kael + meta memory for Aria remain visible
+        sim_turn = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=post_meta_2["revision_id"],
+            actor_entity_id="ent_kael",
+            memories=[
+                {
+                    "memory_id": "mem_post_sim",
+                    "owner_entity_id": "ent_kael",
+                    "record_type": "memory",
+                    "content": "Zephyr wind blew through the north gate",
+                    "source_basis": "direct_experience",
+                },
+                {
+                    "memory_id": "mem_aria_note",
+                    "owner_entity_id": "ent_aria",
+                    "record_type": "knowledge",
+                    "content": "Zephyr chart noted by Aria",
+                    "source_basis": "outchat_meta",
+                    "tags": ["meta"],
+                },
+            ],
+        )
+        self.assertTrue(sim_turn["revision_id"])
+
+        # Owner-scoped FTS5 search for T3 host must NOT leak post-cutoff meta memories
+        res_kael = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="Zephyr",
+            record_scope="memories",
+            owner_entity_id="ent_kael",
+        )
+        self.assertEqual(
+            {m["memory_id"] for m in res_kael["memories"]},
+            {"mem_pre_meta", "mem_post_sim"},
+        )
+
+        # Direct keyword hit only inside post-cutoff meta memory returns []
+        res_secret = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="directive",
+            record_scope="memories",
+            owner_entity_id="ent_kael",
+        )
+        self.assertEqual(res_secret["memories"], [])
+
+        # World-wide search (owner_entity_id=None) also hides T3 host's post-cutoff meta memories
+        res_all = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="Zephyr",
+            record_scope="memories",
+        )
+        self.assertEqual(
+            {m["memory_id"] for m in res_all["memories"]},
+            {"mem_pre_meta", "mem_post_sim", "mem_aria_note"},
+        )
+
+        # limit=1 still returns a visible memory even when hidden T3 memories match
+        res_lim1 = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="Zephyr",
+            record_scope="memories",
+            owner_entity_id="ent_kael",
+            limit=1,
+        )
+        self.assertEqual(len(res_lim1["memories"]), 1)
+        self.assertIn(
+            res_lim1["memories"][0]["memory_id"], {"mem_pre_meta", "mem_post_sim"}
+        )
+
+    # ------------------------------------------------------------------
+    # Scenario 15: Explicit None/null fields never write literal "None" + edge cases
+    # ------------------------------------------------------------------
+    def test_15_none_fields_never_stringify_and_edge_cases_fixed(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name=None,  # type: ignore[arg-type]
+            description=None,  # type: ignore[arg-type]
+            initial_entities=[
+                {
+                    "entity_id": "ent_linh",
+                    "name": "Linh",
+                    "entity_kind": None,
+                    "status": None,
+                    "location_ref": None,
+                }
+            ],
+            initial_items=[
+                {
+                    "item_id": "item_torch",
+                    "name": "Torch",
+                    "item_kind": None,
+                    "location_ref": None,
+                    "operational_state": None,
+                    "quantity": None,
+                }
+            ],
+        )
+        self.assertEqual(init["world"]["name"], "Untitled World")
+        self.assertEqual(init["world"]["description"], "")
+
+        ctx0 = self.db.load_turn_context(conversation_id=conv_id)
+        ent0 = ctx0["entities"][0]
+        self.assertEqual(ent0["entity_kind"], "biological")
+        self.assertEqual(ent0["status"], "active")
+        self.assertEqual(ent0["location_ref"], "")
+        item0 = ctx0["items_and_resources"][0]
+        self.assertEqual(item0["item_kind"], "object")
+        self.assertEqual(item0["operational_state"], "operational")
+        self.assertEqual(item0["location_ref"], "")
+        self.assertEqual(item0["quantity"], 1.0)
+
+        # Updating existing entity/item with None optional fields must preserve existing values
+        t1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=init["active_head_revision_id"],
+            entity_updates=[
+                {
+                    "entity_id": "ent_linh",
+                    "name": None,
+                    "entity_kind": None,
+                    "status": None,
+                    "location_ref": None,
+                    "state_patch": {"ready": True},
+                }
+            ],
+            item_updates=[
+                {
+                    "item_id": "item_torch",
+                    "name": None,
+                    "location_ref": "hall",
+                    "operational_state": None,
+                    "quantity": None,
+                }
+            ],
+            memories=[
+                {
+                    "memory_id": "mem_null_safe",
+                    "owner_entity_id": "ent_linh",
+                    "record_type": None,
+                    "epistemic_status": None,
+                    "source_basis": None,
+                    "tags": None,
+                    "content": "Linh checked the torch",
+                }
+            ],
+            events=[
+                {
+                    "summary": "Linh lit the torch",
+                    "event_type": None,
+                    "location_ref": None,
+                    "cause_source": None,
+                    "actor_entity_ids": None,
+                }
+            ],
+            thread_updates=[
+                {
+                    "thread_id": "thr_1",
+                    "title": "Explore hall",
+                    "thread_kind": None,
+                    "description": None,
+                    "due_trigger": None,
+                    "priority": None,
+                    "related_entity_ids": None,
+                    "status": None,
+                }
+            ],
+        )
+        ctx1 = self.db.load_turn_context(conversation_id=conv_id)
+        self.assertEqual(ctx1["entities"][0]["name"], "Linh")
+        self.assertEqual(ctx1["entities"][0]["entity_kind"], "biological")
+        self.assertEqual(ctx1["entities"][0]["status"], "active")
+        self.assertEqual(ctx1["entities"][0]["location_ref"], "")
+        self.assertTrue(ctx1["entities"][0]["state"]["ready"])
+        self.assertEqual(ctx1["items_and_resources"][0]["name"], "Torch")
+        self.assertEqual(ctx1["items_and_resources"][0]["location_ref"], "hall")
+        self.assertEqual(ctx1["items_and_resources"][0]["operational_state"], "operational")
+        self.assertEqual(ctx1["memories_by_entity"]["ent_linh"][0]["source_basis"], "")
+        self.assertEqual(ctx1["recent_events"][0]["location_ref"], "")
+        self.assertEqual(ctx1["recent_events"][0]["event_type"], "action")
+        self.assertEqual(ctx1["active_threads"][0]["description"], "")
+        self.assertEqual(ctx1["active_threads"][0]["due_trigger"], "")
+
+        # Entity update containing ONLY None non-nullable fields must be rejected as empty patch
+        with self.assertRaises(ValueError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=t1["revision_id"],
+                entity_updates=[{"entity_id": "ent_linh", "location_ref": None}],
+            )
+
+        # Conflicting operation='upsert' + consume_quantity in item_updates must be rejected
+        with self.assertRaises(ValueError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=t1["revision_id"],
+                item_updates=[
+                    {
+                        "item_id": "item_torch",
+                        "operation": "upsert",
+                        "consume_quantity": 1,
+                    }
+                ],
+            )
+
+        # update_world with world_name=None preserves world name instead of writing "None"
+        uw = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="update_world",
+            payload={"world_name": None, "description": "Updated description"},
+            expected_parent_revision=t1["revision_id"],
+        )
+        ctx_uw = self.db.load_turn_context(conversation_id=conv_id)
+        self.assertEqual(ctx_uw["world"]["name"], "Untitled World")
+        self.assertEqual(ctx_uw["world"]["description"], "Updated description")
+
+        # set_outchat_premise with multiple rule_updates + create_thread=True creates a thread per rule
+        prem = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_updates": [
+                    {
+                        "rule_key": "prem_a",
+                        "title": "Premise Alpha",
+                        "content": "Rain never stops in the city.",
+                    },
+                    {
+                        "rule_key": "prem_b",
+                        "title": "Premise Beta",
+                        "content": "Clocks run backwards at midnight.",
+                    },
+                ],
+                "create_thread": True,
+                "priority": 5,
+            },
+            expected_parent_revision=uw["revision_id"],
+        )
+        self.assertEqual(len(prem["applied"]["rules"]), 2)
+        self.assertEqual(len(prem["applied"]["threads"]), 2)
+        ctx_prem = self.db.load_turn_context(conversation_id=conv_id)
+        premise_titles = {
+            t["title"]
+            for t in ctx_prem["active_threads"]
+            if t["thread_kind"] == "outchat_premise"
+        }
+        self.assertEqual(premise_titles, {"Premise Alpha", "Premise Beta"})
+
+    # ------------------------------------------------------------------
+    # Scenario 16: Auto-GC cleans orphaned runtime *.state.json safely
+    # ------------------------------------------------------------------
+    def test_16_auto_gc_cleans_orphan_runtime_state_files(self) -> None:
+        gc_worlds = self.tmp_path / "gc_rt_worlds"
+        gc_runtime = self.tmp_path / "gc_rt_runtime"
+        gc_brain = self.tmp_path / "gc_rt_brain"
+        gc_worlds.mkdir()
+        gc_runtime.mkdir()
+        gc_brain.mkdir()
+
+        uid_live = str(uuid.uuid4())
+        uid_active = str(uuid.uuid4())
+        uid_orphan = str(uuid.uuid4())
+        (gc_brain / uid_live).mkdir()
+
+        for uid in (uid_live, uid_active, uid_orphan):
+            (gc_runtime / f"{uid}.state.json").write_text("{}", encoding="utf-8")
+        custom_state = gc_runtime / "manual_keep.state.json"
+        custom_state.write_text("{}", encoding="utf-8")
+
+        dry = run_auto_gc(
+            worlds_dir=gc_worlds,
+            runtime_dir=gc_runtime,
+            brain_dirs=[gc_brain],
+            active_conversation_id=uid_active,
+            dry_run=True,
+        )
+        self.assertFalse(dry["aborted"])
+        self.assertEqual(
+            dry["orphan_runtime_files"], [str(gc_runtime / f"{uid_orphan}.state.json")]
+        )
+        self.assertEqual(dry["deleted_runtime_files"], [])
+        self.assertTrue((gc_runtime / f"{uid_orphan}.state.json").exists())
+
+        live = run_auto_gc(
+            worlds_dir=gc_worlds,
+            runtime_dir=gc_runtime,
+            brain_dirs=[gc_brain],
+            active_conversation_id=uid_active,
+            dry_run=False,
+        )
+        self.assertFalse(live["aborted"])
+        self.assertEqual(
+            live["deleted_runtime_files"],
+            [str(gc_runtime / f"{uid_orphan}.state.json")],
+        )
+        self.assertFalse((gc_runtime / f"{uid_orphan}.state.json").exists())
+        self.assertTrue((gc_runtime / f"{uid_live}.state.json").exists())
+        self.assertTrue((gc_runtime / f"{uid_active}.state.json").exists())
+        self.assertTrue(custom_state.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

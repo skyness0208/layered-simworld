@@ -1,0 +1,5363 @@
+"""Core SQLite (WAL + FTS5) storage, ACID guardrails, and Git-like revision tree for SimWorld.
+
+One conversation corresponds to one isolated SQLite file:
+    data/worlds/<conversation_id>.db
+
+Pure Python stdlib only. No LLM calls, no inference, no prose generation.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+DEFAULT_WORLDS_DIR = Path(__file__).resolve().parent.parent / "data" / "worlds"
+
+_SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+
+VALID_RULE_KINDS = frozenset({"world_law", "amendment", "outchat_premise"})
+VALID_RULE_STATUSES = frozenset({"active", "superseded", "revoked"})
+VALID_REVISION_STATUSES = frozenset({"active", "pruned_branch"})
+VALID_TURN_KINDS = frozenset({"sim", "outchat", "rollback"})
+VALID_SESSION_MODES = frozenset({"admin", "observer", "possessing"})
+VALID_INIT_SESSION_MODES = frozenset({"admin", "observer"})
+VALID_DETACH_RETURN_MODES = frozenset({"admin", "observer"})
+VALID_POSSESSION_MODES = frozenset({"T1", "T2", "T3", "T4"})
+VALID_PERMISSION_LAYERS = frozenset(
+    {"sim_only", "sim_reality_edit_granted", "outchat_admin"}
+)
+VALID_PERMISSION_STATUSES = frozenset({"active", "revoked", "expired"})
+VALID_PERMISSION_ACTIONS = frozenset({"grant", "upsert", "revoke", "expire"})
+VALID_RULE_ACTIONS = frozenset({"upsert", "revoke"})
+VALID_ITEM_OPERATIONS = frozenset({"upsert", "use", "consume"})
+VALID_RECORD_TYPES = frozenset({"memory", "knowledge"})
+VALID_EPISTEMIC_STATUSES = frozenset(
+    {"confirmed", "unverified", "inferred", "unknown", "refuted"}
+)
+VALID_MEMORY_VISIBILITIES = frozenset(
+    {"active", "erased_by_T4_detach", "pruned_by_rollback"}
+)
+VALID_CAUSE_SOURCES = frozenset(
+    {"outchat", "sim_action", "world_law", "logical_consequence"}
+)
+VALID_THREAD_KINDS = frozenset(
+    {"pending_consequence", "entity_plan", "outchat_premise"}
+)
+VALID_THREAD_STATUSES = frozenset({"active", "resolved", "pruned"})
+VALID_PARADOX_SCOPES = frozenset(
+    {"own_memories", "all_pruned", "all_pruned_memories", "branch"}
+)
+VALID_OUTCHAT_COMMANDS = frozenset(
+    {
+        "update_world",
+        "set_world_ontology",
+        "create_entity",
+        "upsert_entity",
+        "edit_entity",
+        "upsert_rule",
+        "set_rule",
+        "amend_rule",
+        "revoke_rule",
+        "set_outchat_premise",
+        "grant_permission",
+        "revoke_permission",
+        "create_item",
+        "upsert_item",
+        "edit_item",
+        "upsert_relationship",
+        "edit_relationship",
+        "add_memory",
+        "record_event",
+        "upsert_thread",
+        "add_thread",
+        "start_possession",
+        "detach_possession",
+        "set_session_state",
+        "batch_update",
+    }
+)
+
+WORLD_UPDATE_KEYS = frozenset(
+    {"world_name", "description", "ontology_schema", "metadata"}
+)
+ENTITY_KEYS = frozenset(
+    {
+        "entity_id",
+        "name",
+        "entity_kind",
+        "parent_identity_id",
+        "status",
+        "location_ref",
+        "state",
+        "state_json",
+        "state_patch",
+    }
+)
+RULE_KEYS = frozenset(
+    {
+        "action",
+        "rule_id",
+        "rule_key",
+        "rule_version",
+        "priority_tier",
+        "rule_kind",
+        "title",
+        "content",
+        "scope",
+        "scope_json",
+        "status",
+        "supersedes_rule_id",
+    }
+)
+SIM_RULE_UPDATE_KEYS = RULE_KEYS | frozenset(
+    {"permission_id", "actor_entity_id", "domain"}
+)
+REVOKE_RULE_KEYS = frozenset({"rule_id", "rule_key", "action"})
+PREMISE_EXTRA_KEYS = frozenset({"create_thread", "priority"})
+PERMISSION_KEYS = frozenset(
+    {
+        "action",
+        "permission_id",
+        "holder_entity_id",
+        "target_scope",
+        "domain_scope",
+        "conditions",
+        "limits",
+        "effective_layer",
+        "status",
+    }
+)
+REVOKE_PERMISSION_KEYS = frozenset({"permission_id", "action"})
+ITEM_KEYS = frozenset(
+    {
+        "item_id",
+        "name",
+        "item_kind",
+        "owner_or_holder",
+        "location_ref",
+        "operational_state",
+        "quantity",
+        "access_conditions",
+        "cost_or_depletion",
+        "properties",
+        "properties_json",
+    }
+)
+ITEM_USAGE_KEYS = frozenset(
+    {"item_id", "consume_quantity", "quantity", "new_operational_state"}
+)
+MEMORY_KEYS = frozenset(
+    {
+        "memory_id",
+        "owner_entity_id",
+        "record_type",
+        "content",
+        "epistemic_status",
+        "source_basis",
+        "tags",
+        "visibility_status",
+        "paradox_visible_to",
+    }
+)
+RELATIONSHIP_KEYS = frozenset(
+    {
+        "relationship_id",
+        "from_entity_id",
+        "to_entity_id",
+        "relation_type",
+        "strength",
+        "details",
+        "details_json",
+        "status",
+    }
+)
+EVENT_KEYS = frozenset(
+    {
+        "event_id",
+        "event_type",
+        "summary",
+        "details",
+        "details_json",
+        "actor_entity_ids",
+        "location_ref",
+        "cause_source",
+    }
+)
+THREAD_KEYS = frozenset(
+    {
+        "thread_id",
+        "thread_kind",
+        "title",
+        "description",
+        "related_entity_ids",
+        "priority",
+        "due_trigger",
+        "status",
+    }
+)
+SESSION_STATE_KEYS = frozenset(
+    {"mode", "host_entity_id", "possession_mode", "session_meta"}
+)
+START_POSSESSION_KEYS = frozenset(
+    {"host_entity_id", "possession_mode", "session_meta"}
+)
+DETACH_POSSESSION_KEYS = frozenset({"return_mode", "mode", "session_meta"})
+BATCH_UPDATE_KEYS = WORLD_UPDATE_KEYS | frozenset(
+    {
+        "entity_updates",
+        "rule_updates",
+        "permissions",
+        "item_updates",
+        "relationships",
+        "memories",
+        "events",
+        "thread_updates",
+        "session_state",
+    }
+)
+PARADOX_GRANT_KEYS = frozenset(
+    {"entity_id", "scope", "memory_ids", "revision_ids"}
+)
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS worlds (
+    world_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    ontology_schema_json TEXT NOT NULL DEFAULT '{}',
+    active_head_revision_id TEXT,
+    active_branch_id TEXT NOT NULL DEFAULT 'main',
+    snapshot_interval INTEGER NOT NULL DEFAULT 5 CHECK (snapshot_interval >= 1),
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS revisions (
+    revision_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    seq_no INTEGER NOT NULL UNIQUE,
+    parent_revision_id TEXT REFERENCES revisions(revision_id),
+    branch_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'pruned_branch')),
+    turn_kind TEXT NOT NULL
+        CHECK (turn_kind IN ('sim', 'outchat', 'rollback')),
+    summary TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    snapshot_json TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS world_rules (
+    rule_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    rule_key TEXT NOT NULL,
+    rule_version INTEGER NOT NULL DEFAULT 1 CHECK (rule_version >= 1),
+    priority_tier INTEGER NOT NULL DEFAULT 100,
+    rule_kind TEXT NOT NULL
+        CHECK (rule_kind IN ('world_law', 'amendment', 'outchat_premise')),
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    scope_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'superseded', 'revoked')),
+    supersedes_rule_id TEXT REFERENCES world_rules(rule_id),
+    granted_by_permission_id TEXT,
+    created_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS outchat_audit_log (
+    audit_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    command_type TEXT NOT NULL,
+    revision_id TEXT REFERENCES revisions(revision_id),
+    target_revision_id TEXT REFERENCES revisions(revision_id),
+    command_payload_json TEXT NOT NULL DEFAULT '{}',
+    result_summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_outchat_audit_no_update
+BEFORE UPDATE ON outchat_audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'outchat_audit_log is immutable and cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_outchat_audit_no_delete
+BEFORE DELETE ON outchat_audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'outchat_audit_log is immutable and cannot be deleted');
+END;
+
+CREATE TABLE IF NOT EXISTS entities (
+    entity_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    entity_kind TEXT NOT NULL DEFAULT 'biological',
+    parent_identity_id TEXT REFERENCES entities(entity_id),
+    status TEXT NOT NULL DEFAULT 'active',
+    location_ref TEXT NOT NULL DEFAULT '',
+    state_json TEXT NOT NULL DEFAULT '{}',
+    created_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_session_state (
+    session_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL UNIQUE REFERENCES worlds(world_id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'admin'
+        CHECK (mode IN ('admin', 'observer', 'possessing')),
+    host_entity_id TEXT REFERENCES entities(entity_id),
+    possession_mode TEXT
+        CHECK (possession_mode IS NULL OR possession_mode IN ('T1', 'T2', 'T3', 'T4')),
+    linked_at_revision TEXT REFERENCES revisions(revision_id),
+    implanted_meta_cutoff_revision TEXT REFERENCES revisions(revision_id),
+    detached_at_revision TEXT REFERENCES revisions(revision_id),
+    session_meta_json TEXT NOT NULL DEFAULT '{}',
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+    permission_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    holder_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    target_scope TEXT NOT NULL,
+    domain_scope TEXT NOT NULL,
+    conditions TEXT NOT NULL DEFAULT '',
+    limits TEXT NOT NULL DEFAULT '',
+    effective_layer TEXT NOT NULL
+        CHECK (effective_layer IN ('sim_only', 'sim_reality_edit_granted', 'outchat_admin')),
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'revoked', 'expired')),
+    granted_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS items_and_resources (
+    item_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    item_kind TEXT NOT NULL DEFAULT 'object',
+    owner_or_holder TEXT,
+    location_ref TEXT NOT NULL DEFAULT '',
+    operational_state TEXT NOT NULL DEFAULT 'operational',
+    quantity REAL NOT NULL DEFAULT 1.0,
+    access_conditions TEXT NOT NULL DEFAULT '',
+    cost_or_depletion TEXT NOT NULL DEFAULT '',
+    properties_json TEXT NOT NULL DEFAULT '{}',
+    created_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memories_and_knowledge (
+    memory_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    owner_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    record_type TEXT NOT NULL
+        CHECK (record_type IN ('memory', 'knowledge')),
+    content TEXT NOT NULL,
+    epistemic_status TEXT NOT NULL DEFAULT 'confirmed'
+        CHECK (epistemic_status IN ('confirmed', 'unverified', 'inferred', 'unknown', 'refuted')),
+    source_basis TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    visibility_status TEXT NOT NULL DEFAULT 'active'
+        CHECK (visibility_status IN ('active', 'erased_by_T4_detach', 'pruned_by_rollback')),
+    paradox_visible_to_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    memory_id UNINDEXED,
+    owner_entity_id UNINDEXED,
+    record_type UNINDEXED,
+    content,
+    source_basis,
+    tags_text,
+    tokenize='unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS relationships (
+    relationship_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    from_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    to_entity_id TEXT NOT NULL REFERENCES entities(entity_id),
+    relation_type TEXT NOT NULL,
+    strength REAL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sim_events (
+    event_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    revision_id TEXT NOT NULL REFERENCES revisions(revision_id),
+    event_type TEXT NOT NULL DEFAULT 'action',
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    actor_entity_ids_json TEXT NOT NULL DEFAULT '[]',
+    location_ref TEXT NOT NULL DEFAULT '',
+    cause_source TEXT NOT NULL
+        CHECK (cause_source IN ('outchat', 'sim_action', 'world_law', 'logical_consequence')),
+    created_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    event_id UNINDEXED,
+    revision_id UNINDEXED,
+    cause_source UNINDEXED,
+    summary,
+    details_text,
+    location_ref,
+    tokenize='unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS active_threads (
+    thread_id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(world_id) ON DELETE CASCADE,
+    thread_kind TEXT NOT NULL
+        CHECK (thread_kind IN ('pending_consequence', 'entity_plan', 'outchat_premise')),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    related_entity_ids_json TEXT NOT NULL DEFAULT '[]',
+    priority INTEGER NOT NULL DEFAULT 50,
+    due_trigger TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'resolved', 'pruned')),
+    created_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    updated_at_revision TEXT NOT NULL REFERENCES revisions(revision_id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_revisions_world_status ON revisions(world_id, status, seq_no);
+CREATE INDEX IF NOT EXISTS idx_world_rules_world_status ON world_rules(world_id, status, priority_tier);
+CREATE INDEX IF NOT EXISTS idx_entities_world_status ON entities(world_id, status);
+CREATE INDEX IF NOT EXISTS idx_permissions_holder ON permissions(world_id, holder_entity_id, status);
+CREATE INDEX IF NOT EXISTS idx_items_world_holder ON items_and_resources(world_id, owner_or_holder);
+CREATE INDEX IF NOT EXISTS idx_memories_owner_vis ON memories_and_knowledge(world_id, owner_entity_id, visibility_status);
+CREATE INDEX IF NOT EXISTS idx_memories_rev ON memories_and_knowledge(created_at_revision);
+CREATE INDEX IF NOT EXISTS idx_relationships_from_to ON relationships(world_id, from_entity_id, to_entity_id);
+CREATE INDEX IF NOT EXISTS idx_events_rev ON sim_events(world_id, revision_id);
+CREATE INDEX IF NOT EXISTS idx_threads_world_status ON active_threads(world_id, status, priority);
+CREATE INDEX IF NOT EXISTS idx_audit_world_created ON outchat_audit_log(world_id, created_at);
+"""
+
+
+class SimEngineError(Exception):
+    """Base error for technical or guardrail failures in SimEngineDB."""
+
+    code = "SIM_ENGINE_ERROR"
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.details = details or {}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "error_code": self.code,
+            "message": self.message,
+            "details": self.details,
+        }
+
+
+class ValidationError(SimEngineError, ValueError):
+    code = "VALIDATION_ERROR"
+
+
+class NotFoundError(SimEngineError):
+    code = "NOT_FOUND"
+
+
+class RevisionConflictError(SimEngineError):
+    code = "REVISION_CONFLICT"
+
+
+class PermissionDeniedError(SimEngineError):
+    code = "PERMISSION_DENIED"
+
+
+class T3GuardrailError(SimEngineError):
+    code = "T3_OUTCHAT_FORBIDDEN"
+
+
+class InvalidItemError(SimEngineError):
+    code = "INVALID_ITEM_USAGE"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z"
+    )
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _loads(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return copy.deepcopy(default)
+    return json.loads(raw)
+
+
+def _to_json_str(value: Any, default: Any) -> str:
+    if value is None:
+        return _dumps(default)
+    if isinstance(value, str):
+        # Validate JSON if caller already serialized it
+        json.loads(value)
+        return value
+    return _dumps(value)
+
+
+def _to_text_or_json(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return _dumps(value)
+
+
+def _opt_str(data: dict[str, Any], key: str, default: str) -> str:
+    val = data.get(key)
+    if val is None:
+        return default
+    return str(val)
+
+
+def _opt_int(
+    data: dict[str, Any], key: str, default: int, *, context: str = ""
+) -> int:
+    val = data.get(key)
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValidationError(
+            f"Field '{key}'{f' in {context}' if context else ''} must be an integer, got boolean."
+        )
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            f"Field '{key}'{f' in {context}' if context else ''} must be an integer, got {val!r}."
+        ) from exc
+
+
+def _opt_float(
+    data: dict[str, Any], key: str, default: float, *, context: str = ""
+) -> float:
+    val = data.get(key)
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValidationError(
+            f"Field '{key}'{f' in {context}' if context else ''} must be a number, got boolean."
+        )
+    try:
+        return float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError(
+            f"Field '{key}'{f' in {context}' if context else ''} must be a number, got {val!r}."
+        ) from exc
+
+
+def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {k: row[k] for k in row.keys()}
+
+
+def _escape_fts_fallback(query: str) -> str:
+    tokens = _TOKEN_RE.findall(query)
+    if not tokens:
+        return ""
+    return " ".join(f'"{t}"' for t in tokens)
+
+
+def _validate_dict_keys(
+    data: Any,
+    allowed_keys: frozenset[str],
+    *,
+    context: str,
+) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValidationError(
+            f"{context} must be a JSON object (dict), got {type(data).__name__}.",
+            details={"context": context, "allowed_keys": sorted(allowed_keys)},
+        )
+    unknown = sorted(set(data.keys()) - allowed_keys)
+    if unknown:
+        raise ValidationError(
+            f"Unknown key(s) in {context}: {unknown}. "
+            f"Allowed keys: {sorted(allowed_keys)}.",
+            details={
+                "context": context,
+                "unknown_keys": unknown,
+                "allowed_keys": sorted(allowed_keys),
+            },
+        )
+    return data
+
+
+def _validate_list_of_dicts(value: Any, *, context: str) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValidationError(
+            f"{context} must be a list of JSON objects, got {type(value).__name__}.",
+            details={"context": context},
+        )
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ValidationError(
+                f"{context}[{idx}] must be a JSON object (dict), got {type(item).__name__}.",
+                details={"context": context, "index": idx},
+            )
+        out.append(item)
+    return out
+
+
+def _strip_volatile_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: v for k, v in row.items() if k not in ("updated_at", "updated_at_revision")
+    }
+
+
+def _has_meaningful_state_change(
+    before: dict[str, Any], after: dict[str, Any]
+) -> bool:
+    if before.get("world") != after.get("world"):
+        return True
+    if _strip_volatile_row(before.get("user_session_state", {})) != _strip_volatile_row(
+        after.get("user_session_state", {})
+    ):
+        return True
+    if before.get("memories_visibility") != after.get("memories_visibility"):
+        return True
+    for table_key in (
+        "world_rules",
+        "entities",
+        "permissions",
+        "items_and_resources",
+        "relationships",
+        "active_threads",
+    ):
+        b_tbl = before.get(table_key, {})
+        a_tbl = after.get(table_key, {})
+        if set(b_tbl.keys()) != set(a_tbl.keys()):
+            return True
+        for pk in a_tbl:
+            if _strip_volatile_row(b_tbl[pk]) != _strip_volatile_row(a_tbl[pk]):
+                return True
+    return False
+
+
+class SimEngineDB:
+    """ACID SQLite backend for isolated per-conversation simulation worlds."""
+
+    def __init__(self, worlds_dir: str | Path | None = None) -> None:
+        self.worlds_dir = Path(worlds_dir) if worlds_dir is not None else DEFAULT_WORLDS_DIR
+
+    def get_db_path(self, conversation_id: str) -> Path:
+        if not isinstance(conversation_id, str) or not _SAFE_CONV_ID_RE.match(
+            conversation_id
+        ):
+            raise ValidationError(
+                "Invalid conversation_id. Must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ "
+                "and contain no path separators.",
+                details={"conversation_id": conversation_id},
+            )
+        if ".." in conversation_id:
+            raise ValidationError(
+                "Invalid conversation_id: '..' is not allowed.",
+                details={"conversation_id": conversation_id},
+            )
+        return self.worlds_dir / f"{conversation_id}.db"
+
+    @contextmanager
+    def _open_db(
+        self, conversation_id: str, *, must_exist: bool = False
+    ) -> Iterator[sqlite3.Connection]:
+        db_path = self.get_db_path(conversation_id)
+        if must_exist and not db_path.exists():
+            raise NotFoundError(
+                f"Simulation database for conversation '{conversation_id}' does not exist.",
+                details={"conversation_id": conversation_id, "db_path": str(db_path)},
+            )
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _transaction(self, conn: sqlite3.Connection) -> Iterator[None]:
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            yield
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        else:
+            if conn.in_transaction:
+                conn.execute("COMMIT;")
+
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        # executescript commits any open txn, so always call outside _transaction
+        conn.executescript(SCHEMA_SQL)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+    def _get_world_row(
+        self, conn: sqlite3.Connection, conversation_id: str
+    ) -> dict[str, Any]:
+        row = conn.execute(
+            "SELECT * FROM worlds WHERE conversation_id = ?", (conversation_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"World not initialized for conversation '{conversation_id}'.",
+                details={"conversation_id": conversation_id},
+            )
+        return dict(row)
+
+    def _get_session_row(
+        self, conn: sqlite3.Connection, world_id: str
+    ) -> dict[str, Any]:
+        row = conn.execute(
+            "SELECT * FROM user_session_state WHERE world_id = ?", (world_id,)
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(
+                f"Session state missing for world '{world_id}'.",
+                details={"world_id": world_id},
+            )
+        return dict(row)
+
+    def _next_seq_no(self, conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT COALESCE(MAX(seq_no), -1) + 1 AS nxt FROM revisions").fetchone()
+        return int(row["nxt"])
+
+    def _insert_revision(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        parent_revision_id: str | None,
+        branch_id: str,
+        turn_kind: str,
+        summary: str,
+        payload: dict[str, Any] | None = None,
+        now: str | None = None,
+    ) -> tuple[str, int]:
+        if turn_kind not in VALID_TURN_KINDS:
+            raise ValidationError(f"Invalid turn_kind: {turn_kind!r}")
+        seq_no = self._next_seq_no(conn)
+        revision_id = f"rev_{seq_no:04d}_{uuid.uuid4().hex[:8]}"
+        ts = now or _utc_now()
+        conn.execute(
+            """
+            INSERT INTO revisions (
+                revision_id, world_id, seq_no, parent_revision_id,
+                branch_id, status, turn_kind, summary, payload_json, snapshot_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL, ?)
+            """,
+            (
+                revision_id,
+                world_id,
+                seq_no,
+                parent_revision_id,
+                branch_id,
+                turn_kind,
+                summary,
+                _dumps(payload or {}),
+                ts,
+            ),
+        )
+        return revision_id, seq_no
+
+    def _get_ancestor_chain(
+        self, conn: sqlite3.Connection, revision_id: str
+    ) -> list[dict[str, Any]]:
+        """Returns revisions ordered from root -> revision_id."""
+        chain: list[dict[str, Any]] = []
+        visited: set[str] = set()
+        cur_id: str | None = revision_id
+        while cur_id is not None:
+            if cur_id in visited:
+                raise SimEngineError(f"Cycle detected in revision tree at '{cur_id}'.")
+            visited.add(cur_id)
+            row = conn.execute(
+                "SELECT * FROM revisions WHERE revision_id = ?", (cur_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(
+                    f"Revision '{cur_id}' does not exist.",
+                    details={"revision_id": cur_id},
+                )
+            chain.append(dict(row))
+            cur_id = row["parent_revision_id"]
+        chain.reverse()
+        return chain
+
+    def _capture_world_state(
+        self, conn: sqlite3.Connection, world_id: str
+    ) -> dict[str, Any]:
+        world = dict(
+            conn.execute("SELECT * FROM worlds WHERE world_id = ?", (world_id,)).fetchone()
+        )
+        session = dict(
+            conn.execute(
+                "SELECT * FROM user_session_state WHERE world_id = ?", (world_id,)
+            ).fetchone()
+        )
+        rules = {
+            r["rule_id"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM world_rules WHERE world_id = ? ORDER BY rule_id",
+                (world_id,),
+            ).fetchall()
+        }
+        entities = {
+            r["entity_id"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM entities WHERE world_id = ? AND status != 'pruned_by_rollback' ORDER BY entity_id",
+                (world_id,),
+            ).fetchall()
+        }
+        permissions = {
+            r["permission_id"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM permissions WHERE world_id = ? ORDER BY permission_id",
+                (world_id,),
+            ).fetchall()
+        }
+        items = {
+            r["item_id"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM items_and_resources WHERE world_id = ? ORDER BY item_id",
+                (world_id,),
+            ).fetchall()
+        }
+        relationships = {
+            r["relationship_id"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM relationships WHERE world_id = ? ORDER BY relationship_id",
+                (world_id,),
+            ).fetchall()
+        }
+        threads = {
+            r["thread_id"]: dict(r)
+            for r in conn.execute(
+                "SELECT * FROM active_threads WHERE world_id = ? AND status != 'pruned' ORDER BY thread_id",
+                (world_id,),
+            ).fetchall()
+        }
+        memories_visibility = {
+            r["memory_id"]: {
+                "visibility_status": r["visibility_status"],
+                "paradox_visible_to_json": r["paradox_visible_to_json"],
+            }
+            for r in conn.execute(
+                """
+                SELECT m.memory_id, m.visibility_status, m.paradox_visible_to_json
+                FROM memories_and_knowledge m
+                JOIN revisions rev ON rev.revision_id = m.created_at_revision
+                WHERE m.world_id = ? AND rev.status = 'active'
+                ORDER BY m.memory_id
+                """,
+                (world_id,),
+            ).fetchall()
+        }
+        return {
+            "world": {
+                "name": world["name"],
+                "description": world["description"],
+                "ontology_schema_json": world["ontology_schema_json"],
+                "metadata_json": world["metadata_json"],
+            },
+            "user_session_state": session,
+            "world_rules": rules,
+            "entities": entities,
+            "permissions": permissions,
+            "items_and_resources": items,
+            "relationships": relationships,
+            "active_threads": threads,
+            "memories_visibility": memories_visibility,
+        }
+
+    @staticmethod
+    def _diff_world_states(
+        before: dict[str, Any], after: dict[str, Any]
+    ) -> dict[str, Any]:
+        delta: dict[str, Any] = {}
+        for single_key in ("world", "user_session_state"):
+            if before.get(single_key) != after.get(single_key):
+                delta[single_key] = after[single_key]
+        for table_key in (
+            "world_rules",
+            "entities",
+            "permissions",
+            "items_and_resources",
+            "relationships",
+            "active_threads",
+            "memories_visibility",
+        ):
+            b_tbl = before.get(table_key, {})
+            a_tbl = after.get(table_key, {})
+            upserts = {pk: row for pk, row in a_tbl.items() if b_tbl.get(pk) != row}
+            deletes = [pk for pk in b_tbl if pk not in a_tbl]
+            if upserts or deletes:
+                delta[table_key] = {"upsert": upserts, "delete": deletes}
+        return delta
+
+    @staticmethod
+    def _apply_world_state_delta(
+        state: dict[str, Any], delta: dict[str, Any]
+    ) -> dict[str, Any]:
+        for single_key in ("world", "user_session_state"):
+            if single_key in delta:
+                state[single_key] = copy.deepcopy(delta[single_key])
+        for table_key in (
+            "world_rules",
+            "entities",
+            "permissions",
+            "items_and_resources",
+            "relationships",
+            "active_threads",
+            "memories_visibility",
+        ):
+            if table_key not in delta:
+                continue
+            tbl = state.setdefault(table_key, {})
+            for pk in delta[table_key].get("delete", []):
+                tbl.pop(pk, None)
+            for pk, row in delta[table_key].get("upsert", {}).items():
+                tbl[pk] = copy.deepcopy(row)
+        return state
+
+    def _reconstruct_state_at_revision(
+        self, conn: sqlite3.Connection, target_revision_id: str
+    ) -> dict[str, Any]:
+        chain = self._get_ancestor_chain(conn, target_revision_id)
+        snap_idx = -1
+        for i in range(len(chain) - 1, -1, -1):
+            if chain[i]["snapshot_json"] is not None:
+                snap_idx = i
+                break
+        if snap_idx == -1:
+            raise SimEngineError(
+                f"No base snapshot found in ancestor chain of revision '{target_revision_id}'."
+            )
+        state = json.loads(chain[snap_idx]["snapshot_json"])
+        for rev in chain[snap_idx + 1 :]:
+            payload = _loads(rev["payload_json"], {})
+            delta = payload.get("state_delta")
+            if delta:
+                self._apply_world_state_delta(state, delta)
+        return state
+
+    def _finalize_revision_snapshot_or_delta(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        seq_no: int,
+        snapshot_interval: int,
+        before_state: dict[str, Any] | None,
+        payload_meta: dict[str, Any],
+        force_snapshot: bool = False,
+    ) -> bool:
+        after_state = self._capture_world_state(conn, world_id)
+        take_snapshot = force_snapshot or (seq_no % max(1, snapshot_interval) == 0)
+        final_payload = dict(payload_meta)
+        if before_state is not None and not take_snapshot:
+            final_payload["state_delta"] = self._diff_world_states(
+                before_state, after_state
+            )
+        snapshot_str = _dumps(after_state) if take_snapshot else None
+        conn.execute(
+            "UPDATE revisions SET payload_json = ?, snapshot_json = ? WHERE revision_id = ?",
+            (_dumps(final_payload), snapshot_str, revision_id),
+        )
+        return take_snapshot
+
+    # ------------------------------------------------------------------
+    # FTS5 Synchronization Helpers
+    # ------------------------------------------------------------------
+
+    def _index_memory_fts(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        memory_id: str,
+        owner_entity_id: str,
+        record_type: str,
+        content: str,
+        source_basis: str,
+        tags: list[str],
+    ) -> None:
+        conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
+        conn.execute(
+            """
+            INSERT INTO memories_fts (
+                memory_id, owner_entity_id, record_type, content, source_basis, tags_text
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                memory_id,
+                owner_entity_id,
+                record_type,
+                content,
+                source_basis,
+                " ".join(str(t) for t in tags),
+            ),
+        )
+
+    def _remove_memory_fts(self, conn: sqlite3.Connection, memory_id: str) -> None:
+        conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
+
+    def _index_event_fts(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        event_id: str,
+        revision_id: str,
+        cause_source: str,
+        summary: str,
+        details: Any,
+        location_ref: str,
+    ) -> None:
+        conn.execute("DELETE FROM events_fts WHERE event_id = ?", (event_id,))
+        details_text = _to_text_or_json(details)
+        conn.execute(
+            """
+            INSERT INTO events_fts (
+                event_id, revision_id, cause_source, summary, details_text, location_ref
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (event_id, revision_id, cause_source, summary, details_text, location_ref),
+        )
+
+    def _rebuild_active_fts(self, conn: sqlite3.Connection, world_id: str) -> None:
+        """Rebuild both FTS5 tables strictly from active-branch, active-visibility rows."""
+        conn.execute("DELETE FROM memories_fts;")
+        active_memories = conn.execute(
+            """
+            SELECT m.memory_id, m.owner_entity_id, m.record_type, m.content, m.source_basis, m.tags_json
+            FROM memories_and_knowledge m
+            JOIN revisions r ON r.revision_id = m.created_at_revision
+            WHERE m.world_id = ?
+              AND r.status = 'active'
+              AND m.visibility_status = 'active'
+            """,
+            (world_id,),
+        ).fetchall()
+        for row in active_memories:
+            tags = _loads(row["tags_json"], [])
+            conn.execute(
+                """
+                INSERT INTO memories_fts (
+                    memory_id, owner_entity_id, record_type, content, source_basis, tags_text
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["memory_id"],
+                    row["owner_entity_id"],
+                    row["record_type"],
+                    row["content"],
+                    row["source_basis"],
+                    " ".join(str(t) for t in tags),
+                ),
+            )
+
+        conn.execute("DELETE FROM events_fts;")
+        active_events = conn.execute(
+            """
+            SELECT e.event_id, e.revision_id, e.cause_source, e.summary, e.details_json, e.location_ref
+            FROM sim_events e
+            JOIN revisions r ON r.revision_id = e.revision_id
+            WHERE e.world_id = ?
+              AND r.status = 'active'
+            """,
+            (world_id,),
+        ).fetchall()
+        for row in active_events:
+            conn.execute(
+                """
+                INSERT INTO events_fts (
+                    event_id, revision_id, cause_source, summary, details_text, location_ref
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["event_id"],
+                    row["revision_id"],
+                    row["cause_source"],
+                    row["summary"],
+                    row["details_json"],
+                    row["location_ref"],
+                ),
+            )
+
+    # ------------------------------------------------------------------
+    # Internal Mutation Helpers (always called inside _transaction)
+    # ------------------------------------------------------------------
+
+    def _require_active_entity_exists(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        entity_id: str,
+        role: str,
+    ) -> None:
+        row = conn.execute(
+            "SELECT entity_id, status FROM entities WHERE world_id = ? AND entity_id = ?",
+            (world_id, entity_id),
+        ).fetchone()
+        if row is None or row["status"] == "pruned_by_rollback":
+            raise NotFoundError(
+                f"{role} entity '{entity_id}' does not exist in active world.",
+                details={"entity_id": entity_id, "role": role},
+            )
+
+    def _upsert_entity(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "entity_updates",
+    ) -> str:
+        _validate_dict_keys(data, ENTITY_KEYS, context=context)
+        if data.get("state") is not None and not isinstance(data["state"], dict):
+            raise ValidationError(
+                f"{context} 'state' must be a JSON object (dict).",
+                details={"context": context},
+            )
+        if data.get("state_patch") is not None and not isinstance(data["state_patch"], dict):
+            raise ValidationError(
+                f"{context} 'state_patch' must be a JSON object (dict).",
+                details={"context": context},
+            )
+        parent_identity_id = data.get("parent_identity_id")
+        if parent_identity_id is not None:
+            self._require_active_entity_exists(
+                conn,
+                world_id=world_id,
+                entity_id=str(parent_identity_id),
+                role="parent_identity_id",
+            )
+
+        entity_id = data.get("entity_id") or _new_id("ent")
+        existing = conn.execute(
+            "SELECT * FROM entities WHERE world_id = ? AND entity_id = ?",
+            (world_id, entity_id),
+        ).fetchone()
+        if existing is None:
+            name = data.get("name")
+            if not name:
+                raise ValidationError(
+                    f"Entity '{entity_id}' requires 'name' when created."
+                )
+            state_obj = (
+                data["state"]
+                if data.get("state") is not None
+                else _loads(data.get("state_json"), {})
+            )
+            if data.get("state_patch") is not None:
+                state_obj = {
+                    **(state_obj if isinstance(state_obj, dict) else {}),
+                    **data["state_patch"],
+                }
+            conn.execute(
+                """
+                INSERT INTO entities (
+                    entity_id, world_id, name, entity_kind, parent_identity_id,
+                    status, location_ref, state_json,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entity_id,
+                    world_id,
+                    str(name),
+                    _opt_str(data, "entity_kind", "biological"),
+                    parent_identity_id,
+                    _opt_str(data, "status", "active"),
+                    _opt_str(data, "location_ref", ""),
+                    _dumps(state_obj),
+                    revision_id,
+                    revision_id,
+                    now,
+                    now,
+                ),
+            )
+            return entity_id
+
+        # Update existing (including reviving a pruned_by_rollback placeholder if re-created)
+        cur = dict(existing)
+        was_pruned = cur["status"] == "pruned_by_rollback"
+        has_effective_fields = any(
+            k != "entity_id" and (v is not None or k == "parent_identity_id")
+            for k, v in data.items()
+        )
+        if not was_pruned and not has_effective_fields:
+            raise ValidationError(
+                f"Entity update for '{entity_id}' provides no fields to update. "
+                f"Allowed keys: {sorted(ENTITY_KEYS)}.",
+                details={"entity_id": entity_id, "allowed_keys": sorted(ENTITY_KEYS)},
+            )
+        cur_state = {} if was_pruned else _loads(cur["state_json"], {})
+        if data.get("state") is not None:
+            new_state = data["state"]
+        elif data.get("state_json") is not None:
+            new_state = _loads(data["state_json"], {})
+        else:
+            new_state = cur_state
+        if data.get("state_patch") is not None:
+            if not isinstance(new_state, dict):
+                new_state = {}
+            new_state = {**new_state, **data["state_patch"]}
+
+        conn.execute(
+            """
+            UPDATE entities
+            SET name = ?,
+                entity_kind = ?,
+                parent_identity_id = ?,
+                status = ?,
+                location_ref = ?,
+                state_json = ?,
+                created_at_revision = ?,
+                updated_at_revision = ?,
+                updated_at = ?
+            WHERE world_id = ? AND entity_id = ?
+            """,
+            (
+                _opt_str(data, "name", cur["name"]),
+                _opt_str(data, "entity_kind", cur["entity_kind"]),
+                data["parent_identity_id"]
+                if "parent_identity_id" in data
+                else cur["parent_identity_id"],
+                _opt_str(data, "status", "active" if was_pruned else cur["status"]),
+                _opt_str(data, "location_ref", cur["location_ref"]),
+                _dumps(new_state),
+                revision_id if was_pruned else cur["created_at_revision"],
+                revision_id,
+                now,
+                world_id,
+                entity_id,
+            ),
+        )
+        return entity_id
+
+    def _upsert_rule(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        granted_by_permission_id: str | None = None,
+        allowed_keys: frozenset[str] = RULE_KEYS,
+        context: str = "rule_updates",
+    ) -> str:
+        _validate_dict_keys(data, allowed_keys, context=context)
+        action = _opt_str(data, "action", "upsert").lower()
+        if action not in VALID_RULE_ACTIONS:
+            raise ValidationError(
+                f"Invalid rule action '{action}'. Must be one of {sorted(VALID_RULE_ACTIONS)}.",
+                details={"action": action, "valid_actions": sorted(VALID_RULE_ACTIONS)},
+            )
+        if action == "revoke":
+            rule_id = data.get("rule_id")
+            rule_key = data.get("rule_key")
+            if rule_id:
+                res = conn.execute(
+                    """
+                    UPDATE world_rules
+                    SET status = 'revoked', updated_at_revision = ?, updated_at = ?,
+                        granted_by_permission_id = COALESCE(?, granted_by_permission_id)
+                    WHERE world_id = ? AND rule_id = ?
+                    """,
+                    (revision_id, now, granted_by_permission_id, world_id, rule_id),
+                )
+                if res.rowcount == 0:
+                    raise NotFoundError(f"Rule '{rule_id}' not found for revocation.")
+                return rule_id
+            if rule_key:
+                row = conn.execute(
+                    """
+                    SELECT rule_id FROM world_rules
+                    WHERE world_id = ? AND rule_key = ? AND status = 'active'
+                    ORDER BY rule_version DESC LIMIT 1
+                    """,
+                    (world_id, rule_key),
+                ).fetchone()
+                if row is None:
+                    raise NotFoundError(
+                        f"Active rule with rule_key '{rule_key}' not found for revocation."
+                    )
+                conn.execute(
+                    """
+                    UPDATE world_rules
+                    SET status = 'revoked', updated_at_revision = ?, updated_at = ?,
+                        granted_by_permission_id = COALESCE(?, granted_by_permission_id)
+                    WHERE world_id = ? AND rule_id = ?
+                    """,
+                    (
+                        revision_id,
+                        now,
+                        granted_by_permission_id,
+                        world_id,
+                        row["rule_id"],
+                    ),
+                )
+                return str(row["rule_id"])
+            raise ValidationError("Rule revocation requires 'rule_id' or 'rule_key'.")
+
+        if data.get("scope") is not None and not isinstance(data["scope"], dict):
+            raise ValidationError(
+                f"{context} 'scope' must be a JSON object (dict).",
+                details={"context": context},
+            )
+        rule_kind = _opt_str(data, "rule_kind", "world_law")
+        if rule_kind not in VALID_RULE_KINDS:
+            raise ValidationError(
+                f"Invalid rule_kind '{rule_kind}'. Must be one of {sorted(VALID_RULE_KINDS)}."
+            )
+        status = _opt_str(data, "status", "active")
+        if status not in VALID_RULE_STATUSES:
+            raise ValidationError(
+                f"Invalid rule status '{status}'. Must be one of {sorted(VALID_RULE_STATUSES)}."
+            )
+
+        rule_key = str(data.get("rule_key") or data.get("rule_id") or _new_id("rkey"))
+        # Find active rule with same rule_key or explicit supersedes_rule_id
+        prev_row = None
+        if data.get("supersedes_rule_id"):
+            prev_row = conn.execute(
+                "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
+                (world_id, data["supersedes_rule_id"]),
+            ).fetchone()
+            if prev_row is None:
+                raise NotFoundError(
+                    f"supersedes_rule_id '{data['supersedes_rule_id']}' does not exist.",
+                    details={"supersedes_rule_id": data["supersedes_rule_id"]},
+                )
+        else:
+            prev_row = conn.execute(
+                """
+                SELECT * FROM world_rules
+                WHERE world_id = ? AND rule_key = ? AND status = 'active'
+                ORDER BY rule_version DESC LIMIT 1
+                """,
+                (world_id, rule_key),
+            ).fetchone()
+
+        rule_version = _opt_int(data, "rule_version", 1, context=context)
+        supersedes_id = data.get("supersedes_rule_id")
+        if prev_row is not None and status == "active":
+            if data.get("rule_version") is None:
+                rule_version = int(prev_row["rule_version"]) + 1
+            supersedes_id = prev_row["rule_id"]
+            conn.execute(
+                """
+                UPDATE world_rules
+                SET status = 'superseded', updated_at_revision = ?, updated_at = ?
+                WHERE world_id = ? AND rule_id = ?
+                """,
+                (revision_id, now, world_id, prev_row["rule_id"]),
+            )
+
+        requested_rule_id = data.get("rule_id")
+        if requested_rule_id and prev_row is not None and requested_rule_id == prev_row["rule_id"]:
+            # Avoid primary key collision when caller passes the same rule_id to amend
+            rule_id = f"{requested_rule_id}_v{rule_version}"
+        else:
+            rule_id = requested_rule_id or _new_id("rule")
+
+        title = data.get("title") or (prev_row["title"] if prev_row else rule_key)
+        content = data.get("content")
+        if content is None:
+            if prev_row is not None:
+                content = prev_row["content"]
+            else:
+                raise ValidationError(f"Rule '{rule_key}' requires 'content'.")
+
+        default_priority_tier = (
+            int(prev_row["priority_tier"])
+            if prev_row is not None
+            else (10 if rule_kind == "outchat_premise" else 100)
+        )
+        priority_tier = _opt_int(
+            data, "priority_tier", default_priority_tier, context=context
+        )
+        scope_json = (
+            _to_json_str(data["scope"], {})
+            if data.get("scope") is not None
+            else _to_json_str(
+                data.get("scope_json"),
+                _loads(prev_row["scope_json"], {}) if prev_row else {},
+            )
+        )
+
+        conn.execute(
+            """
+            INSERT INTO world_rules (
+                rule_id, world_id, rule_key, rule_version, priority_tier,
+                rule_kind, title, content, scope_json, status,
+                supersedes_rule_id, granted_by_permission_id,
+                created_at_revision, updated_at_revision, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rule_id,
+                world_id,
+                rule_key,
+                rule_version,
+                priority_tier,
+                rule_kind,
+                str(title),
+                str(content),
+                scope_json,
+                status,
+                supersedes_id,
+                granted_by_permission_id,
+                revision_id,
+                revision_id,
+                now,
+                now,
+            ),
+        )
+        return rule_id
+
+    def _upsert_permission(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "permissions",
+    ) -> str:
+        _validate_dict_keys(data, PERMISSION_KEYS, context=context)
+        action = _opt_str(data, "action", "grant").lower()
+        if action not in VALID_PERMISSION_ACTIONS:
+            raise ValidationError(
+                f"Invalid permission action '{action}'. "
+                f"Must be one of {sorted(VALID_PERMISSION_ACTIONS)}.",
+                details={"action": action, "valid_actions": sorted(VALID_PERMISSION_ACTIONS)},
+            )
+        if action in ("revoke", "expire"):
+            permission_id = data.get("permission_id")
+            if not permission_id:
+                raise ValidationError(
+                    f"Permission '{action}' requires 'permission_id'."
+                )
+            new_status = "revoked" if action == "revoke" else "expired"
+            res = conn.execute(
+                """
+                UPDATE permissions
+                SET status = ?, updated_at_revision = ?, updated_at = ?
+                WHERE world_id = ? AND permission_id = ?
+                """,
+                (new_status, revision_id, now, world_id, permission_id),
+            )
+            if res.rowcount == 0:
+                raise NotFoundError(f"Permission '{permission_id}' not found.")
+            return str(permission_id)
+
+        permission_id = data.get("permission_id") or _new_id("perm")
+        holder_entity_id = data.get("holder_entity_id")
+        if not holder_entity_id:
+            raise ValidationError("Permission requires 'holder_entity_id'.")
+        self._require_active_entity_exists(
+            conn,
+            world_id=world_id,
+            entity_id=str(holder_entity_id),
+            role="holder_entity_id",
+        )
+        effective_layer = _opt_str(data, "effective_layer", "sim_only")
+        if effective_layer not in VALID_PERMISSION_LAYERS:
+            raise ValidationError(
+                f"Invalid effective_layer '{effective_layer}'. Must be one of {sorted(VALID_PERMISSION_LAYERS)}."
+            )
+        status = _opt_str(data, "status", "active")
+        if status not in VALID_PERMISSION_STATUSES:
+            raise ValidationError(
+                f"Invalid permission status '{status}'. Must be one of {sorted(VALID_PERMISSION_STATUSES)}."
+            )
+        target_scope = _opt_str(data, "target_scope", "*")
+        domain_scope = _opt_str(data, "domain_scope", "*")
+        conditions = _to_text_or_json(data.get("conditions", ""))
+        limits = _to_text_or_json(data.get("limits", ""))
+
+        existing = conn.execute(
+            "SELECT * FROM permissions WHERE world_id = ? AND permission_id = ?",
+            (world_id, permission_id),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                """
+                INSERT INTO permissions (
+                    permission_id, world_id, holder_entity_id, target_scope, domain_scope,
+                    conditions, limits, effective_layer, status,
+                    granted_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    permission_id,
+                    world_id,
+                    holder_entity_id,
+                    target_scope,
+                    domain_scope,
+                    conditions,
+                    limits,
+                    effective_layer,
+                    status,
+                    revision_id,
+                    revision_id,
+                    now,
+                    now,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE permissions
+                SET holder_entity_id = ?, target_scope = ?, domain_scope = ?,
+                    conditions = ?, limits = ?, effective_layer = ?, status = ?,
+                    updated_at_revision = ?, updated_at = ?
+                WHERE world_id = ? AND permission_id = ?
+                """,
+                (
+                    holder_entity_id,
+                    target_scope,
+                    domain_scope,
+                    conditions,
+                    limits,
+                    effective_layer,
+                    status,
+                    revision_id,
+                    now,
+                    world_id,
+                    permission_id,
+                ),
+            )
+        return permission_id
+
+    def _upsert_item(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        allowed_keys: frozenset[str] = ITEM_KEYS,
+        context: str = "item_updates",
+    ) -> str:
+        _validate_dict_keys(data, allowed_keys, context=context)
+        if data.get("properties") is not None and not isinstance(data["properties"], dict):
+            raise ValidationError(
+                f"{context} 'properties' must be a JSON object (dict).",
+                details={"context": context},
+            )
+        item_id = data.get("item_id") or _new_id("item")
+        existing = conn.execute(
+            "SELECT * FROM items_and_resources WHERE world_id = ? AND item_id = ?",
+            (world_id, item_id),
+        ).fetchone()
+        if existing is None:
+            name = data.get("name")
+            if not name:
+                raise ValidationError(f"Item '{item_id}' requires 'name' when created.")
+            props = (
+                data["properties"]
+                if data.get("properties") is not None
+                else _loads(data.get("properties_json"), {})
+            )
+            conn.execute(
+                """
+                INSERT INTO items_and_resources (
+                    item_id, world_id, name, item_kind, owner_or_holder,
+                    location_ref, operational_state, quantity,
+                    access_conditions, cost_or_depletion, properties_json,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item_id,
+                    world_id,
+                    str(name),
+                    _opt_str(data, "item_kind", "object"),
+                    data.get("owner_or_holder"),
+                    _opt_str(data, "location_ref", ""),
+                    _opt_str(data, "operational_state", "operational"),
+                    _opt_float(data, "quantity", 1.0, context=context),
+                    _to_text_or_json(data.get("access_conditions", "")),
+                    _to_text_or_json(data.get("cost_or_depletion", "")),
+                    _dumps(props),
+                    revision_id,
+                    revision_id,
+                    now,
+                    now,
+                ),
+            )
+            return item_id
+
+        has_effective_fields = any(
+            k not in ("item_id", "operation") and (v is not None or k == "owner_or_holder")
+            for k, v in data.items()
+        )
+        if not has_effective_fields:
+            raise ValidationError(
+                f"Item update for '{item_id}' provides no fields to update. "
+                f"Allowed keys: {sorted(allowed_keys)}.",
+                details={"item_id": item_id, "allowed_keys": sorted(allowed_keys)},
+            )
+        cur = dict(existing)
+        props = (
+            data["properties"]
+            if data.get("properties") is not None
+            else _loads(data.get("properties_json"), _loads(cur["properties_json"], {}))
+        )
+        conn.execute(
+            """
+            UPDATE items_and_resources
+            SET name = ?,
+                item_kind = ?,
+                owner_or_holder = ?,
+                location_ref = ?,
+                operational_state = ?,
+                quantity = ?,
+                access_conditions = ?,
+                cost_or_depletion = ?,
+                properties_json = ?,
+                updated_at_revision = ?,
+                updated_at = ?
+            WHERE world_id = ? AND item_id = ?
+            """,
+            (
+                _opt_str(data, "name", cur["name"]),
+                _opt_str(data, "item_kind", cur["item_kind"]),
+                data["owner_or_holder"]
+                if "owner_or_holder" in data
+                else cur["owner_or_holder"],
+                _opt_str(data, "location_ref", cur["location_ref"]),
+                _opt_str(data, "operational_state", cur["operational_state"]),
+                _opt_float(data, "quantity", float(cur["quantity"]), context=context),
+                _to_text_or_json(data["access_conditions"])
+                if data.get("access_conditions") is not None
+                else cur["access_conditions"],
+                _to_text_or_json(data["cost_or_depletion"])
+                if data.get("cost_or_depletion") is not None
+                else cur["cost_or_depletion"],
+                _dumps(props),
+                revision_id,
+                now,
+                world_id,
+                item_id,
+            ),
+        )
+        return item_id
+
+    def _consume_or_use_item(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        usage: dict[str, Any],
+        now: str,
+        allowed_keys: frozenset[str] = ITEM_USAGE_KEYS,
+        context: str = "item_usages",
+    ) -> dict[str, Any]:
+        _validate_dict_keys(usage, allowed_keys, context=context)
+        item_id = usage.get("item_id")
+        if not item_id:
+            raise InvalidItemError("Item usage entry is missing 'item_id'.")
+        row = conn.execute(
+            "SELECT * FROM items_and_resources WHERE world_id = ? AND item_id = ?",
+            (world_id, item_id),
+        ).fetchone()
+        if row is None:
+            raise InvalidItemError(
+                f"Cannot use/consume item '{item_id}': item does not exist.",
+                details={"item_id": item_id, "reason": "not_found"},
+            )
+        cur = dict(row)
+        if cur["operational_state"] != "operational":
+            raise InvalidItemError(
+                f"Cannot use/consume item '{item_id}' ({cur['name']}): "
+                f"operational_state is '{cur['operational_state']}' (must be 'operational').",
+                details={
+                    "item_id": item_id,
+                    "name": cur["name"],
+                    "operational_state": cur["operational_state"],
+                    "reason": "not_operational",
+                },
+            )
+        raw_qty = (
+            usage["consume_quantity"]
+            if usage.get("consume_quantity") is not None
+            else usage.get("quantity")
+        )
+        consume_qty = (
+            0.0
+            if raw_qty is None
+            else _opt_float({"consume_quantity": raw_qty}, "consume_quantity", 0.0, context=context)
+        )
+        if consume_qty < 0:
+            raise InvalidItemError(
+                f"consume_quantity for item '{item_id}' cannot be negative.",
+                details={"item_id": item_id, "consume_quantity": consume_qty},
+            )
+        new_qty = float(cur["quantity"]) - consume_qty
+        if consume_qty > 0 and new_qty < -1e-9:
+            raise InvalidItemError(
+                f"Cannot consume {consume_qty} of item '{item_id}' ({cur['name']}): "
+                f"only {cur['quantity']} available.",
+                details={
+                    "item_id": item_id,
+                    "available_quantity": cur["quantity"],
+                    "consume_quantity": consume_qty,
+                    "reason": "insufficient_quantity",
+                },
+            )
+        new_qty = max(0.0, new_qty)
+        if usage.get("new_operational_state"):
+            new_state = str(usage["new_operational_state"])
+        elif consume_qty > 0 and new_qty <= 0.0:
+            new_state = "depleted"
+        else:
+            new_state = cur["operational_state"]
+
+        conn.execute(
+            """
+            UPDATE items_and_resources
+            SET quantity = ?,
+                operational_state = ?,
+                updated_at_revision = ?,
+                updated_at = ?
+            WHERE world_id = ? AND item_id = ?
+            """,
+            (new_qty, new_state, revision_id, now, world_id, item_id),
+        )
+        return {
+            "item_id": item_id,
+            "previous_quantity": cur["quantity"],
+            "new_quantity": new_qty,
+            "operational_state": new_state,
+        }
+
+    def _insert_memory(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "memories",
+    ) -> str:
+        _validate_dict_keys(data, MEMORY_KEYS, context=context)
+        memory_id = data.get("memory_id") or _new_id("mem")
+        owner_entity_id = data.get("owner_entity_id")
+        if not owner_entity_id:
+            raise ValidationError("Memory record requires 'owner_entity_id'.")
+        self._require_active_entity_exists(
+            conn,
+            world_id=world_id,
+            entity_id=str(owner_entity_id),
+            role="owner_entity_id",
+        )
+        record_type = _opt_str(data, "record_type", "memory")
+        if record_type not in VALID_RECORD_TYPES:
+            raise ValidationError(
+                f"Invalid record_type '{record_type}'. Must be one of {sorted(VALID_RECORD_TYPES)}."
+            )
+        epistemic_status = _opt_str(data, "epistemic_status", "confirmed")
+        if epistemic_status not in VALID_EPISTEMIC_STATUSES:
+            raise ValidationError(
+                f"Invalid epistemic_status '{epistemic_status}'. Must be one of {sorted(VALID_EPISTEMIC_STATUSES)}."
+            )
+        content = data.get("content")
+        if not content:
+            raise ValidationError("Memory record requires non-empty 'content'.")
+        source_basis = _opt_str(data, "source_basis", "")
+        raw_tags = data.get("tags")
+        tags = [] if raw_tags is None else raw_tags
+        if not isinstance(tags, list):
+            raise ValidationError("Memory 'tags' must be a list of strings.")
+        visibility_status = _opt_str(data, "visibility_status", "active")
+        if visibility_status not in VALID_MEMORY_VISIBILITIES:
+            raise ValidationError(f"Invalid visibility_status '{visibility_status}'.")
+        raw_paradox = data.get("paradox_visible_to")
+        paradox_list = [] if raw_paradox is None else raw_paradox
+        if not isinstance(paradox_list, list):
+            raise ValidationError("'paradox_visible_to' must be a list of entity IDs.")
+
+        conn.execute(
+            """
+            INSERT INTO memories_and_knowledge (
+                memory_id, world_id, owner_entity_id, record_type, content,
+                epistemic_status, source_basis, tags_json, created_at_revision,
+                visibility_status, paradox_visible_to_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                memory_id,
+                world_id,
+                owner_entity_id,
+                record_type,
+                str(content),
+                epistemic_status,
+                source_basis,
+                _dumps(tags),
+                revision_id,
+                visibility_status,
+                _dumps(paradox_list),
+                now,
+                now,
+            ),
+        )
+        if visibility_status == "active":
+            self._index_memory_fts(
+                conn,
+                memory_id=memory_id,
+                owner_entity_id=owner_entity_id,
+                record_type=record_type,
+                content=str(content),
+                source_basis=source_basis,
+                tags=tags,
+            )
+        return memory_id
+
+    def _upsert_relationship(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "relationships",
+    ) -> str:
+        _validate_dict_keys(data, RELATIONSHIP_KEYS, context=context)
+        if data.get("details") is not None and not isinstance(data["details"], dict):
+            raise ValidationError(
+                f"{context} 'details' must be a JSON object (dict).",
+                details={"context": context},
+            )
+        rel_id = data.get("relationship_id") or _new_id("rel")
+        from_id = data.get("from_entity_id")
+        to_id = data.get("to_entity_id")
+        rel_type = data.get("relation_type")
+        if from_id:
+            self._require_active_entity_exists(
+                conn, world_id=world_id, entity_id=str(from_id), role="from_entity_id"
+            )
+        if to_id:
+            self._require_active_entity_exists(
+                conn, world_id=world_id, entity_id=str(to_id), role="to_entity_id"
+            )
+        existing = conn.execute(
+            "SELECT * FROM relationships WHERE world_id = ? AND relationship_id = ?",
+            (world_id, rel_id),
+        ).fetchone()
+        if existing is None:
+            if not from_id or not to_id or not rel_type:
+                raise ValidationError(
+                    "Relationship requires 'from_entity_id', 'to_entity_id', and 'relation_type'."
+                )
+            details = (
+                data["details"]
+                if data.get("details") is not None
+                else _loads(data.get("details_json"), {})
+            )
+            strength_val = (
+                _opt_float(data, "strength", 0.0, context=context)
+                if data.get("strength") is not None
+                else None
+            )
+            conn.execute(
+                """
+                INSERT INTO relationships (
+                    relationship_id, world_id, from_entity_id, to_entity_id,
+                    relation_type, strength, details_json, status,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rel_id,
+                    world_id,
+                    from_id,
+                    to_id,
+                    str(rel_type),
+                    strength_val,
+                    _dumps(details),
+                    _opt_str(data, "status", "active"),
+                    revision_id,
+                    revision_id,
+                    now,
+                    now,
+                ),
+            )
+            return rel_id
+
+        has_effective_fields = any(
+            k != "relationship_id" and (v is not None or k == "strength")
+            for k, v in data.items()
+        )
+        if not has_effective_fields:
+            raise ValidationError(
+                f"Relationship update for '{rel_id}' provides no fields to update. "
+                f"Allowed keys: {sorted(RELATIONSHIP_KEYS)}.",
+                details={"relationship_id": rel_id, "allowed_keys": sorted(RELATIONSHIP_KEYS)},
+            )
+        cur = dict(existing)
+        details = (
+            data["details"]
+            if data.get("details") is not None
+            else _loads(data.get("details_json"), _loads(cur["details_json"], {}))
+        )
+        if "strength" in data:
+            strength_val = (
+                _opt_float(data, "strength", 0.0, context=context)
+                if data["strength"] is not None
+                else None
+            )
+        else:
+            strength_val = cur["strength"]
+        conn.execute(
+            """
+            UPDATE relationships
+            SET from_entity_id = ?, to_entity_id = ?, relation_type = ?,
+                strength = ?, details_json = ?, status = ?,
+                updated_at_revision = ?, updated_at = ?
+            WHERE world_id = ? AND relationship_id = ?
+            """,
+            (
+                from_id or cur["from_entity_id"],
+                to_id or cur["to_entity_id"],
+                str(rel_type or cur["relation_type"]),
+                strength_val,
+                _dumps(details),
+                _opt_str(data, "status", cur["status"]),
+                revision_id,
+                now,
+                world_id,
+                rel_id,
+            ),
+        )
+        return rel_id
+
+    def _insert_event(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "events",
+    ) -> str:
+        _validate_dict_keys(data, EVENT_KEYS, context=context)
+        if data.get("details") is not None and not isinstance(data["details"], dict):
+            raise ValidationError(
+                f"{context} 'details' must be a JSON object (dict).",
+                details={"context": context},
+            )
+        event_id = data.get("event_id") or _new_id("evt")
+        summary = data.get("summary")
+        if not summary:
+            raise ValidationError("Event requires non-empty 'summary'.")
+        cause_source = _opt_str(data, "cause_source", "sim_action")
+        if cause_source not in VALID_CAUSE_SOURCES:
+            raise ValidationError(
+                f"Invalid cause_source '{cause_source}'. Must be one of {sorted(VALID_CAUSE_SOURCES)}."
+            )
+        details = (
+            data["details"]
+            if data.get("details") is not None
+            else _loads(data.get("details_json"), {})
+        )
+        raw_actors = data.get("actor_entity_ids")
+        actors = [] if raw_actors is None else raw_actors
+        if not isinstance(actors, list):
+            raise ValidationError("Event 'actor_entity_ids' must be a list.")
+        location_ref = _opt_str(data, "location_ref", "")
+        conn.execute(
+            """
+            INSERT INTO sim_events (
+                event_id, world_id, revision_id, event_type, summary,
+                details_json, actor_entity_ids_json, location_ref, cause_source, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event_id,
+                world_id,
+                revision_id,
+                _opt_str(data, "event_type", "action"),
+                str(summary),
+                _dumps(details),
+                _dumps(actors),
+                location_ref,
+                cause_source,
+                now,
+            ),
+        )
+        self._index_event_fts(
+            conn,
+            event_id=event_id,
+            revision_id=revision_id,
+            cause_source=cause_source,
+            summary=str(summary),
+            details=details,
+            location_ref=location_ref,
+        )
+        return event_id
+
+    def _upsert_thread(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        revision_id: str,
+        data: dict[str, Any],
+        now: str,
+        context: str = "thread_updates",
+    ) -> str:
+        _validate_dict_keys(data, THREAD_KEYS, context=context)
+        thread_id = data.get("thread_id") or _new_id("thr")
+        existing = conn.execute(
+            "SELECT * FROM active_threads WHERE world_id = ? AND thread_id = ?",
+            (world_id, thread_id),
+        ).fetchone()
+        if existing is None:
+            thread_kind = _opt_str(data, "thread_kind", "pending_consequence")
+            if thread_kind not in VALID_THREAD_KINDS:
+                raise ValidationError(
+                    f"Invalid thread_kind '{thread_kind}'. Must be one of {sorted(VALID_THREAD_KINDS)}."
+                )
+            title = data.get("title")
+            if not title:
+                raise ValidationError(f"Thread '{thread_id}' requires 'title'.")
+            status = _opt_str(data, "status", "active")
+            if status not in VALID_THREAD_STATUSES:
+                raise ValidationError(f"Invalid thread status '{status}'.")
+            raw_related = data.get("related_entity_ids")
+            related = [] if raw_related is None else raw_related
+            if not isinstance(related, list):
+                raise ValidationError("Thread 'related_entity_ids' must be a list.")
+            conn.execute(
+                """
+                INSERT INTO active_threads (
+                    thread_id, world_id, thread_kind, title, description,
+                    related_entity_ids_json, priority, due_trigger, status,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    thread_id,
+                    world_id,
+                    thread_kind,
+                    str(title),
+                    _opt_str(data, "description", ""),
+                    _dumps(related),
+                    _opt_int(data, "priority", 50, context=context),
+                    _opt_str(data, "due_trigger", ""),
+                    status,
+                    revision_id,
+                    revision_id,
+                    now,
+                    now,
+                ),
+            )
+            return thread_id
+
+        has_effective_fields = any(
+            k != "thread_id" and v is not None for k, v in data.items()
+        )
+        if not has_effective_fields:
+            raise ValidationError(
+                f"Thread update for '{thread_id}' provides no fields to update. "
+                f"Allowed keys: {sorted(THREAD_KEYS)}.",
+                details={"thread_id": thread_id, "allowed_keys": sorted(THREAD_KEYS)},
+            )
+        cur = dict(existing)
+        thread_kind = _opt_str(data, "thread_kind", cur["thread_kind"])
+        if thread_kind not in VALID_THREAD_KINDS:
+            raise ValidationError(f"Invalid thread_kind '{thread_kind}'.")
+        status = _opt_str(data, "status", cur["status"])
+        if status not in VALID_THREAD_STATUSES:
+            raise ValidationError(f"Invalid thread status '{status}'.")
+        if data.get("related_entity_ids") is not None:
+            related = data["related_entity_ids"]
+            if not isinstance(related, list):
+                raise ValidationError("Thread 'related_entity_ids' must be a list.")
+        else:
+            related = _loads(cur["related_entity_ids_json"], [])
+        conn.execute(
+            """
+            UPDATE active_threads
+            SET thread_kind = ?, title = ?, description = ?,
+                related_entity_ids_json = ?, priority = ?, due_trigger = ?,
+                status = ?, updated_at_revision = ?, updated_at = ?
+            WHERE world_id = ? AND thread_id = ?
+            """,
+            (
+                thread_kind,
+                _opt_str(data, "title", cur["title"]),
+                _opt_str(data, "description", cur["description"]),
+                _dumps(related),
+                _opt_int(data, "priority", int(cur["priority"]), context=context),
+                _opt_str(data, "due_trigger", cur["due_trigger"]),
+                status,
+                revision_id,
+                now,
+                world_id,
+                thread_id,
+            ),
+        )
+        return thread_id
+
+    def _append_audit_log(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        command_type: str,
+        revision_id: str | None,
+        target_revision_id: str | None,
+        payload: dict[str, Any],
+        result_summary: str,
+        now: str,
+    ) -> str:
+        audit_id = _new_id("aud")
+        conn.execute(
+            """
+            INSERT INTO outchat_audit_log (
+                audit_id, world_id, command_type, revision_id, target_revision_id,
+                command_payload_json, result_summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                audit_id,
+                world_id,
+                command_type,
+                revision_id,
+                target_revision_id,
+                _dumps(payload),
+                result_summary,
+                now,
+            ),
+        )
+        return audit_id
+
+    # ------------------------------------------------------------------
+    # Guardrail Verification Helpers
+    # ------------------------------------------------------------------
+
+    def _validate_sim_t3_guardrail(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        session: dict[str, Any],
+        actor_entity_id: str | None,
+        executes_outchat_command: bool,
+        outchat_commands: list[dict[str, Any]] | None,
+        events: list[dict[str, Any]] | None,
+        memories: list[dict[str, Any]] | None,
+        rule_updates: list[dict[str, Any]] | None,
+    ) -> None:
+        t3_session_active = (
+            session["mode"] == "possessing" and session["possession_mode"] == "T3"
+        )
+        t3_host_id = session["host_entity_id"] if t3_session_active else None
+
+        # Also inspect explicitly named actor(s) for T3 markers
+        candidate_actors: set[str] = set()
+        if actor_entity_id:
+            candidate_actors.add(actor_entity_id)
+        for ev in events or []:
+            ev_actors = ev.get("actor_entity_ids")
+            if isinstance(ev_actors, list):
+                for aid in ev_actors:
+                    candidate_actors.add(str(aid))
+
+        actor_is_t3 = bool(t3_host_id and (not candidate_actors or t3_host_id in candidate_actors))
+        if not actor_is_t3 and candidate_actors:
+            placeholders = ",".join("?" for _ in candidate_actors)
+            rows = conn.execute(
+                f"SELECT entity_id, state_json FROM entities WHERE world_id = ? AND entity_id IN ({placeholders})",
+                (world_id, *sorted(candidate_actors)),
+            ).fetchall()
+            for r in rows:
+                st = _loads(r["state_json"], {})
+                if isinstance(st, dict) and (
+                    st.get("possession_mode") == "T3" or st.get("t3_implanted") is True
+                ):
+                    actor_is_t3 = True
+                    t3_host_id = t3_host_id or r["entity_id"]
+                    break
+
+        t3_context = t3_session_active or actor_is_t3
+
+        if executes_outchat_command or (outchat_commands and len(outchat_commands) > 0):
+            if t3_context:
+                raise T3GuardrailError(
+                    "Rejected: T3 host cannot execute or record Out-chat commands in Sim-chat.",
+                    details={
+                        "host_entity_id": t3_host_id,
+                        "implanted_meta_cutoff_revision": session.get(
+                            "implanted_meta_cutoff_revision"
+                        ),
+                    },
+                )
+            raise PermissionDeniedError(
+                "Rejected: Out-chat commands cannot be executed through commit_sim_turn; "
+                "use apply_outchat_command instead."
+            )
+
+        if t3_context:
+            for ev in events or []:
+                ev_details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
+                if (
+                    ev.get("cause_source") == "outchat"
+                    or ev.get("event_type") in ("outchat", "outchat_command")
+                    or ev_details.get("executes_outchat_command") is True
+                ):
+                    raise T3GuardrailError(
+                        "Rejected: T3 host cannot record Out-chat command execution events in Sim-chat.",
+                        details={
+                            "host_entity_id": t3_host_id,
+                            "event_summary": ev.get("summary", ""),
+                            "cause_source": ev.get("cause_source"),
+                        },
+                    )
+            for mem in memories or []:
+                tags = mem.get("tags") if isinstance(mem.get("tags"), list) else []
+                source_basis = _opt_str(mem, "source_basis", "").lower()
+                if (
+                    source_basis in ("outchat_command_execution", "outchat_execution")
+                    or "outchat_command" in tags
+                    or mem.get("executes_outchat_command") is True
+                ):
+                    raise T3GuardrailError(
+                        "Rejected: T3 host cannot record execution of Out-chat commands in memory.",
+                        details={"host_entity_id": t3_host_id},
+                    )
+            for ru in rule_updates or []:
+                if ru.get("rule_kind") == "outchat_premise":
+                    raise T3GuardrailError(
+                        "Rejected: T3 host cannot create or alter Out-chat premises in Sim-chat.",
+                        details={"host_entity_id": t3_host_id},
+                    )
+
+    def _validate_sim_rule_permission(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        rule_update: dict[str, Any],
+        turn_permission_id: str | None,
+        turn_actor_entity_id: str | None,
+    ) -> dict[str, Any]:
+        if rule_update.get("rule_kind") == "outchat_premise":
+            raise PermissionDeniedError(
+                "Sim-chat cannot create or modify 'outchat_premise' rules; use apply_outchat_command."
+            )
+        perm_id = rule_update.get("permission_id") or turn_permission_id
+        if not perm_id:
+            raise PermissionDeniedError(
+                "Sim-chat cannot modify world_rules without a valid 'permission_id' "
+                "at effective_layer 'sim_reality_edit_granted'.",
+                details={"rule_key": rule_update.get("rule_key")},
+            )
+        row = conn.execute(
+            "SELECT * FROM permissions WHERE world_id = ? AND permission_id = ?",
+            (world_id, perm_id),
+        ).fetchone()
+        if row is None:
+            raise PermissionDeniedError(
+                f"Permission '{perm_id}' does not exist.",
+                details={"permission_id": perm_id},
+            )
+        perm = dict(row)
+        if perm["status"] != "active":
+            raise PermissionDeniedError(
+                f"Permission '{perm_id}' is not active (status='{perm['status']}').",
+                details={"permission_id": perm_id, "status": perm["status"]},
+            )
+        if perm["effective_layer"] != "sim_reality_edit_granted":
+            raise PermissionDeniedError(
+                f"Permission '{perm_id}' has effective_layer='{perm['effective_layer']}', "
+                "which is not allowed for Sim-chat world_rules edits "
+                "(requires 'sim_reality_edit_granted').",
+                details={
+                    "permission_id": perm_id,
+                    "effective_layer": perm["effective_layer"],
+                },
+            )
+        actor_id = rule_update.get("actor_entity_id") or turn_actor_entity_id
+        if actor_id and perm["holder_entity_id"] != actor_id:
+            raise PermissionDeniedError(
+                f"Permission '{perm_id}' belongs to '{perm['holder_entity_id']}', "
+                f"not actor '{actor_id}'.",
+                details={
+                    "permission_id": perm_id,
+                    "holder_entity_id": perm["holder_entity_id"],
+                    "actor_entity_id": actor_id,
+                },
+            )
+
+        # Target scope check
+        target_scope = str(perm["target_scope"]).strip()
+        rule_key = str(rule_update.get("rule_key") or "")
+        rule_id = str(rule_update.get("rule_id") or "")
+        wildcard_targets = {"*", "all", "global", "world_rules", "rules"}
+        if target_scope not in wildcard_targets:
+            allowed_targets = {t.strip() for t in target_scope.split(",") if t.strip()}
+            candidates = {x for x in (rule_key, f"rule:{rule_key}", rule_id, f"rule:{rule_id}") if x}
+            if not (allowed_targets & candidates):
+                raise PermissionDeniedError(
+                    f"Permission '{perm_id}' target_scope='{target_scope}' does not cover "
+                    f"rule '{rule_key or rule_id}'.",
+                    details={
+                        "permission_id": perm_id,
+                        "target_scope": target_scope,
+                        "rule_key": rule_key,
+                        "rule_id": rule_id,
+                    },
+                )
+
+        # Domain scope check
+        domain_scope = str(perm["domain_scope"]).strip()
+        scope_obj = rule_update.get("scope") if isinstance(rule_update.get("scope"), dict) else {}
+        rule_domain = rule_update.get("domain") or scope_obj.get("domain")
+        if (
+            domain_scope not in {"", "*", "all", "global"}
+            and rule_domain
+            and str(rule_domain) not in {d.strip() for d in domain_scope.split(",") if d.strip()}
+        ):
+            raise PermissionDeniedError(
+                f"Permission '{perm_id}' domain_scope='{domain_scope}' does not cover "
+                f"domain '{rule_domain}'.",
+                details={
+                    "permission_id": perm_id,
+                    "domain_scope": domain_scope,
+                    "domain": rule_domain,
+                },
+            )
+        return perm
+
+    # ------------------------------------------------------------------
+    # Public Core Operations (7 MCP Tool Backends)
+    # ------------------------------------------------------------------
+
+    def init_sim_session(
+        self,
+        *,
+        conversation_id: str,
+        world_name: str = "Untitled World",
+        description: str = "",
+        ontology_schema: dict[str, Any] | None = None,
+        initial_mode: str = "admin",
+        snapshot_interval: int = 5,
+        metadata: dict[str, Any] | None = None,
+        initial_rules: list[dict[str, Any]] | None = None,
+        initial_entities: list[dict[str, Any]] | None = None,
+        initial_items: list[dict[str, Any]] | None = None,
+        initial_threads: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        world_name = "Untitled World" if world_name is None else str(world_name)
+        description = "" if description is None else str(description)
+        if initial_mode not in VALID_INIT_SESSION_MODES:
+            raise ValidationError(
+                f"Invalid initial_mode '{initial_mode}'. Must be one of {sorted(VALID_INIT_SESSION_MODES)} "
+                "(to enter possession mode, call apply_outchat_command with command_type='start_possession' after init).",
+                details={
+                    "initial_mode": initial_mode,
+                    "valid_initial_modes": sorted(VALID_INIT_SESSION_MODES),
+                },
+            )
+        if snapshot_interval < 1:
+            raise ValidationError("snapshot_interval must be >= 1.")
+        if ontology_schema is not None and not isinstance(ontology_schema, dict):
+            raise ValidationError("ontology_schema must be a JSON object (dict).")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValidationError("metadata must be a JSON object (dict).")
+        ent_list = _validate_list_of_dicts(initial_entities, context="initial_entities")
+        rule_list = _validate_list_of_dicts(initial_rules, context="initial_rules")
+        item_list = _validate_list_of_dicts(initial_items, context="initial_items")
+        thread_list = _validate_list_of_dicts(initial_threads, context="initial_threads")
+
+        db_path = self.get_db_path(conversation_id)
+        with self._open_db(conversation_id, must_exist=False) as conn:
+            self._ensure_schema(conn)
+            existing = conn.execute(
+                "SELECT * FROM worlds WHERE conversation_id = ?", (conversation_id,)
+            ).fetchone()
+            if existing is not None:
+                world = dict(existing)
+                session = self._get_session_row(conn, world["world_id"])
+                return {
+                    "created": False,
+                    "db_path": str(db_path),
+                    "conversation_id": conversation_id,
+                    "world_id": world["world_id"],
+                    "active_head_revision_id": world["active_head_revision_id"],
+                    "active_branch_id": world["active_branch_id"],
+                    "world": self._format_world(world),
+                    "user_session_state": self._format_session(session),
+                }
+
+            now = _utc_now()
+            world_id = _new_id("world")
+            with self._transaction(conn):
+                conn.execute(
+                    """
+                    INSERT INTO worlds (
+                        world_id, conversation_id, name, description,
+                        ontology_schema_json, active_head_revision_id,
+                        active_branch_id, snapshot_interval, metadata_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, NULL, 'main', ?, ?, ?, ?)
+                    """,
+                    (
+                        world_id,
+                        conversation_id,
+                        str(world_name),
+                        str(description),
+                        _dumps(ontology_schema or {}),
+                        int(snapshot_interval),
+                        _dumps(metadata or {}),
+                        now,
+                        now,
+                    ),
+                )
+                root_rev_id, root_seq = self._insert_revision(
+                    conn,
+                    world_id=world_id,
+                    parent_revision_id=None,
+                    branch_id="main",
+                    turn_kind="outchat",
+                    summary=f"Initialize world '{world_name}'",
+                    payload={"command_type": "init_sim_session"},
+                    now=now,
+                )
+                conn.execute(
+                    """
+                    INSERT INTO user_session_state (
+                        session_id, world_id, mode, host_entity_id, possession_mode,
+                        linked_at_revision, implanted_meta_cutoff_revision, detached_at_revision,
+                        session_meta_json, updated_at_revision, updated_at
+                    ) VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL, '{}', ?, ?)
+                    """,
+                    (world_id, world_id, initial_mode, root_rev_id, now),
+                )
+
+                created_entities = [
+                    self._upsert_entity(
+                        conn,
+                        world_id=world_id,
+                        revision_id=root_rev_id,
+                        data=e,
+                        now=now,
+                        context="initial_entities",
+                    )
+                    for e in ent_list
+                ]
+                created_rules = [
+                    self._upsert_rule(
+                        conn,
+                        world_id=world_id,
+                        revision_id=root_rev_id,
+                        data=r,
+                        now=now,
+                        context="initial_rules",
+                    )
+                    for r in rule_list
+                ]
+                created_items = [
+                    self._upsert_item(
+                        conn,
+                        world_id=world_id,
+                        revision_id=root_rev_id,
+                        data=it,
+                        now=now,
+                        context="initial_items",
+                    )
+                    for it in item_list
+                ]
+                created_threads = [
+                    self._upsert_thread(
+                        conn,
+                        world_id=world_id,
+                        revision_id=root_rev_id,
+                        data=th,
+                        now=now,
+                        context="initial_threads",
+                    )
+                    for th in thread_list
+                ]
+
+                conn.execute(
+                    "UPDATE worlds SET active_head_revision_id = ?, updated_at = ? WHERE world_id = ?",
+                    (root_rev_id, now, world_id),
+                )
+                self._finalize_revision_snapshot_or_delta(
+                    conn,
+                    world_id=world_id,
+                    revision_id=root_rev_id,
+                    seq_no=root_seq,
+                    snapshot_interval=snapshot_interval,
+                    before_state=None,
+                    payload_meta={
+                        "command_type": "init_sim_session",
+                        "created_entities": created_entities,
+                        "created_rules": created_rules,
+                        "created_items": created_items,
+                        "created_threads": created_threads,
+                    },
+                    force_snapshot=True,
+                )
+                audit_id = self._append_audit_log(
+                    conn,
+                    world_id=world_id,
+                    command_type="init_sim_session",
+                    revision_id=root_rev_id,
+                    target_revision_id=None,
+                    payload={
+                        "world_name": world_name,
+                        "ontology_schema": ontology_schema or {},
+                        "initial_mode": initial_mode,
+                    },
+                    result_summary=f"Initialized world '{world_name}' at revision '{root_rev_id}'.",
+                    now=now,
+                )
+
+            world = self._get_world_row(conn, conversation_id)
+            session = self._get_session_row(conn, world_id)
+            return {
+                "created": True,
+                "db_path": str(db_path),
+                "conversation_id": conversation_id,
+                "world_id": world_id,
+                "active_head_revision_id": root_rev_id,
+                "active_branch_id": "main",
+                "audit_id": audit_id,
+                "world": self._format_world(world),
+                "user_session_state": self._format_session(session),
+            }
+
+    def commit_sim_turn(
+        self,
+        *,
+        conversation_id: str,
+        expected_parent_revision: str,
+        summary: str = "",
+        actor_entity_id: str | None = None,
+        permission_id: str | None = None,
+        executes_outchat_command: bool = False,
+        outchat_commands: list[dict[str, Any]] | None = None,
+        entity_updates: list[dict[str, Any]] | None = None,
+        item_updates: list[dict[str, Any]] | None = None,
+        item_usages: list[dict[str, Any]] | None = None,
+        item_consumptions: list[dict[str, Any]] | None = None,
+        memories: list[dict[str, Any]] | None = None,
+        relationships: list[dict[str, Any]] | None = None,
+        events: list[dict[str, Any]] | None = None,
+        thread_updates: list[dict[str, Any]] | None = None,
+        rule_updates: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        outchat_cmd_list = _validate_list_of_dicts(
+            outchat_commands, context="outchat_commands"
+        )
+        entity_list = _validate_list_of_dicts(entity_updates, context="entity_updates")
+        item_list = _validate_list_of_dicts(item_updates, context="item_updates")
+        usage_list = _validate_list_of_dicts(item_usages, context="item_usages")
+        consumption_list = _validate_list_of_dicts(
+            item_consumptions, context="item_consumptions"
+        )
+        memory_list = _validate_list_of_dicts(memories, context="memories")
+        rel_list = _validate_list_of_dicts(relationships, context="relationships")
+        event_list = _validate_list_of_dicts(events, context="events")
+        thread_list = _validate_list_of_dicts(thread_updates, context="thread_updates")
+        rule_list = _validate_list_of_dicts(rule_updates, context="rule_updates")
+
+        with self._open_db(conversation_id, must_exist=True) as conn:
+            with self._transaction(conn):
+                world = self._get_world_row(conn, conversation_id)
+                world_id = world["world_id"]
+                current_head = world["active_head_revision_id"]
+                if expected_parent_revision != current_head:
+                    raise RevisionConflictError(
+                        f"Expected parent revision '{expected_parent_revision}' does not match "
+                        f"current active_head '{current_head}'.",
+                        details={
+                            "expected_parent_revision": expected_parent_revision,
+                            "active_head_revision_id": current_head,
+                        },
+                    )
+
+                session = self._get_session_row(conn, world_id)
+
+                # Guardrail 1: Strict T3 prohibition on recording/executing Out-chat commands
+                self._validate_sim_t3_guardrail(
+                    conn,
+                    world_id=world_id,
+                    session=session,
+                    actor_entity_id=actor_entity_id,
+                    executes_outchat_command=executes_outchat_command,
+                    outchat_commands=outchat_cmd_list,
+                    events=event_list,
+                    memories=memory_list,
+                    rule_updates=rule_list,
+                )
+
+                # Guardrail 2: Strict permission check for any world_rules modification in Sim-chat
+                validated_rule_perms: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                for ru in rule_list:
+                    perm = self._validate_sim_rule_permission(
+                        conn,
+                        world_id=world_id,
+                        rule_update=ru,
+                        turn_permission_id=permission_id,
+                        turn_actor_entity_id=actor_entity_id,
+                    )
+                    validated_rule_perms.append((ru, perm))
+
+                # Capture pre-commit state for deterministic delta tracking
+                before_state = self._capture_world_state(conn, world_id)
+                now = _utc_now()
+                new_rev_id, new_seq = self._insert_revision(
+                    conn,
+                    world_id=world_id,
+                    parent_revision_id=current_head,
+                    branch_id=world["active_branch_id"],
+                    turn_kind="sim",
+                    summary=summary or "Sim-chat turn commit",
+                    now=now,
+                )
+
+                applied_entities = [
+                    self._upsert_entity(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=e,
+                        now=now,
+                        context="entity_updates",
+                    )
+                    for e in entity_list
+                ]
+
+                # Guardrail 3: Strict item existence & operational_state check on usages/consumptions
+                applied_item_usages: list[dict[str, Any]] = []
+                for usage in usage_list:
+                    applied_item_usages.append(
+                        self._consume_or_use_item(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            usage=usage,
+                            now=now,
+                            allowed_keys=ITEM_USAGE_KEYS,
+                            context="item_usages",
+                        )
+                    )
+                for usage in consumption_list:
+                    applied_item_usages.append(
+                        self._consume_or_use_item(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            usage=usage,
+                            now=now,
+                            allowed_keys=ITEM_USAGE_KEYS,
+                            context="item_consumptions",
+                        )
+                    )
+
+                applied_items: list[str] = []
+                for it in item_list:
+                    raw_op = it.get("operation")
+                    op = str(raw_op).lower() if raw_op is not None else ""
+                    if raw_op is not None and op not in VALID_ITEM_OPERATIONS:
+                        raise ValidationError(
+                            f"Invalid item_updates 'operation' '{raw_op}'. "
+                            f"Must be one of {sorted(VALID_ITEM_OPERATIONS)}.",
+                            details={
+                                "operation": raw_op,
+                                "valid_operations": sorted(VALID_ITEM_OPERATIONS),
+                            },
+                        )
+                    if op == "upsert" and it.get("consume_quantity") is not None:
+                        raise ValidationError(
+                            "Conflicting item_updates fields: 'operation'='upsert' cannot be "
+                            "combined with 'consume_quantity'. Use operation='consume' or 'use' "
+                            "(or pass to 'item_usages').",
+                            details={"operation": op},
+                        )
+                    if op in ("use", "consume") or it.get("consume_quantity") is not None:
+                        res = self._consume_or_use_item(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            usage=it,
+                            now=now,
+                            allowed_keys=ITEM_USAGE_KEYS | {"operation"},
+                            context="item_updates",
+                        )
+                        applied_item_usages.append(res)
+                        applied_items.append(res["item_id"])
+                    else:
+                        applied_items.append(
+                            self._upsert_item(
+                                conn,
+                                world_id=world_id,
+                                revision_id=new_rev_id,
+                                data=it,
+                                now=now,
+                                allowed_keys=ITEM_KEYS | {"operation"},
+                                context="item_updates",
+                            )
+                        )
+
+                applied_rules = [
+                    self._upsert_rule(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=ru,
+                        now=now,
+                        granted_by_permission_id=perm["permission_id"],
+                        allowed_keys=SIM_RULE_UPDATE_KEYS,
+                        context="rule_updates",
+                    )
+                    for ru, perm in validated_rule_perms
+                ]
+
+                applied_relationships = [
+                    self._upsert_relationship(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=r,
+                        now=now,
+                        context="relationships",
+                    )
+                    for r in rel_list
+                ]
+                applied_memories = [
+                    self._insert_memory(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=m,
+                        now=now,
+                        context="memories",
+                    )
+                    for m in memory_list
+                ]
+                applied_events = [
+                    self._insert_event(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=ev,
+                        now=now,
+                        context="events",
+                    )
+                    for ev in event_list
+                ]
+                applied_threads = [
+                    self._upsert_thread(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        data=th,
+                        now=now,
+                        context="thread_updates",
+                    )
+                    for th in thread_list
+                ]
+
+                conn.execute(
+                    "UPDATE worlds SET active_head_revision_id = ?, updated_at = ? WHERE world_id = ?",
+                    (new_rev_id, now, world_id),
+                )
+                took_snapshot = self._finalize_revision_snapshot_or_delta(
+                    conn,
+                    world_id=world_id,
+                    revision_id=new_rev_id,
+                    seq_no=new_seq,
+                    snapshot_interval=int(world["snapshot_interval"]),
+                    before_state=before_state,
+                    payload_meta={
+                        "actor_entity_id": actor_entity_id,
+                        "entity_ids": applied_entities,
+                        "item_ids": applied_items,
+                        "item_usages": applied_item_usages,
+                        "rule_ids": applied_rules,
+                        "relationship_ids": applied_relationships,
+                        "memory_ids": applied_memories,
+                        "event_ids": applied_events,
+                        "thread_ids": applied_threads,
+                    },
+                )
+
+            return {
+                "revision_id": new_rev_id,
+                "parent_revision_id": current_head,
+                "branch_id": world["active_branch_id"],
+                "seq_no": new_seq,
+                "snapshot_taken": took_snapshot,
+                "applied": {
+                    "entities": applied_entities,
+                    "items": applied_items,
+                    "item_usages": applied_item_usages,
+                    "rules": applied_rules,
+                    "relationships": applied_relationships,
+                    "memories": applied_memories,
+                    "events": applied_events,
+                    "threads": applied_threads,
+                },
+            }
+
+    @staticmethod
+    def _extract_outchat_records(
+        payload: dict[str, Any],
+        *,
+        command_type: str,
+        singular_key: str,
+        plural_key: str,
+        flat_allowed_keys: frozenset[str],
+        extra_wrapper_keys: frozenset[str] = frozenset(),
+    ) -> list[dict[str, Any]]:
+        ctx = f"apply_outchat_command('{command_type}').payload"
+        if not payload:
+            raise ValidationError(
+                f"Out-chat command '{command_type}' requires a non-empty payload. "
+                f"Allowed flat keys: {sorted(flat_allowed_keys)} "
+                f"(or wrap under '{singular_key}' / '{plural_key}').",
+                details={
+                    "command_type": command_type,
+                    "allowed_keys": sorted(flat_allowed_keys),
+                    "wrapper_keys": [singular_key, plural_key],
+                },
+            )
+        if singular_key in payload or plural_key in payload:
+            wrapper_allowed = frozenset({singular_key, plural_key}) | extra_wrapper_keys
+            _validate_dict_keys(payload, wrapper_allowed, context=ctx)
+            records: list[dict[str, Any]] = []
+            if plural_key in payload:
+                records.extend(
+                    _validate_list_of_dicts(
+                        payload[plural_key], context=f"{ctx}.{plural_key}"
+                    )
+                )
+            if singular_key in payload:
+                single = payload[singular_key]
+                if not isinstance(single, dict):
+                    raise ValidationError(
+                        f"{ctx}.{singular_key} must be a JSON object (dict), got {type(single).__name__}.",
+                        details={"command_type": command_type},
+                    )
+                records.append(dict(single))
+            if not records:
+                raise ValidationError(
+                    f"Out-chat command '{command_type}' received zero records in '{plural_key}'.",
+                    details={"command_type": command_type},
+                )
+            return records
+
+        _validate_dict_keys(payload, flat_allowed_keys | extra_wrapper_keys, context=ctx)
+        record = {k: v for k, v in payload.items() if k not in extra_wrapper_keys}
+        if not record:
+            raise ValidationError(
+                f"Out-chat command '{command_type}' payload is missing record fields. "
+                f"Allowed keys: {sorted(flat_allowed_keys)}.",
+                details={
+                    "command_type": command_type,
+                    "allowed_keys": sorted(flat_allowed_keys),
+                },
+            )
+        return [record]
+
+    def apply_outchat_command(
+        self,
+        *,
+        conversation_id: str,
+        command_type: str,
+        payload: dict[str, Any] | None = None,
+        expected_parent_revision: str | None = None,
+        summary: str = "",
+    ) -> dict[str, Any]:
+        if not isinstance(command_type, str) or not command_type.strip():
+            raise ValidationError(
+                "Out-chat command requires non-empty 'command_type'. "
+                f"Valid command_type values: {sorted(VALID_OUTCHAT_COMMANDS)}.",
+                details={"valid_command_types": sorted(VALID_OUTCHAT_COMMANDS)},
+            )
+        if command_type not in VALID_OUTCHAT_COMMANDS:
+            raise ValidationError(
+                f"Invalid command_type '{command_type}'. "
+                f"Valid command_type values: {sorted(VALID_OUTCHAT_COMMANDS)}.",
+                details={
+                    "command_type": command_type,
+                    "valid_command_types": sorted(VALID_OUTCHAT_COMMANDS),
+                },
+            )
+        if payload is not None and not isinstance(payload, dict):
+            raise ValidationError(
+                f"Out-chat command '{command_type}' payload must be a JSON object (dict), "
+                f"got {type(payload).__name__}.",
+                details={"command_type": command_type},
+            )
+        payload = copy.deepcopy(payload or {})
+
+        # Pre-parse and strictly validate payload structure per command_type (fail-fast)
+        world_update_payload: dict[str, Any] | None = None
+        entity_list: list[dict[str, Any]] = []
+        rule_list: list[dict[str, Any]] = []
+        perm_list: list[dict[str, Any]] = []
+        item_list: list[dict[str, Any]] = []
+        rel_list: list[dict[str, Any]] = []
+        mem_list: list[dict[str, Any]] = []
+        evt_list: list[dict[str, Any]] = []
+        thr_list: list[dict[str, Any]] = []
+        session_cfg: dict[str, Any] | None = None
+        ctx = f"apply_outchat_command('{command_type}').payload"
+
+        if command_type in ("update_world", "set_world_ontology"):
+            _validate_dict_keys(payload, WORLD_UPDATE_KEYS, context=ctx)
+            if not payload:
+                raise ValidationError(
+                    f"Out-chat command '{command_type}' requires at least one key from "
+                    f"{sorted(WORLD_UPDATE_KEYS)}.",
+                    details={
+                        "command_type": command_type,
+                        "allowed_keys": sorted(WORLD_UPDATE_KEYS),
+                    },
+                )
+            if command_type == "set_world_ontology" and payload.get("ontology_schema") is None:
+                raise ValidationError(
+                    "Out-chat command 'set_world_ontology' requires 'ontology_schema' in payload. "
+                    f"Allowed keys: {sorted(WORLD_UPDATE_KEYS)}.",
+                    details={
+                        "command_type": command_type,
+                        "required_keys": ["ontology_schema"],
+                        "allowed_keys": sorted(WORLD_UPDATE_KEYS),
+                    },
+                )
+            if payload.get("ontology_schema") is not None and not isinstance(payload["ontology_schema"], dict):
+                raise ValidationError(f"{ctx}.ontology_schema must be a JSON object (dict).")
+            if payload.get("metadata") is not None and not isinstance(payload["metadata"], dict):
+                raise ValidationError(f"{ctx}.metadata must be a JSON object (dict).")
+            world_update_payload = payload
+
+        elif command_type in ("create_entity", "upsert_entity", "edit_entity"):
+            entity_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="entity",
+                plural_key="entity_updates",
+                flat_allowed_keys=ENTITY_KEYS,
+            )
+
+        elif command_type in ("upsert_rule", "set_rule", "amend_rule"):
+            rule_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="rule",
+                plural_key="rule_updates",
+                flat_allowed_keys=RULE_KEYS,
+            )
+
+        elif command_type == "revoke_rule":
+            raw_rules = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="rule",
+                plural_key="rule_updates",
+                flat_allowed_keys=REVOKE_RULE_KEYS,
+            )
+            for ru in raw_rules:
+                _validate_dict_keys(ru, REVOKE_RULE_KEYS, context=ctx)
+                if "action" in ru and str(ru["action"]).lower() != "revoke":
+                    raise ValidationError(
+                        "Out-chat command 'revoke_rule' only accepts action='revoke'."
+                    )
+                ru_copy = dict(ru)
+                ru_copy["action"] = "revoke"
+                rule_list.append(ru_copy)
+
+        elif command_type == "set_outchat_premise":
+            raw_rules = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="rule",
+                plural_key="rule_updates",
+                flat_allowed_keys=RULE_KEYS,
+                extra_wrapper_keys=PREMISE_EXTRA_KEYS,
+            )
+            for ru in raw_rules:
+                if ru.get("rule_kind") is not None and str(ru["rule_kind"]) != "outchat_premise":
+                    raise ValidationError(
+                        "Out-chat command 'set_outchat_premise' requires rule_kind='outchat_premise' "
+                        "(or omit 'rule_kind')."
+                    )
+                ru_copy = dict(ru)
+                ru_copy["rule_kind"] = "outchat_premise"
+                rule_list.append(ru_copy)
+            if payload.get("create_thread"):
+                thread_priority = _opt_int(payload, "priority", 10, context=ctx)
+                for primary in rule_list:
+                    thr_list.append(
+                        {
+                            "thread_kind": "outchat_premise",
+                            "title": _opt_str(primary, "title", "Out-chat Premise"),
+                            "description": _opt_str(primary, "content", ""),
+                            "priority": thread_priority,
+                        }
+                    )
+
+        elif command_type == "grant_permission":
+            perm_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="permission",
+                plural_key="permissions",
+                flat_allowed_keys=PERMISSION_KEYS,
+            )
+
+        elif command_type == "revoke_permission":
+            raw_perms = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="permission",
+                plural_key="permissions",
+                flat_allowed_keys=REVOKE_PERMISSION_KEYS,
+            )
+            for pr in raw_perms:
+                _validate_dict_keys(pr, REVOKE_PERMISSION_KEYS, context=ctx)
+                if "action" in pr and str(pr["action"]).lower() != "revoke":
+                    raise ValidationError(
+                        "Out-chat command 'revoke_permission' only accepts action='revoke'."
+                    )
+                pr_copy = dict(pr)
+                pr_copy["action"] = "revoke"
+                perm_list.append(pr_copy)
+
+        elif command_type in ("create_item", "upsert_item", "edit_item"):
+            item_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="item",
+                plural_key="item_updates",
+                flat_allowed_keys=ITEM_KEYS,
+            )
+
+        elif command_type in ("upsert_relationship", "edit_relationship"):
+            rel_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="relationship",
+                plural_key="relationships",
+                flat_allowed_keys=RELATIONSHIP_KEYS,
+            )
+
+        elif command_type == "add_memory":
+            mem_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="memory",
+                plural_key="memories",
+                flat_allowed_keys=MEMORY_KEYS,
+            )
+
+        elif command_type == "record_event":
+            raw_events = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="event",
+                plural_key="events",
+                flat_allowed_keys=EVENT_KEYS,
+            )
+            for ev in raw_events:
+                ev_copy = dict(ev)
+                ev_copy.setdefault("cause_source", "outchat")
+                evt_list.append(ev_copy)
+
+        elif command_type in ("upsert_thread", "add_thread"):
+            thr_list = self._extract_outchat_records(
+                payload,
+                command_type=command_type,
+                singular_key="thread",
+                plural_key="thread_updates",
+                flat_allowed_keys=THREAD_KEYS,
+            )
+
+        elif command_type == "start_possession":
+            _validate_dict_keys(payload, START_POSSESSION_KEYS, context=ctx)
+            host_id = payload.get("host_entity_id")
+            pmode = payload.get("possession_mode")
+            if not host_id or not isinstance(host_id, str):
+                raise ValidationError(
+                    "Out-chat command 'start_possession' requires non-empty 'host_entity_id'. "
+                    f"Allowed keys: {sorted(START_POSSESSION_KEYS)}.",
+                    details={
+                        "command_type": command_type,
+                        "required_keys": ["host_entity_id", "possession_mode"],
+                        "allowed_keys": sorted(START_POSSESSION_KEYS),
+                    },
+                )
+            if pmode not in VALID_POSSESSION_MODES:
+                raise ValidationError(
+                    f"Out-chat command 'start_possession' requires valid 'possession_mode' in "
+                    f"{sorted(VALID_POSSESSION_MODES)}, got {pmode!r}.",
+                    details={
+                        "command_type": command_type,
+                        "possession_mode": pmode,
+                        "valid_possession_modes": sorted(VALID_POSSESSION_MODES),
+                    },
+                )
+            if (
+                "session_meta" in payload
+                and payload["session_meta"] is not None
+                and not isinstance(payload["session_meta"], dict)
+            ):
+                raise ValidationError(f"{ctx}.session_meta must be a JSON object (dict).")
+            session_cfg = {
+                "mode": "possessing",
+                "host_entity_id": host_id,
+                "possession_mode": pmode,
+                "session_meta": payload.get("session_meta"),
+            }
+
+        elif command_type == "detach_possession":
+            _validate_dict_keys(payload, DETACH_POSSESSION_KEYS, context=ctx)
+            if (
+                payload.get("return_mode") is not None
+                and payload.get("mode") is not None
+                and payload["return_mode"] != payload["mode"]
+            ):
+                raise ValidationError(
+                    "Conflicting 'return_mode' and 'mode' in 'detach_possession' payload."
+                )
+            ret_mode = (
+                payload["return_mode"]
+                if payload.get("return_mode") is not None
+                else (payload["mode"] if payload.get("mode") is not None else "observer")
+            )
+            if ret_mode not in VALID_DETACH_RETURN_MODES:
+                raise ValidationError(
+                    f"Invalid return_mode '{ret_mode}' for 'detach_possession'. "
+                    f"Must be one of {sorted(VALID_DETACH_RETURN_MODES)}.",
+                    details={
+                        "return_mode": ret_mode,
+                        "valid_return_modes": sorted(VALID_DETACH_RETURN_MODES),
+                    },
+                )
+            if (
+                "session_meta" in payload
+                and payload["session_meta"] is not None
+                and not isinstance(payload["session_meta"], dict)
+            ):
+                raise ValidationError(f"{ctx}.session_meta must be a JSON object (dict).")
+            session_cfg = {
+                "mode": ret_mode,
+                "host_entity_id": None,
+                "possession_mode": None,
+                "session_meta": payload.get("session_meta"),
+            }
+
+        elif command_type == "set_session_state":
+            if "session_state" in payload:
+                _validate_dict_keys(payload, frozenset({"session_state"}), context=ctx)
+                session_cfg = _validate_dict_keys(
+                    payload["session_state"],
+                    SESSION_STATE_KEYS,
+                    context=f"{ctx}.session_state",
+                )
+            else:
+                session_cfg = _validate_dict_keys(
+                    payload, SESSION_STATE_KEYS, context=ctx
+                )
+            if not session_cfg:
+                raise ValidationError(
+                    "Out-chat command 'set_session_state' requires at least one key from "
+                    f"{sorted(SESSION_STATE_KEYS)}.",
+                    details={
+                        "command_type": command_type,
+                        "allowed_keys": sorted(SESSION_STATE_KEYS),
+                    },
+                )
+            if (
+                "session_meta" in session_cfg
+                and session_cfg["session_meta"] is not None
+                and not isinstance(session_cfg["session_meta"], dict)
+            ):
+                raise ValidationError(f"{ctx}.session_meta must be a JSON object (dict).")
+
+        elif command_type == "batch_update":
+            _validate_dict_keys(payload, BATCH_UPDATE_KEYS, context=ctx)
+            if not payload:
+                raise ValidationError(
+                    "Out-chat command 'batch_update' requires a non-empty payload with one or more keys "
+                    f"from {sorted(BATCH_UPDATE_KEYS)}.",
+                    details={
+                        "command_type": command_type,
+                        "allowed_keys": sorted(BATCH_UPDATE_KEYS),
+                    },
+                )
+            if any(k in payload for k in WORLD_UPDATE_KEYS):
+                if payload.get("ontology_schema") is not None and not isinstance(
+                    payload["ontology_schema"], dict
+                ):
+                    raise ValidationError(f"{ctx}.ontology_schema must be a JSON object (dict).")
+                if payload.get("metadata") is not None and not isinstance(
+                    payload["metadata"], dict
+                ):
+                    raise ValidationError(f"{ctx}.metadata must be a JSON object (dict).")
+                world_update_payload = payload
+            entity_list = _validate_list_of_dicts(
+                payload.get("entity_updates"), context=f"{ctx}.entity_updates"
+            )
+            rule_list = _validate_list_of_dicts(
+                payload.get("rule_updates"), context=f"{ctx}.rule_updates"
+            )
+            perm_list = _validate_list_of_dicts(
+                payload.get("permissions"), context=f"{ctx}.permissions"
+            )
+            item_list = _validate_list_of_dicts(
+                payload.get("item_updates"), context=f"{ctx}.item_updates"
+            )
+            rel_list = _validate_list_of_dicts(
+                payload.get("relationships"), context=f"{ctx}.relationships"
+            )
+            mem_list = _validate_list_of_dicts(
+                payload.get("memories"), context=f"{ctx}.memories"
+            )
+            evt_list = [
+                {
+                    **ev,
+                    "cause_source": (
+                        ev["cause_source"]
+                        if ev.get("cause_source") is not None
+                        else "outchat"
+                    ),
+                }
+                for ev in _validate_list_of_dicts(
+                    payload.get("events"), context=f"{ctx}.events"
+                )
+            ]
+            thr_list = _validate_list_of_dicts(
+                payload.get("thread_updates"), context=f"{ctx}.thread_updates"
+            )
+            if payload.get("session_state") is not None:
+                session_cfg = _validate_dict_keys(
+                    payload["session_state"],
+                    SESSION_STATE_KEYS,
+                    context=f"{ctx}.session_state",
+                )
+                if not session_cfg:
+                    raise ValidationError(
+                        f"{ctx}.session_state requires at least one key from "
+                        f"{sorted(SESSION_STATE_KEYS)}."
+                    )
+                if (
+                    "session_meta" in session_cfg
+                    and session_cfg["session_meta"] is not None
+                    and not isinstance(session_cfg["session_meta"], dict)
+                ):
+                    raise ValidationError(
+                        f"{ctx}.session_state.session_meta must be a JSON object (dict)."
+                    )
+
+        with self._open_db(conversation_id, must_exist=True) as conn:
+            with self._transaction(conn):
+                world = self._get_world_row(conn, conversation_id)
+                world_id = world["world_id"]
+                current_head = world["active_head_revision_id"]
+                if (
+                    expected_parent_revision is not None
+                    and expected_parent_revision != current_head
+                ):
+                    raise RevisionConflictError(
+                        f"Expected parent revision '{expected_parent_revision}' does not match "
+                        f"current active_head '{current_head}'.",
+                        details={
+                            "expected_parent_revision": expected_parent_revision,
+                            "active_head_revision_id": current_head,
+                        },
+                    )
+
+                before_state = self._capture_world_state(conn, world_id)
+                prev_session = self._get_session_row(conn, world_id)
+
+                if command_type == "detach_possession" and prev_session["mode"] != "possessing":
+                    raise ValidationError(
+                        f"Cannot execute 'detach_possession': current session mode is "
+                        f"'{prev_session['mode']}' (not 'possessing'). Use command_type='set_session_state' "
+                        "to switch between 'admin' and 'observer'.",
+                        details={
+                            "command_type": command_type,
+                            "current_mode": prev_session["mode"],
+                        },
+                    )
+
+                # Verify edit_* commands target existing records
+                if command_type == "edit_entity":
+                    for ent in entity_list:
+                        eid = ent.get("entity_id")
+                        if not eid:
+                            raise ValidationError(
+                                "Out-chat command 'edit_entity' requires 'entity_id'."
+                            )
+                        self._require_active_entity_exists(
+                            conn, world_id=world_id, entity_id=str(eid), role="edit_entity"
+                        )
+                elif command_type == "edit_item":
+                    for it in item_list:
+                        iid = it.get("item_id")
+                        if not iid:
+                            raise ValidationError(
+                                "Out-chat command 'edit_item' requires 'item_id'."
+                            )
+                        found = conn.execute(
+                            "SELECT item_id FROM items_and_resources WHERE world_id = ? AND item_id = ?",
+                            (world_id, iid),
+                        ).fetchone()
+                        if found is None:
+                            raise NotFoundError(
+                                f"Cannot edit item '{iid}': item does not exist.",
+                                details={"item_id": iid},
+                            )
+                elif command_type == "edit_relationship":
+                    for rel in rel_list:
+                        rid = rel.get("relationship_id")
+                        if not rid:
+                            raise ValidationError(
+                                "Out-chat command 'edit_relationship' requires 'relationship_id'."
+                            )
+                        found = conn.execute(
+                            "SELECT relationship_id FROM relationships WHERE world_id = ? AND relationship_id = ?",
+                            (world_id, rid),
+                        ).fetchone()
+                        if found is None:
+                            raise NotFoundError(
+                                f"Cannot edit relationship '{rid}': relationship does not exist.",
+                                details={"relationship_id": rid},
+                            )
+
+                now = _utc_now()
+                new_rev_id, new_seq = self._insert_revision(
+                    conn,
+                    world_id=world_id,
+                    parent_revision_id=current_head,
+                    branch_id=world["active_branch_id"],
+                    turn_kind="outchat",
+                    summary=summary or f"Out-chat command: {command_type}",
+                    now=now,
+                )
+
+                applied: dict[str, Any] = {
+                    "entities": [],
+                    "rules": [],
+                    "permissions": [],
+                    "items": [],
+                    "relationships": [],
+                    "memories": [],
+                    "events": [],
+                    "threads": [],
+                    "t4_erased_memory_ids": [],
+                    "t3_cutoff_frozen_revision": None,
+                    "world_updated": False,
+                    "session_updated": False,
+                }
+
+                # 1. World metadata / ontology updates
+                if world_update_payload is not None:
+                    new_name = _opt_str(world_update_payload, "world_name", world["name"])
+                    new_desc = _opt_str(
+                        world_update_payload, "description", world["description"]
+                    )
+                    cur_ont = _loads(world["ontology_schema_json"], {})
+                    new_ont = (
+                        world_update_payload["ontology_schema"]
+                        if world_update_payload.get("ontology_schema") is not None
+                        else cur_ont
+                    )
+                    cur_meta = _loads(world["metadata_json"], {})
+                    new_meta = (
+                        world_update_payload["metadata"]
+                        if world_update_payload.get("metadata") is not None
+                        else cur_meta
+                    )
+                    conn.execute(
+                        """
+                        UPDATE worlds
+                        SET name = ?, description = ?, ontology_schema_json = ?,
+                            metadata_json = ?, updated_at = ?
+                        WHERE world_id = ?
+                        """,
+                        (
+                            new_name,
+                            new_desc,
+                            _dumps(new_ont),
+                            _dumps(new_meta),
+                            now,
+                            world_id,
+                        ),
+                    )
+
+                # 2. Entities (before permissions/session/memories so FK targets exist)
+                for ent in entity_list:
+                    applied["entities"].append(
+                        self._upsert_entity(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=ent,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 3. Rules & Out-chat premises
+                for ru in rule_list:
+                    applied["rules"].append(
+                        self._upsert_rule(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=ru,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 4. Permissions
+                for pr in perm_list:
+                    applied["permissions"].append(
+                        self._upsert_permission(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=pr,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 5. Items & Resources
+                for it in item_list:
+                    applied["items"].append(
+                        self._upsert_item(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=it,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 6. Relationships
+                for rel in rel_list:
+                    applied["relationships"].append(
+                        self._upsert_relationship(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=rel,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 7. Memories
+                for mem in mem_list:
+                    applied["memories"].append(
+                        self._insert_memory(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=mem,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 8. Events
+                for ev in evt_list:
+                    ev_copy = dict(ev)
+                    if ev_copy.get("cause_source") is None:
+                        ev_copy["cause_source"] = "outchat"
+                    applied["events"].append(
+                        self._insert_event(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=ev_copy,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 9. Active threads
+                for th in thr_list:
+                    applied["threads"].append(
+                        self._upsert_thread(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=th,
+                            now=now,
+                            context=ctx,
+                        )
+                    )
+
+                # 10. Session state / Possession transitions (T1/T2/T3/T4)
+                if session_cfg is not None:
+                    new_mode = _opt_str(session_cfg, "mode", prev_session["mode"])
+                    if new_mode not in VALID_SESSION_MODES:
+                        raise ValidationError(
+                            f"Invalid session mode '{new_mode}'. Must be one of {sorted(VALID_SESSION_MODES)}."
+                        )
+                    if new_mode != "possessing" and (
+                        session_cfg.get("host_entity_id") is not None
+                        or session_cfg.get("possession_mode") is not None
+                    ):
+                        raise ValidationError(
+                            "Setting 'host_entity_id' or 'possession_mode' requires mode='possessing' "
+                            "(or use command_type='start_possession').",
+                            details={
+                                "mode": new_mode,
+                                "host_entity_id": session_cfg.get("host_entity_id"),
+                                "possession_mode": session_cfg.get("possession_mode"),
+                            },
+                        )
+                    if new_mode == "possessing":
+                        new_host = session_cfg.get("host_entity_id")
+                        new_pmode = session_cfg.get("possession_mode")
+                        if not new_host:
+                            raise ValidationError(
+                                "Possessing mode requires 'host_entity_id'."
+                            )
+                        self._require_active_entity_exists(
+                            conn,
+                            world_id=world_id,
+                            entity_id=str(new_host),
+                            role="host_entity_id",
+                        )
+                        if new_pmode not in VALID_POSSESSION_MODES:
+                            raise ValidationError(
+                                f"Possessing mode requires valid 'possession_mode' in {sorted(VALID_POSSESSION_MODES)}."
+                            )
+                    else:
+                        new_host = None
+                        new_pmode = None
+
+                    # Check T4 detach: was previously possessing in T4 and now detaching or switching
+                    was_t4 = (
+                        prev_session["mode"] == "possessing"
+                        and prev_session["possession_mode"] == "T4"
+                        and prev_session["host_entity_id"] is not None
+                    )
+                    leaving_t4 = was_t4 and (
+                        new_mode != "possessing"
+                        or new_pmode != "T4"
+                        or new_host != prev_session["host_entity_id"]
+                    )
+                    detached_at_rev = prev_session["detached_at_revision"]
+                    if leaving_t4:
+                        detached_at_rev = new_rev_id
+                        erased_ids = self._apply_t4_detach_memory_erasure(
+                            conn,
+                            world_id=world_id,
+                            host_entity_id=prev_session["host_entity_id"],
+                            linked_at_revision=prev_session["linked_at_revision"],
+                            detached_at_revision=new_rev_id,
+                            now=now,
+                        )
+                        applied["t4_erased_memory_ids"] = erased_ids
+
+                    # Determine linked_at_revision & T3 frozen implanted_meta_cutoff_revision
+                    same_possession = (
+                        prev_session["mode"] == "possessing"
+                        and new_mode == "possessing"
+                        and prev_session["host_entity_id"] == new_host
+                        and prev_session["possession_mode"] == new_pmode
+                    )
+                    if new_mode == "possessing":
+                        linked_at_rev = (
+                            prev_session["linked_at_revision"]
+                            if same_possession
+                            else new_rev_id
+                        )
+                        if new_pmode == "T3":
+                            # Automatically freeze implanted_meta_cutoff_revision on T3 start;
+                            # never advance it while T3 stays linked to the same host.
+                            if same_possession and prev_session["implanted_meta_cutoff_revision"]:
+                                cutoff_rev = prev_session["implanted_meta_cutoff_revision"]
+                            else:
+                                cutoff_rev = new_rev_id
+                            applied["t3_cutoff_frozen_revision"] = cutoff_rev
+                        else:
+                            cutoff_rev = None
+                        if not same_possession:
+                            detached_at_rev = None
+                    else:
+                        linked_at_rev = None
+                        cutoff_rev = None
+                        if prev_session["mode"] == "possessing" and not leaving_t4:
+                            detached_at_rev = new_rev_id
+
+                    cur_meta = _loads(prev_session["session_meta_json"], {})
+                    if isinstance(session_cfg.get("session_meta"), dict):
+                        new_smeta = {**cur_meta, **session_cfg["session_meta"]}
+                    else:
+                        new_smeta = cur_meta
+                    if leaving_t4:
+                        new_smeta["last_t4_detached_host_entity_id"] = prev_session["host_entity_id"]
+                        new_smeta["last_t4_detached_at_revision"] = new_rev_id
+                        new_smeta["last_t4_erased_memory_count"] = len(
+                            applied["t4_erased_memory_ids"]
+                        )
+
+                    conn.execute(
+                        """
+                        UPDATE user_session_state
+                        SET mode = ?,
+                            host_entity_id = ?,
+                            possession_mode = ?,
+                            linked_at_revision = ?,
+                            implanted_meta_cutoff_revision = ?,
+                            detached_at_revision = ?,
+                            session_meta_json = ?,
+                            updated_at_revision = ?,
+                            updated_at = ?
+                        WHERE world_id = ?
+                        """,
+                        (
+                            new_mode,
+                            new_host,
+                            new_pmode,
+                            linked_at_rev,
+                            cutoff_rev,
+                            detached_at_rev,
+                            _dumps(new_smeta),
+                            new_rev_id,
+                            now,
+                            world_id,
+                        ),
+                    )
+
+                # Anti silent no-op guardrail: NEVER create an empty Out-chat revision
+                after_state = self._capture_world_state(conn, world_id)
+                world_changed = before_state["world"] != after_state["world"]
+                session_changed = _strip_volatile_row(
+                    before_state["user_session_state"]
+                ) != _strip_volatile_row(after_state["user_session_state"])
+                applied["world_updated"] = world_changed
+                applied["session_updated"] = session_changed
+
+                has_meaningful_change = (
+                    _has_meaningful_state_change(before_state, after_state)
+                    or bool(applied["memories"])
+                    or bool(applied["events"])
+                )
+                if not has_meaningful_change:
+                    raise ValidationError(
+                        f"Out-chat command '{command_type}' produced no actual state change "
+                        "(empty or identical payload). Refusing to create an empty revision.",
+                        details={
+                            "command_type": command_type,
+                            "payload_keys": sorted(payload.keys()),
+                        },
+                    )
+
+                conn.execute(
+                    "UPDATE worlds SET active_head_revision_id = ?, updated_at = ? WHERE world_id = ?",
+                    (new_rev_id, now, world_id),
+                )
+                took_snapshot = self._finalize_revision_snapshot_or_delta(
+                    conn,
+                    world_id=world_id,
+                    revision_id=new_rev_id,
+                    seq_no=new_seq,
+                    snapshot_interval=int(world["snapshot_interval"]),
+                    before_state=before_state,
+                    payload_meta={
+                        "command_type": command_type,
+                        "applied": applied,
+                    },
+                )
+                result_summary = summary or f"Applied Out-chat command '{command_type}' at revision '{new_rev_id}'."
+                audit_id = self._append_audit_log(
+                    conn,
+                    world_id=world_id,
+                    command_type=command_type,
+                    revision_id=new_rev_id,
+                    target_revision_id=None,
+                    payload={"input": payload, "applied": applied},
+                    result_summary=result_summary,
+                    now=now,
+                )
+                updated_session = self._get_session_row(conn, world_id)
+
+            return {
+                "revision_id": new_rev_id,
+                "parent_revision_id": current_head,
+                "branch_id": world["active_branch_id"],
+                "seq_no": new_seq,
+                "snapshot_taken": took_snapshot,
+                "audit_id": audit_id,
+                "applied": applied,
+                "user_session_state": self._format_session(updated_session),
+            }
+
+    def _apply_t4_detach_memory_erasure(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        host_entity_id: str,
+        linked_at_revision: str | None,
+        detached_at_revision: str,
+        now: str,
+    ) -> list[str]:
+        """Mark all host memories created in linked_at_revision..detached_at_revision as erased_by_T4_detach."""
+        chain = self._get_ancestor_chain(conn, detached_at_revision)
+        in_window: list[str] = []
+        collecting = linked_at_revision is None
+        for rev in chain:
+            if rev["revision_id"] == linked_at_revision:
+                collecting = True
+            if collecting:
+                in_window.append(rev["revision_id"])
+
+        if not in_window:
+            return []
+
+        placeholders = ",".join("?" for _ in in_window)
+        rows = conn.execute(
+            f"""
+            SELECT memory_id
+            FROM memories_and_knowledge
+            WHERE world_id = ?
+              AND owner_entity_id = ?
+              AND visibility_status = 'active'
+              AND created_at_revision IN ({placeholders})
+            """,
+            (world_id, host_entity_id, *in_window),
+        ).fetchall()
+        erased_ids = [str(r["memory_id"]) for r in rows]
+        for mem_id in erased_ids:
+            conn.execute(
+                """
+                UPDATE memories_and_knowledge
+                SET visibility_status = 'erased_by_T4_detach', updated_at = ?
+                WHERE memory_id = ?
+                """,
+                (now, mem_id),
+            )
+            self._remove_memory_fts(conn, mem_id)
+        return erased_ids
+
+    def rollback_to_revision(
+        self,
+        *,
+        conversation_id: str,
+        target_revision_id: str,
+        reason: str = "",
+        paradox_grants: list[str | dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(target_revision_id, str) or not target_revision_id.strip():
+            raise ValidationError("rollback_to_revision requires non-empty 'target_revision_id'.")
+        if paradox_grants is not None and not isinstance(paradox_grants, list):
+            raise ValidationError(
+                f"paradox_grants must be a list, got {type(paradox_grants).__name__}."
+            )
+        with self._open_db(conversation_id, must_exist=True) as conn:
+            with self._transaction(conn):
+                world = self._get_world_row(conn, conversation_id)
+                world_id = world["world_id"]
+                previous_head = world["active_head_revision_id"]
+
+                # Verify target revision belongs to this world
+                target_row = conn.execute(
+                    "SELECT * FROM revisions WHERE world_id = ? AND revision_id = ?",
+                    (world_id, target_revision_id),
+                ).fetchone()
+                if target_row is None:
+                    raise NotFoundError(
+                        f"Target revision '{target_revision_id}' not found in world '{world_id}'.",
+                        details={"target_revision_id": target_revision_id},
+                    )
+
+                target_chain = self._get_ancestor_chain(conn, target_revision_id)
+                target_ancestor_ids = {r["revision_id"] for r in target_chain}
+
+                # Find all currently active revisions that are NOT in target_ancestor_ids
+                active_rows = conn.execute(
+                    "SELECT revision_id FROM revisions WHERE world_id = ? AND status = 'active' ORDER BY seq_no ASC",
+                    (world_id,),
+                ).fetchall()
+                pruned_revision_ids = [
+                    str(r["revision_id"])
+                    for r in active_rows
+                    if r["revision_id"] not in target_ancestor_ids
+                ]
+
+                # Reconstruct exact state at target_revision_id BEFORE altering revision statuses
+                target_state = self._reconstruct_state_at_revision(
+                    conn, target_revision_id
+                )
+
+                now = _utc_now()
+
+                # Update revision statuses
+                for rev_id in pruned_revision_ids:
+                    conn.execute(
+                        "UPDATE revisions SET status = 'pruned_branch' WHERE revision_id = ?",
+                        (rev_id,),
+                    )
+                for rev_id in target_ancestor_ids:
+                    conn.execute(
+                        "UPDATE revisions SET status = 'active' WHERE revision_id = ?",
+                        (rev_id,),
+                    )
+
+                # Mint a fresh branch_id for future commits diverging from target_revision_id
+                branch_count = conn.execute(
+                    "SELECT COUNT(DISTINCT branch_id) AS cnt FROM revisions WHERE world_id = ?",
+                    (world_id,),
+                ).fetchone()["cnt"]
+                new_branch_id = f"branch_{int(branch_count) + 1}_{uuid.uuid4().hex[:6]}"
+
+                # Restore mutable world tables safely under PRAGMA foreign_keys=ON
+                self._restore_world_state(
+                    conn,
+                    world_id=world_id,
+                    target_revision_id=target_revision_id,
+                    new_branch_id=new_branch_id,
+                    target_state=target_state,
+                    pruned_revision_ids=pruned_revision_ids,
+                    now=now,
+                )
+
+                # Apply paradox grants ONLY to newly pruned memories (or explicitly referenced pruned memories)
+                granted_map = self._apply_paradox_grants(
+                    conn,
+                    world_id=world_id,
+                    pruned_revision_ids=pruned_revision_ids,
+                    paradox_grants=paradox_grants or [],
+                    now=now,
+                )
+
+                # Rebuild FTS5 tables strictly from active branch & active visibility rows
+                self._rebuild_active_fts(conn, world_id)
+
+                # Record immutable rollback audit entry (NEVER pruned or deleted)
+                audit_id = self._append_audit_log(
+                    conn,
+                    world_id=world_id,
+                    command_type="rollback",
+                    revision_id=previous_head,
+                    target_revision_id=target_revision_id,
+                    payload={
+                        "previous_head_revision_id": previous_head,
+                        "target_revision_id": target_revision_id,
+                        "new_branch_id": new_branch_id,
+                        "pruned_revision_ids": pruned_revision_ids,
+                        "paradox_grants": paradox_grants or [],
+                        "paradox_granted_memories": granted_map,
+                        "reason": reason,
+                    },
+                    result_summary=(
+                        f"Rolled back active_head from '{previous_head}' to '{target_revision_id}'; "
+                        f"pruned {len(pruned_revision_ids)} revision(s)."
+                    ),
+                    now=now,
+                )
+
+            return {
+                "previous_head_revision_id": previous_head,
+                "active_head_revision_id": target_revision_id,
+                "active_branch_id": new_branch_id,
+                "pruned_revision_ids": pruned_revision_ids,
+                "paradox_granted_memories": granted_map,
+                "audit_id": audit_id,
+            }
+
+    def _restore_world_state(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        target_revision_id: str,
+        new_branch_id: str,
+        target_state: dict[str, Any],
+        pruned_revision_ids: list[str],
+        now: str,
+    ) -> None:
+        # 1. Worlds header
+        w_fields = target_state["world"]
+        conn.execute(
+            """
+            UPDATE worlds
+            SET name = ?, description = ?, ontology_schema_json = ?, metadata_json = ?,
+                active_head_revision_id = ?, active_branch_id = ?, updated_at = ?
+            WHERE world_id = ?
+            """,
+            (
+                w_fields["name"],
+                w_fields["description"],
+                w_fields["ontology_schema_json"],
+                w_fields["metadata_json"],
+                target_revision_id,
+                new_branch_id,
+                now,
+                world_id,
+            ),
+        )
+
+        # 2. Clear dependent FK references to entities before restoring entities
+        conn.execute(
+            "UPDATE user_session_state SET host_entity_id = NULL WHERE world_id = ?",
+            (world_id,),
+        )
+        conn.execute("DELETE FROM relationships WHERE world_id = ?", (world_id,))
+        conn.execute("DELETE FROM permissions WHERE world_id = ?", (world_id,))
+        conn.execute("DELETE FROM items_and_resources WHERE world_id = ?", (world_id,))
+        conn.execute(
+            "UPDATE world_rules SET supersedes_rule_id = NULL WHERE world_id = ?",
+            (world_id,),
+        )
+        conn.execute("DELETE FROM world_rules WHERE world_id = ?", (world_id,))
+
+        # 3. Restore entities (keep FK-referenced pruned-only entities as status='pruned_by_rollback')
+        target_entities: dict[str, dict[str, Any]] = target_state["entities"]
+        referenced_entities = {
+            str(r["owner_entity_id"])
+            for r in conn.execute(
+                "SELECT DISTINCT owner_entity_id FROM memories_and_knowledge WHERE world_id = ?",
+                (world_id,),
+            ).fetchall()
+        }
+        existing_entity_ids = [
+            str(r["entity_id"])
+            for r in conn.execute(
+                "SELECT entity_id FROM entities WHERE world_id = ?", (world_id,)
+            ).fetchall()
+        ]
+        # Clear self-FK parent_identity_id before deleting/updating
+        conn.execute(
+            "UPDATE entities SET parent_identity_id = NULL WHERE world_id = ?",
+            (world_id,),
+        )
+        for eid in existing_entity_ids:
+            if eid not in target_entities:
+                if eid in referenced_entities:
+                    conn.execute(
+                        "UPDATE entities SET status = 'pruned_by_rollback', updated_at = ? WHERE world_id = ? AND entity_id = ?",
+                        (now, world_id, eid),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM entities WHERE world_id = ? AND entity_id = ?",
+                        (world_id, eid),
+                    )
+        # Pass 1: upsert entity rows without parent_identity_id
+        for eid, row in target_entities.items():
+            conn.execute(
+                """
+                INSERT INTO entities (
+                    entity_id, world_id, name, entity_kind, parent_identity_id,
+                    status, location_ref, state_json,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(entity_id) DO UPDATE SET
+                    name = excluded.name,
+                    entity_kind = excluded.entity_kind,
+                    parent_identity_id = NULL,
+                    status = excluded.status,
+                    location_ref = excluded.location_ref,
+                    state_json = excluded.state_json,
+                    created_at_revision = excluded.created_at_revision,
+                    updated_at_revision = excluded.updated_at_revision,
+                    created_at = excluded.created_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    row["entity_id"],
+                    row["world_id"],
+                    row["name"],
+                    row["entity_kind"],
+                    row["status"],
+                    row["location_ref"],
+                    row["state_json"],
+                    row["created_at_revision"],
+                    row["updated_at_revision"],
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+        # Pass 2: restore parent_identity_id
+        for eid, row in target_entities.items():
+            if row.get("parent_identity_id") is not None:
+                conn.execute(
+                    "UPDATE entities SET parent_identity_id = ? WHERE world_id = ? AND entity_id = ?",
+                    (row["parent_identity_id"], world_id, eid),
+                )
+
+        # 4. Restore world_rules (2-pass for supersedes_rule_id self-FK)
+        target_rules: dict[str, dict[str, Any]] = target_state["world_rules"]
+        for row in target_rules.values():
+            conn.execute(
+                """
+                INSERT INTO world_rules (
+                    rule_id, world_id, rule_key, rule_version, priority_tier,
+                    rule_kind, title, content, scope_json, status,
+                    supersedes_rule_id, granted_by_permission_id,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["rule_id"],
+                    row["world_id"],
+                    row["rule_key"],
+                    row["rule_version"],
+                    row["priority_tier"],
+                    row["rule_kind"],
+                    row["title"],
+                    row["content"],
+                    row["scope_json"],
+                    row["status"],
+                    row["granted_by_permission_id"],
+                    row["created_at_revision"],
+                    row["updated_at_revision"],
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+        for row in target_rules.values():
+            if row.get("supersedes_rule_id") is not None:
+                conn.execute(
+                    "UPDATE world_rules SET supersedes_rule_id = ? WHERE world_id = ? AND rule_id = ?",
+                    (row["supersedes_rule_id"], world_id, row["rule_id"]),
+                )
+
+        # 5. Restore permissions, items, relationships
+        for row in target_state["permissions"].values():
+            conn.execute(
+                """
+                INSERT INTO permissions (
+                    permission_id, world_id, holder_entity_id, target_scope, domain_scope,
+                    conditions, limits, effective_layer, status,
+                    granted_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["permission_id"],
+                    row["world_id"],
+                    row["holder_entity_id"],
+                    row["target_scope"],
+                    row["domain_scope"],
+                    row["conditions"],
+                    row["limits"],
+                    row["effective_layer"],
+                    row["status"],
+                    row["granted_at_revision"],
+                    row["updated_at_revision"],
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+        for row in target_state["items_and_resources"].values():
+            conn.execute(
+                """
+                INSERT INTO items_and_resources (
+                    item_id, world_id, name, item_kind, owner_or_holder,
+                    location_ref, operational_state, quantity,
+                    access_conditions, cost_or_depletion, properties_json,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["item_id"],
+                    row["world_id"],
+                    row["name"],
+                    row["item_kind"],
+                    row["owner_or_holder"],
+                    row["location_ref"],
+                    row["operational_state"],
+                    row["quantity"],
+                    row["access_conditions"],
+                    row["cost_or_depletion"],
+                    row["properties_json"],
+                    row["created_at_revision"],
+                    row["updated_at_revision"],
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+        for row in target_state["relationships"].values():
+            conn.execute(
+                """
+                INSERT INTO relationships (
+                    relationship_id, world_id, from_entity_id, to_entity_id,
+                    relation_type, strength, details_json, status,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["relationship_id"],
+                    row["world_id"],
+                    row["from_entity_id"],
+                    row["to_entity_id"],
+                    row["relation_type"],
+                    row["strength"],
+                    row["details_json"],
+                    row["status"],
+                    row["created_at_revision"],
+                    row["updated_at_revision"],
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+
+        # 6. Restore user_session_state
+        sess = target_state["user_session_state"]
+        conn.execute(
+            """
+            UPDATE user_session_state
+            SET mode = ?, host_entity_id = ?, possession_mode = ?,
+                linked_at_revision = ?, implanted_meta_cutoff_revision = ?,
+                detached_at_revision = ?, session_meta_json = ?,
+                updated_at_revision = ?, updated_at = ?
+            WHERE world_id = ?
+            """,
+            (
+                sess["mode"],
+                sess["host_entity_id"],
+                sess["possession_mode"],
+                sess["linked_at_revision"],
+                sess["implanted_meta_cutoff_revision"],
+                sess["detached_at_revision"],
+                sess["session_meta_json"],
+                sess["updated_at_revision"],
+                sess["updated_at"],
+                world_id,
+            ),
+        )
+
+        # 7. Restore active_threads (threads created in pruned revisions become status='pruned')
+        target_threads: dict[str, dict[str, Any]] = target_state["active_threads"]
+        existing_thread_ids = [
+            str(r["thread_id"])
+            for r in conn.execute(
+                "SELECT thread_id FROM active_threads WHERE world_id = ?", (world_id,)
+            ).fetchall()
+        ]
+        for tid in existing_thread_ids:
+            if tid not in target_threads:
+                conn.execute(
+                    "UPDATE active_threads SET status = 'pruned', updated_at = ? WHERE world_id = ? AND thread_id = ?",
+                    (now, world_id, tid),
+                )
+        for row in target_threads.values():
+            conn.execute(
+                """
+                INSERT INTO active_threads (
+                    thread_id, world_id, thread_kind, title, description,
+                    related_entity_ids_json, priority, due_trigger, status,
+                    created_at_revision, updated_at_revision, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id) DO UPDATE SET
+                    thread_kind = excluded.thread_kind,
+                    title = excluded.title,
+                    description = excluded.description,
+                    related_entity_ids_json = excluded.related_entity_ids_json,
+                    priority = excluded.priority,
+                    due_trigger = excluded.due_trigger,
+                    status = excluded.status,
+                    created_at_revision = excluded.created_at_revision,
+                    updated_at_revision = excluded.updated_at_revision,
+                    created_at = excluded.created_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    row["thread_id"],
+                    row["world_id"],
+                    row["thread_kind"],
+                    row["title"],
+                    row["description"],
+                    row["related_entity_ids_json"],
+                    row["priority"],
+                    row["due_trigger"],
+                    row["status"],
+                    row["created_at_revision"],
+                    row["updated_at_revision"],
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+
+        # 8. Restore memory visibilities on active ancestor branch, mark pruned-branch memories
+        for mem_id, vis_info in target_state["memories_visibility"].items():
+            conn.execute(
+                """
+                UPDATE memories_and_knowledge
+                SET visibility_status = ?, paradox_visible_to_json = ?, updated_at = ?
+                WHERE world_id = ? AND memory_id = ?
+                """,
+                (
+                    vis_info["visibility_status"],
+                    vis_info["paradox_visible_to_json"],
+                    now,
+                    world_id,
+                    mem_id,
+                ),
+            )
+
+        if pruned_revision_ids:
+            placeholders = ",".join("?" for _ in pruned_revision_ids)
+            conn.execute(
+                f"""
+                UPDATE memories_and_knowledge
+                SET visibility_status = 'pruned_by_rollback',
+                    paradox_visible_to_json = '[]',
+                    updated_at = ?
+                WHERE world_id = ?
+                  AND created_at_revision IN ({placeholders})
+                """,
+                (now, world_id, *pruned_revision_ids),
+            )
+
+    def _apply_paradox_grants(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        pruned_revision_ids: list[str],
+        paradox_grants: list[str | dict[str, Any]],
+        now: str,
+    ) -> dict[str, list[str]]:
+        """Grant selective paradox read access to pruned memories for designated entities only."""
+        if not paradox_grants:
+            return {}
+
+        granted_by_entity: dict[str, list[str]] = {}
+        for idx, grant in enumerate(paradox_grants):
+            grant_ctx = f"paradox_grants[{idx}]"
+            if isinstance(grant, str):
+                entity_id = grant.strip()
+                if not entity_id:
+                    raise ValidationError(
+                        f"{grant_ctx} string entry must be a non-empty entity_id."
+                    )
+                scope = "own_memories"
+                memory_ids_filter: list[str] | None = None
+                rev_ids_filter: list[str] | None = None
+            elif isinstance(grant, dict):
+                _validate_dict_keys(grant, PARADOX_GRANT_KEYS, context=grant_ctx)
+                entity_id = grant.get("entity_id")
+                if not isinstance(entity_id, str) or not entity_id.strip():
+                    raise ValidationError(
+                        f"{grant_ctx} requires non-empty string 'entity_id'. "
+                        f"Allowed keys: {sorted(PARADOX_GRANT_KEYS)}."
+                    )
+                scope = _opt_str(grant, "scope", "own_memories")
+                if scope not in VALID_PARADOX_SCOPES:
+                    raise ValidationError(
+                        f"Invalid scope '{scope}' in {grant_ctx}. "
+                        "Allowed scopes: ['own_memories', 'all_pruned'].",
+                        details={
+                            "scope": scope,
+                            "allowed_scopes": ["own_memories", "all_pruned"],
+                        },
+                    )
+                memory_ids_filter = grant.get("memory_ids")
+                if memory_ids_filter is not None:
+                    if not isinstance(memory_ids_filter, list) or not all(
+                        isinstance(m, str) and m.strip() for m in memory_ids_filter
+                    ):
+                        raise ValidationError(
+                            f"{grant_ctx}.memory_ids must be a list of non-empty memory_id strings."
+                        )
+                rev_ids_filter = grant.get("revision_ids")
+                if rev_ids_filter is not None:
+                    if not isinstance(rev_ids_filter, list) or not all(
+                        isinstance(r, str) and r.strip() for r in rev_ids_filter
+                    ):
+                        raise ValidationError(
+                            f"{grant_ctx}.revision_ids must be a list of non-empty revision_id strings."
+                        )
+            else:
+                raise ValidationError(
+                    f"{grant_ctx} must be an entity_id string or a JSON object with keys "
+                    f"{sorted(PARADOX_GRANT_KEYS)}."
+                )
+
+            # Verify entity exists in active world
+            ent = conn.execute(
+                "SELECT entity_id, status FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, entity_id),
+            ).fetchone()
+            if ent is None or ent["status"] == "pruned_by_rollback":
+                raise NotFoundError(
+                    f"Paradox grant target entity '{entity_id}' does not exist in active world.",
+                    details={"entity_id": entity_id},
+                )
+
+            target_revs = rev_ids_filter if rev_ids_filter is not None else pruned_revision_ids
+            if memory_ids_filter is not None:
+                if not memory_ids_filter:
+                    continue
+                ph = ",".join("?" for _ in memory_ids_filter)
+                rows = conn.execute(
+                    f"""
+                    SELECT memory_id, paradox_visible_to_json
+                    FROM memories_and_knowledge
+                    WHERE world_id = ?
+                      AND visibility_status = 'pruned_by_rollback'
+                      AND memory_id IN ({ph})
+                    """,
+                    (world_id, *memory_ids_filter),
+                ).fetchall()
+            else:
+                if not target_revs:
+                    continue
+                ph = ",".join("?" for _ in target_revs)
+                if scope in ("all_pruned", "all_pruned_memories", "branch"):
+                    rows = conn.execute(
+                        f"""
+                        SELECT memory_id, paradox_visible_to_json
+                        FROM memories_and_knowledge
+                        WHERE world_id = ?
+                          AND visibility_status = 'pruned_by_rollback'
+                          AND created_at_revision IN ({ph})
+                        """,
+                        (world_id, *target_revs),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"""
+                        SELECT memory_id, paradox_visible_to_json
+                        FROM memories_and_knowledge
+                        WHERE world_id = ?
+                          AND visibility_status = 'pruned_by_rollback'
+                          AND owner_entity_id = ?
+                          AND created_at_revision IN ({ph})
+                        """,
+                        (world_id, entity_id, *target_revs),
+                    ).fetchall()
+
+            granted_ids = granted_by_entity.setdefault(entity_id, [])
+            for row in rows:
+                mem_id = str(row["memory_id"])
+                vis_list = _loads(row["paradox_visible_to_json"], [])
+                if entity_id not in vis_list:
+                    vis_list.append(entity_id)
+                    conn.execute(
+                        """
+                        UPDATE memories_and_knowledge
+                        SET paradox_visible_to_json = ?, updated_at = ?
+                        WHERE memory_id = ?
+                        """,
+                        (_dumps(vis_list), now, mem_id),
+                    )
+                if mem_id not in granted_ids:
+                    granted_ids.append(mem_id)
+        return granted_by_entity
+
+    def _get_t3_cutoff_context(
+        self, conn: sqlite3.Connection, session: dict[str, Any]
+    ) -> tuple[str | None, int | None]:
+        if (
+            session["mode"] == "possessing"
+            and session["possession_mode"] == "T3"
+            and session["host_entity_id"]
+            and session["implanted_meta_cutoff_revision"]
+        ):
+            c_row = conn.execute(
+                "SELECT seq_no FROM revisions WHERE revision_id = ?",
+                (session["implanted_meta_cutoff_revision"],),
+            ).fetchone()
+            if c_row is not None:
+                return str(session["host_entity_id"]), int(c_row["seq_no"])
+        return None, None
+
+    @staticmethod
+    def _is_t3_hidden_meta_memory(
+        row: dict[str, Any],
+        *,
+        t3_host_id: str | None,
+        t3_cutoff_seq: int | None,
+    ) -> bool:
+        if t3_host_id is None or t3_cutoff_seq is None:
+            return False
+        if row["owner_entity_id"] != t3_host_id:
+            return False
+        tags = _loads(row["tags_json"], [])
+        src = str(row["source_basis"] or "").lower()
+        is_meta = src.startswith("outchat") or (
+            isinstance(tags, list) and "meta" in tags
+        )
+        if not is_meta:
+            return False
+        rev_seq = row.get("revision_seq_no")
+        return rev_seq is not None and int(rev_seq) > t3_cutoff_seq
+
+    def load_turn_context(
+        self,
+        *,
+        conversation_id: str,
+        active_entity_ids: list[str] | None = None,
+        recent_events_limit: int = 20,
+        include_inactive_rules: bool = False,
+    ) -> dict[str, Any]:
+        if active_entity_ids is not None:
+            if not isinstance(active_entity_ids, list) or not all(
+                isinstance(e, str) for e in active_entity_ids
+            ):
+                raise ValidationError(
+                    "active_entity_ids must be a list of entity_id strings."
+                )
+        with self._open_db(conversation_id, must_exist=True) as conn:
+            world = self._get_world_row(conn, conversation_id)
+            world_id = world["world_id"]
+            session = self._get_session_row(conn, world_id)
+
+            # Determine active entities strictly from non-pruned entities
+            if active_entity_ids is not None:
+                if active_entity_ids:
+                    ph = ",".join("?" for _ in active_entity_ids)
+                    ent_rows = conn.execute(
+                        f"""
+                        SELECT * FROM entities
+                        WHERE world_id = ?
+                          AND status != 'pruned_by_rollback'
+                          AND entity_id IN ({ph})
+                        ORDER BY entity_id
+                        """,
+                        (world_id, *active_entity_ids),
+                    ).fetchall()
+                else:
+                    ent_rows = []
+            else:
+                ent_rows = conn.execute(
+                    """
+                    SELECT * FROM entities
+                    WHERE world_id = ? AND status != 'pruned_by_rollback'
+                    ORDER BY entity_id
+                    """,
+                    (world_id,),
+                ).fetchall()
+
+            entities = [self._format_entity(dict(r)) for r in ent_rows]
+            selected_entity_ids = [e["entity_id"] for e in entities]
+
+            # Cutoff seq_no for T3 host meta-memory isolation
+            t3_host_id, t3_cutoff_seq = self._get_t3_cutoff_context(conn, session)
+
+            # Strict per-owner memory loading on active branch ONLY
+            memories_by_entity: dict[str, list[dict[str, Any]]] = {}
+            paradox_memories_by_entity: dict[str, list[dict[str, Any]]] = {}
+            t4_erased_counts: dict[str, int] = {}
+
+            # Fetch all pruned_by_rollback memories once to check paradox_visible_to_json accurately
+            pruned_mem_rows = conn.execute(
+                """
+                SELECT * FROM memories_and_knowledge
+                WHERE world_id = ? AND visibility_status = 'pruned_by_rollback'
+                ORDER BY created_at ASC
+                """,
+                (world_id,),
+            ).fetchall()
+
+            for eid in selected_entity_ids:
+                # 1. Active memories strictly belonging to owner_entity_id == eid on active revisions
+                m_rows = conn.execute(
+                    """
+                    SELECT m.*, r.seq_no AS revision_seq_no
+                    FROM memories_and_knowledge m
+                    JOIN revisions r ON r.revision_id = m.created_at_revision
+                    WHERE m.world_id = ?
+                      AND m.owner_entity_id = ?
+                      AND m.visibility_status = 'active'
+                      AND r.status = 'active'
+                    ORDER BY r.seq_no ASC, m.created_at ASC
+                    """,
+                    (world_id, eid),
+                ).fetchall()
+
+                filtered_mems: list[dict[str, Any]] = []
+                for mr in m_rows:
+                    md = dict(mr)
+                    # Enforce T3 meta-memory freeze beyond implanted_meta_cutoff_revision
+                    if self._is_t3_hidden_meta_memory(
+                        md, t3_host_id=t3_host_id, t3_cutoff_seq=t3_cutoff_seq
+                    ):
+                        continue
+                    filtered_mems.append(self._format_memory(md))
+                memories_by_entity[eid] = filtered_mems
+
+                # 2. Paradox memories ONLY if eid is explicitly present in paradox_visible_to_json
+                p_list: list[dict[str, Any]] = []
+                for pm in pruned_mem_rows:
+                    vis_to = _loads(pm["paradox_visible_to_json"], [])
+                    if eid in vis_to:
+                        formatted_pm = self._format_memory(dict(pm))
+                        formatted_pm["is_paradox_memory"] = True
+                        p_list.append(formatted_pm)
+                paradox_memories_by_entity[eid] = p_list
+
+                # 3. Check if entity has erased_by_T4_detach memories (for rule alerts only, NOT leaking content)
+                cnt = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM memories_and_knowledge
+                    WHERE world_id = ? AND owner_entity_id = ? AND visibility_status = 'erased_by_T4_detach'
+                    """,
+                    (world_id, eid),
+                ).fetchone()["cnt"]
+                if int(cnt) > 0:
+                    t4_erased_counts[eid] = int(cnt)
+
+            # Items relevant to selected entities or their locations
+            if active_entity_ids is not None:
+                if selected_entity_ids:
+                    locations = sorted(
+                        {e["location_ref"] for e in entities if e["location_ref"]}
+                    )
+                    ent_ph = ",".join("?" for _ in selected_entity_ids)
+                    if locations:
+                        loc_ph = ",".join("?" for _ in locations)
+                        item_rows = conn.execute(
+                            f"""
+                            SELECT * FROM items_and_resources
+                            WHERE world_id = ?
+                              AND (owner_or_holder IN ({ent_ph}) OR location_ref IN ({loc_ph}))
+                            ORDER BY item_id
+                            """,
+                            (world_id, *selected_entity_ids, *locations),
+                        ).fetchall()
+                    else:
+                        item_rows = conn.execute(
+                            f"""
+                            SELECT * FROM items_and_resources
+                            WHERE world_id = ? AND owner_or_holder IN ({ent_ph})
+                            ORDER BY item_id
+                            """,
+                            (world_id, *selected_entity_ids),
+                        ).fetchall()
+                else:
+                    item_rows = []
+            else:
+                item_rows = conn.execute(
+                    "SELECT * FROM items_and_resources WHERE world_id = ? ORDER BY item_id",
+                    (world_id,),
+                ).fetchall()
+            items = [self._format_item(dict(r)) for r in item_rows]
+
+            # Relationships involving selected entities
+            if active_entity_ids is not None:
+                if selected_entity_ids:
+                    ph = ",".join("?" for _ in selected_entity_ids)
+                    rel_rows = conn.execute(
+                        f"""
+                        SELECT * FROM relationships
+                        WHERE world_id = ? AND status = 'active'
+                          AND (from_entity_id IN ({ph}) OR to_entity_id IN ({ph}))
+                        ORDER BY relationship_id
+                        """,
+                        (world_id, *selected_entity_ids, *selected_entity_ids),
+                    ).fetchall()
+                else:
+                    rel_rows = []
+            else:
+                rel_rows = conn.execute(
+                    "SELECT * FROM relationships WHERE world_id = ? AND status = 'active' ORDER BY relationship_id",
+                    (world_id,),
+                ).fetchall()
+            relationships = [self._format_relationship(dict(r)) for r in rel_rows]
+
+            # Active permissions for selected entities
+            if active_entity_ids is not None:
+                if selected_entity_ids:
+                    ph = ",".join("?" for _ in selected_entity_ids)
+                    perm_rows = conn.execute(
+                        f"""
+                        SELECT * FROM permissions
+                        WHERE world_id = ? AND status = 'active' AND holder_entity_id IN ({ph})
+                        ORDER BY permission_id
+                        """,
+                        (world_id, *selected_entity_ids),
+                    ).fetchall()
+                else:
+                    perm_rows = []
+            else:
+                perm_rows = conn.execute(
+                    "SELECT * FROM permissions WHERE world_id = ? AND status = 'active' ORDER BY permission_id",
+                    (world_id,),
+                ).fetchall()
+            permissions = [dict(r) for r in perm_rows]
+
+            # World rules
+            if include_inactive_rules:
+                rule_rows = conn.execute(
+                    "SELECT * FROM world_rules WHERE world_id = ? ORDER BY priority_tier ASC, rule_version DESC",
+                    (world_id,),
+                ).fetchall()
+            else:
+                rule_rows = conn.execute(
+                    "SELECT * FROM world_rules WHERE world_id = ? AND status = 'active' ORDER BY priority_tier ASC, rule_version DESC",
+                    (world_id,),
+                ).fetchall()
+            rules = [self._format_rule(dict(r)) for r in rule_rows]
+
+            # Active threads
+            thread_rows = conn.execute(
+                """
+                SELECT * FROM active_threads
+                WHERE world_id = ? AND status = 'active'
+                ORDER BY priority ASC, created_at ASC
+                """,
+                (world_id,),
+            ).fetchall()
+            active_threads = [self._format_thread(dict(r)) for r in thread_rows]
+
+            # Recent active-branch events ONLY
+            event_rows = conn.execute(
+                """
+                SELECT e.*, r.seq_no AS revision_seq_no
+                FROM sim_events e
+                JOIN revisions r ON r.revision_id = e.revision_id
+                WHERE e.world_id = ? AND r.status = 'active'
+                ORDER BY r.seq_no DESC, e.created_at DESC
+                LIMIT ?
+                """,
+                (world_id, max(0, int(recent_events_limit))),
+            ).fetchall()
+            recent_events = [self._format_event(dict(r)) for r in reversed(event_rows)]
+
+            # Build automatic active_rule_alerts
+            active_rule_alerts = self._build_active_rule_alerts(
+                world=world,
+                session=session,
+                entities=entities,
+                rules=rules,
+                active_threads=active_threads,
+                permissions=permissions,
+                paradox_memories_by_entity=paradox_memories_by_entity,
+                t4_erased_counts=t4_erased_counts,
+            )
+
+            return {
+                "conversation_id": conversation_id,
+                "world": self._format_world(world),
+                "active_head_revision_id": world["active_head_revision_id"],
+                "active_branch_id": world["active_branch_id"],
+                "user_session_state": self._format_session(session),
+                "world_rules": rules,
+                "entities": entities,
+                "memories_by_entity": memories_by_entity,
+                "paradox_memories_by_entity": paradox_memories_by_entity,
+                "items_and_resources": items,
+                "relationships": relationships,
+                "permissions": permissions,
+                "recent_events": recent_events,
+                "active_threads": active_threads,
+                "active_rule_alerts": active_rule_alerts,
+            }
+
+    def _build_active_rule_alerts(
+        self,
+        *,
+        world: dict[str, Any],
+        session: dict[str, Any],
+        entities: list[dict[str, Any]],
+        rules: list[dict[str, Any]],
+        active_threads: list[dict[str, Any]],
+        permissions: list[dict[str, Any]],
+        paradox_memories_by_entity: dict[str, list[dict[str, Any]]],
+        t4_erased_counts: dict[str, int],
+    ) -> list[dict[str, Any]]:
+        alerts: list[dict[str, Any]] = []
+
+        # 1. T3 alert
+        t3_entities = [
+            e["entity_id"]
+            for e in entities
+            if isinstance(e.get("state"), dict)
+            and (e["state"].get("possession_mode") == "T3" or e["state"].get("t3_implanted") is True)
+        ]
+        if (
+            session["mode"] == "possessing" and session["possession_mode"] == "T3"
+        ) or t3_entities:
+            alerts.append(
+                {
+                    "code": "T3_HOST_ACTIVE",
+                    "severity": "critical",
+                    "message": (
+                        "T3 possession/entity detected: meta-memory is frozen at "
+                        "implanted_meta_cutoff_revision and host is strictly forbidden from "
+                        "executing or recording Out-chat commands."
+                    ),
+                    "refs": {
+                        "host_entity_id": session.get("host_entity_id"),
+                        "implanted_meta_cutoff_revision": session.get(
+                            "implanted_meta_cutoff_revision"
+                        ),
+                        "flagged_entity_ids": t3_entities,
+                    },
+                }
+            )
+
+        # 2. T4 alert (active possession or memory gap from previous T4 detach)
+        t4_entities = [
+            e["entity_id"]
+            for e in entities
+            if isinstance(e.get("state"), dict)
+            and e["state"].get("possession_mode") == "T4"
+        ]
+        if (
+            session["mode"] == "possessing" and session["possession_mode"] == "T4"
+        ) or t4_entities:
+            alerts.append(
+                {
+                    "code": "T4_POSSESSION_ACTIVE",
+                    "severity": "high",
+                    "message": (
+                        "T4 possession active: detaching will erase all host memories created "
+                        "since linked_at_revision while preserving physical items and consequences."
+                    ),
+                    "refs": {
+                        "host_entity_id": session.get("host_entity_id"),
+                        "linked_at_revision": session.get("linked_at_revision"),
+                        "flagged_entity_ids": t4_entities,
+                    },
+                }
+            )
+        if t4_erased_counts:
+            alerts.append(
+                {
+                    "code": "T4_DETACH_MEMORY_GAP",
+                    "severity": "high",
+                    "message": (
+                        "One or more active entities have memories marked 'erased_by_T4_detach'. "
+                        "They do not remember actions from the erased T4 possession window, "
+                        "even though physical consequences and items persist."
+                    ),
+                    "refs": {"erased_memory_counts_by_entity": t4_erased_counts},
+                }
+            )
+
+        # 3. Out-chat premise alert
+        premise_rules = [
+            {"rule_id": r["rule_id"], "rule_key": r["rule_key"], "title": r["title"]}
+            for r in rules
+            if r["status"] == "active" and r["rule_kind"] == "outchat_premise"
+        ]
+        premise_threads = [
+            {"thread_id": t["thread_id"], "title": t["title"]}
+            for t in active_threads
+            if t["status"] == "active" and t["thread_kind"] == "outchat_premise"
+        ]
+        if premise_rules or premise_threads:
+            alerts.append(
+                {
+                    "code": "OUTCHAT_PREMISE_ACTIVE",
+                    "severity": "high",
+                    "message": (
+                        "Active Out-chat premise(s) present: treat them as authoritative "
+                        "top-tier world premises unless revoked via Out-chat."
+                    ),
+                    "refs": {
+                        "premise_rules": premise_rules,
+                        "premise_threads": premise_threads,
+                    },
+                }
+            )
+
+        # 4. Non-linear / non-standard ontology alert
+        ontology = _loads(world["ontology_schema_json"], {})
+        nonstandard_reasons = self._detect_nonstandard_ontology(ontology)
+        if nonstandard_reasons:
+            alerts.append(
+                {
+                    "code": "NONLINEAR_WORLD_ONTOLOGY",
+                    "severity": "medium",
+                    "message": (
+                        "Non-linear or non-standard world ontology detected: respect custom "
+                        "space/time/causality/identity schema rules."
+                    ),
+                    "refs": {
+                        "triggers": nonstandard_reasons,
+                        "ontology_schema": ontology,
+                    },
+                }
+            )
+
+        # 5. Paradox memory holder alert
+        paradox_holders = {
+            eid: [m["memory_id"] for m in mems]
+            for eid, mems in paradox_memories_by_entity.items()
+            if mems
+        }
+        if paradox_holders:
+            alerts.append(
+                {
+                    "code": "PARADOX_MEMORY_ACTIVE",
+                    "severity": "medium",
+                    "message": (
+                        "Authorized paradox memories from a pruned rollback branch are visible "
+                        "ONLY to the designated entity/entities."
+                    ),
+                    "refs": {"paradox_memories_by_entity": paradox_holders},
+                }
+            )
+
+        # 6. Sim reality-edit permission alert
+        reality_perms = [
+            {
+                "permission_id": p["permission_id"],
+                "holder_entity_id": p["holder_entity_id"],
+                "target_scope": p["target_scope"],
+                "domain_scope": p["domain_scope"],
+            }
+            for p in permissions
+            if p["effective_layer"] == "sim_reality_edit_granted"
+        ]
+        if reality_perms:
+            alerts.append(
+                {
+                    "code": "SIM_REALITY_EDIT_PERMISSION_ACTIVE",
+                    "severity": "info",
+                    "message": (
+                        "Active entity holds 'sim_reality_edit_granted' permission to modify "
+                        "scoped world_rules during Sim-chat."
+                    ),
+                    "refs": {"permissions": reality_perms},
+                }
+            )
+
+        return alerts
+
+    @staticmethod
+    def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
+        if not isinstance(ontology, dict) or not ontology:
+            return []
+        triggers: list[str] = []
+        if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
+            triggers.append("nonlinear=true")
+        standard_defaults = {
+            "time_model": {"linear", "standard", "classical", ""},
+            "causality_model": {"linear", "standard", "deterministic", "classical", ""},
+            "space_model": {"euclidean", "standard", "3d", "classical", ""},
+            "identity_model": {"singular", "standard", "unified", ""},
+        }
+        for key, std_vals in standard_defaults.items():
+            val = ontology.get(key)
+            if isinstance(val, str) and val.strip().lower() not in std_vals:
+                triggers.append(f"{key}={val}")
+            elif isinstance(val, (dict, list)) and val:
+                triggers.append(f"{key}=custom")
+        serialized = json.dumps(ontology, ensure_ascii=False).lower()
+        for kw in (
+            "nonlinear",
+            "non-linear",
+            "non_linear",
+            "phi tuyến",
+            "time_loop",
+            "timeloop",
+            "acausal",
+            "retrocausal",
+            "branching_time",
+            "fragmented",
+        ):
+            if kw in serialized and kw not in triggers:
+                triggers.append(f"keyword:{kw}")
+        return triggers
+
+    def search_world_records(
+        self,
+        *,
+        conversation_id: str,
+        query: str,
+        record_scope: str = "all",
+        owner_entity_id: str | None = None,
+        include_paradox: bool = False,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        if not query or not str(query).strip():
+            raise ValidationError("search_world_records requires a non-empty 'query'.")
+        if record_scope not in ("all", "memories", "events"):
+            raise ValidationError(
+                "record_scope must be one of 'all', 'memories', or 'events'."
+            )
+        if include_paradox and not owner_entity_id:
+            raise ValidationError(
+                "search_world_records with include_paradox=True requires 'owner_entity_id' "
+                "to enforce strict per-entity paradox isolation."
+            )
+        lim = max(1, min(200, int(limit)))
+
+        with self._open_db(conversation_id, must_exist=True) as conn:
+            world = self._get_world_row(conn, conversation_id)
+            world_id = world["world_id"]
+            session = self._get_session_row(conn, world_id)
+            t3_host_id, t3_cutoff_seq = self._get_t3_cutoff_context(conn, session)
+
+            memories_out: list[dict[str, Any]] = []
+            events_out: list[dict[str, Any]] = []
+            paradox_out: list[dict[str, Any]] = []
+
+            if record_scope in ("all", "memories"):
+                memories_out = self._fts_search_memories(
+                    conn,
+                    world_id=world_id,
+                    query=query,
+                    owner_entity_id=owner_entity_id,
+                    limit=lim,
+                    t3_host_id=t3_host_id,
+                    t3_cutoff_seq=t3_cutoff_seq,
+                )
+                if include_paradox and owner_entity_id:
+                    paradox_out = self._search_paradox_memories(
+                        conn,
+                        world_id=world_id,
+                        query=query,
+                        viewer_entity_id=owner_entity_id,
+                        limit=lim,
+                    )
+
+            if record_scope in ("all", "events"):
+                events_out = self._fts_search_events(
+                    conn,
+                    world_id=world_id,
+                    query=query,
+                    limit=lim,
+                )
+
+            return {
+                "conversation_id": conversation_id,
+                "query": query,
+                "record_scope": record_scope,
+                "owner_entity_id": owner_entity_id,
+                "memories": memories_out,
+                "events": events_out,
+                "paradox_memories": paradox_out,
+            }
+
+    def _fts_search_memories(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        query: str,
+        owner_entity_id: str | None,
+        limit: int,
+        t3_host_id: str | None = None,
+        t3_cutoff_seq: int | None = None,
+    ) -> list[dict[str, Any]]:
+        def _run(fts_q: str) -> list[sqlite3.Row]:
+            if owner_entity_id is not None:
+                return conn.execute(
+                    """
+                    SELECT m.*, r.seq_no AS revision_seq_no, bm25(memories_fts) AS rank
+                    FROM memories_fts
+                    JOIN memories_and_knowledge m ON m.memory_id = memories_fts.memory_id
+                    JOIN revisions r ON r.revision_id = m.created_at_revision
+                    WHERE memories_fts MATCH ?
+                      AND m.world_id = ?
+                      AND m.owner_entity_id = ?
+                      AND m.visibility_status = 'active'
+                      AND r.status = 'active'
+                    ORDER BY rank ASC
+                    """,
+                    (fts_q, world_id, owner_entity_id),
+                ).fetchall()
+            return conn.execute(
+                """
+                SELECT m.*, r.seq_no AS revision_seq_no, bm25(memories_fts) AS rank
+                FROM memories_fts
+                JOIN memories_and_knowledge m ON m.memory_id = memories_fts.memory_id
+                JOIN revisions r ON r.revision_id = m.created_at_revision
+                WHERE memories_fts MATCH ?
+                  AND m.world_id = ?
+                  AND m.visibility_status = 'active'
+                  AND r.status = 'active'
+                ORDER BY rank ASC
+                """,
+                (fts_q, world_id),
+            ).fetchall()
+
+        try:
+            rows = _run(query)
+        except sqlite3.OperationalError:
+            fallback = _escape_fts_fallback(query)
+            if not fallback:
+                return []
+            rows = _run(fallback)
+
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            rd = dict(r)
+            if self._is_t3_hidden_meta_memory(
+                rd, t3_host_id=t3_host_id, t3_cutoff_seq=t3_cutoff_seq
+            ):
+                continue
+            results.append(self._format_memory(rd))
+            if len(results) >= limit:
+                break
+        return results
+
+    def _fts_search_events(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        query: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        def _run(fts_q: str) -> list[sqlite3.Row]:
+            return conn.execute(
+                """
+                SELECT e.*, bm25(events_fts) AS rank
+                FROM events_fts
+                JOIN sim_events e ON e.event_id = events_fts.event_id
+                JOIN revisions r ON r.revision_id = e.revision_id
+                WHERE events_fts MATCH ?
+                  AND e.world_id = ?
+                  AND r.status = 'active'
+                ORDER BY rank ASC
+                LIMIT ?
+                """,
+                (fts_q, world_id, limit),
+            ).fetchall()
+
+        try:
+            rows = _run(query)
+        except sqlite3.OperationalError:
+            fallback = _escape_fts_fallback(query)
+            if not fallback:
+                return []
+            rows = _run(fallback)
+        return [self._format_event(dict(r)) for r in rows]
+
+    def _search_paradox_memories(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        query: str,
+        viewer_entity_id: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        tokens = [t.lower() for t in _TOKEN_RE.findall(query)]
+        if not tokens:
+            return []
+        rows = conn.execute(
+            """
+            SELECT * FROM memories_and_knowledge
+            WHERE world_id = ? AND visibility_status = 'pruned_by_rollback'
+            ORDER BY created_at DESC
+            """,
+            (world_id,),
+        ).fetchall()
+        matched: list[dict[str, Any]] = []
+        for row in rows:
+            vis_to = _loads(row["paradox_visible_to_json"], [])
+            if viewer_entity_id not in vis_to:
+                continue
+            haystack = (
+                f"{row['content']} {row['source_basis']} {row['tags_json']}"
+            ).lower()
+            if all(tok in haystack for tok in tokens):
+                item = self._format_memory(dict(row))
+                item["is_paradox_memory"] = True
+                matched.append(item)
+                if len(matched) >= limit:
+                    break
+        return matched
+
+    def inspect_revision_history(
+        self,
+        *,
+        conversation_id: str,
+        include_pruned: bool = True,
+        include_audit_log: bool = True,
+        include_snapshots: bool = False,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        lim = max(1, min(500, int(limit)))
+        with self._open_db(conversation_id, must_exist=True) as conn:
+            world = self._get_world_row(conn, conversation_id)
+            world_id = world["world_id"]
+
+            if include_pruned:
+                rev_rows = conn.execute(
+                    """
+                    SELECT * FROM revisions
+                    WHERE world_id = ?
+                    ORDER BY seq_no ASC
+                    LIMIT ?
+                    """,
+                    (world_id, lim),
+                ).fetchall()
+            else:
+                rev_rows = conn.execute(
+                    """
+                    SELECT * FROM revisions
+                    WHERE world_id = ? AND status = 'active'
+                    ORDER BY seq_no ASC
+                    LIMIT ?
+                    """,
+                    (world_id, lim),
+                ).fetchall()
+
+            revisions_out = []
+            for r in rev_rows:
+                rd = dict(r)
+                item: dict[str, Any] = {
+                    "revision_id": rd["revision_id"],
+                    "seq_no": rd["seq_no"],
+                    "parent_revision_id": rd["parent_revision_id"],
+                    "branch_id": rd["branch_id"],
+                    "status": rd["status"],
+                    "turn_kind": rd["turn_kind"],
+                    "summary": rd["summary"],
+                    "has_snapshot": rd["snapshot_json"] is not None,
+                    "created_at": rd["created_at"],
+                }
+                if include_snapshots and rd["snapshot_json"] is not None:
+                    item["snapshot"] = json.loads(rd["snapshot_json"])
+                revisions_out.append(item)
+
+            audit_out: list[dict[str, Any]] = []
+            if include_audit_log:
+                a_rows = conn.execute(
+                    """
+                    SELECT * FROM outchat_audit_log
+                    WHERE world_id = ?
+                    ORDER BY created_at ASC, rowid ASC
+                    """,
+                    (world_id,),
+                ).fetchall()
+                for a in a_rows:
+                    ad = dict(a)
+                    audit_out.append(
+                        {
+                            "audit_id": ad["audit_id"],
+                            "command_type": ad["command_type"],
+                            "revision_id": ad["revision_id"],
+                            "target_revision_id": ad["target_revision_id"],
+                            "command_payload": _loads(ad["command_payload_json"], {}),
+                            "result_summary": ad["result_summary"],
+                            "created_at": ad["created_at"],
+                        }
+                    )
+
+            return {
+                "conversation_id": conversation_id,
+                "world_id": world_id,
+                "active_head_revision_id": world["active_head_revision_id"],
+                "active_branch_id": world["active_branch_id"],
+                "revisions": revisions_out,
+                "outchat_audit_log": audit_out,
+            }
+
+    # ------------------------------------------------------------------
+    # Formatting Helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _format_world(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "world_id": row["world_id"],
+            "conversation_id": row["conversation_id"],
+            "name": row["name"],
+            "description": row["description"],
+            "ontology_schema": _loads(row["ontology_schema_json"], {}),
+            "active_head_revision_id": row["active_head_revision_id"],
+            "active_branch_id": row["active_branch_id"],
+            "snapshot_interval": row["snapshot_interval"],
+            "metadata": _loads(row["metadata_json"], {}),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _format_session(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "mode": row["mode"],
+            "host_entity_id": row["host_entity_id"],
+            "possession_mode": row["possession_mode"],
+            "linked_at_revision": row["linked_at_revision"],
+            "implanted_meta_cutoff_revision": row["implanted_meta_cutoff_revision"],
+            "detached_at_revision": row["detached_at_revision"],
+            "session_meta": _loads(row["session_meta_json"], {}),
+            "updated_at_revision": row["updated_at_revision"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _format_entity(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "entity_id": row["entity_id"],
+            "name": row["name"],
+            "entity_kind": row["entity_kind"],
+            "parent_identity_id": row["parent_identity_id"],
+            "status": row["status"],
+            "location_ref": row["location_ref"],
+            "state": _loads(row["state_json"], {}),
+            "created_at_revision": row["created_at_revision"],
+            "updated_at_revision": row["updated_at_revision"],
+        }
+
+    @staticmethod
+    def _format_rule(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "rule_id": row["rule_id"],
+            "rule_key": row["rule_key"],
+            "rule_version": row["rule_version"],
+            "priority_tier": row["priority_tier"],
+            "rule_kind": row["rule_kind"],
+            "title": row["title"],
+            "content": row["content"],
+            "scope": _loads(row["scope_json"], {}),
+            "status": row["status"],
+            "supersedes_rule_id": row["supersedes_rule_id"],
+            "granted_by_permission_id": row["granted_by_permission_id"],
+            "created_at_revision": row["created_at_revision"],
+            "updated_at_revision": row["updated_at_revision"],
+        }
+
+    @staticmethod
+    def _format_item(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "item_id": row["item_id"],
+            "name": row["name"],
+            "item_kind": row["item_kind"],
+            "owner_or_holder": row["owner_or_holder"],
+            "location_ref": row["location_ref"],
+            "operational_state": row["operational_state"],
+            "quantity": row["quantity"],
+            "access_conditions": row["access_conditions"],
+            "cost_or_depletion": row["cost_or_depletion"],
+            "properties": _loads(row["properties_json"], {}),
+            "created_at_revision": row["created_at_revision"],
+            "updated_at_revision": row["updated_at_revision"],
+        }
+
+    @staticmethod
+    def _format_memory(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "memory_id": row["memory_id"],
+            "owner_entity_id": row["owner_entity_id"],
+            "record_type": row["record_type"],
+            "content": row["content"],
+            "epistemic_status": row["epistemic_status"],
+            "source_basis": row["source_basis"],
+            "tags": _loads(row["tags_json"], []),
+            "created_at_revision": row["created_at_revision"],
+            "visibility_status": row["visibility_status"],
+            "paradox_visible_to": _loads(row["paradox_visible_to_json"], []),
+            "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _format_relationship(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "relationship_id": row["relationship_id"],
+            "from_entity_id": row["from_entity_id"],
+            "to_entity_id": row["to_entity_id"],
+            "relation_type": row["relation_type"],
+            "strength": row["strength"],
+            "details": _loads(row["details_json"], {}),
+            "status": row["status"],
+        }
+
+    @staticmethod
+    def _format_event(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "event_id": row["event_id"],
+            "revision_id": row["revision_id"],
+            "event_type": row["event_type"],
+            "summary": row["summary"],
+            "details": _loads(row["details_json"], {}),
+            "actor_entity_ids": _loads(row["actor_entity_ids_json"], []),
+            "location_ref": row["location_ref"],
+            "cause_source": row["cause_source"],
+            "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _format_thread(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "thread_id": row["thread_id"],
+            "thread_kind": row["thread_kind"],
+            "title": row["title"],
+            "description": row["description"],
+            "related_entity_ids": _loads(row["related_entity_ids_json"], []),
+            "priority": row["priority"],
+            "due_trigger": row["due_trigger"],
+            "status": row["status"],
+            "created_at_revision": row["created_at_revision"],
+            "updated_at_revision": row["updated_at_revision"],
+        }

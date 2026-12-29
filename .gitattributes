@@ -1,0 +1,13 @@
+# Ensure canonical rule files keep exact LF byte-for-byte layout (33,307 bytes / SHA-256)
+*.txt text eol=lf
+
+# Consistent LF for source, config templates, docs, and web assets across OSes
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Windows batch launchers require CRLF
+*.bat text eol=crlf
