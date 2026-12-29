@@ -4987,8 +4987,110 @@ class SimEngineTestSuite(unittest.TestCase):
                 },
             ],
         )
+        head = c_ok_items["revision_id"]
         self.assertIn("i_dan", c_ok_items["applied"]["items"])
         self.assertIn("i_brk", c_ok_items["applied"]["items"])
+
+        # 10. Increasing quantity of an existing item in Sim-chat also requires basis + reason
+        with self.assertRaises(ValidationError) as cm_qty:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                item_updates=[{"item_id": "i_dan", "quantity": 99}],
+            )
+        self.assertEqual(cm_qty.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+
+        c_qty_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e1",
+            item_updates=[
+                {
+                    "item_id": "i_dan",
+                    "quantity": 3,
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Luyện thêm 2 viên đan bằng linh lực Độ Kiếp",
+                }
+            ],
+        )
+        head = c_qty_ok["revision_id"]
+
+        # 11. Smuggling internal "__erased__" sentinel tag when creating new memory in Sim-chat is blocked
+        with self.assertRaises(PermissionDeniedError) as cm_tag:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                memories=[
+                    {
+                        "owner_entity_id": "e1",
+                        "content": "Smuggled hidden mem",
+                        "tags": ["__erased__"],
+                    }
+                ],
+            )
+        self.assertEqual(cm_tag.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+
+        # 12. Out-chat amend_rule omitting rule_kind preserves outchat_premise, priority_tier=10 & synced thread
+        r_pr = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_key": "keep_premise",
+                "title": "Định mệnh giữ nguyên",
+                "content": "Hai người gặp lại nhau",
+                "create_thread": True,
+            },
+            expected_parent_revision=head,
+        )
+        r_am = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="amend_rule",
+            payload={
+                "rule_key": "keep_premise",
+                "content": "Hai người gặp lại nhau dưới trăng",
+            },
+            expected_parent_revision=r_pr["revision_id"],
+        )
+        head = r_am["revision_id"]
+        ctx_am = self.db.load_turn_context(conversation_id=conv_id)
+        kept_rule = next(r for r in ctx_am["world_rules"] if r["rule_key"] == "keep_premise")
+        self.assertEqual(kept_rule["rule_kind"], "outchat_premise")
+        self.assertEqual(kept_rule["priority_tier"], 10)
+        kept_threads = [t for t in ctx_am["active_threads"] if t["thread_kind"] == "outchat_premise"]
+        self.assertEqual(len(kept_threads), 1)
+        self.assertEqual(kept_threads[0]["description"], "Hai người gặp lại nhau dưới trăng")
+
+        # 13. Out-chat record_event auto-stamps active world_time for linear scene_continuity
+        c_wt = "w5_record_event_wt"
+        i_wt = self.db.init_sim_session(
+            conversation_id=c_wt,
+            world_name="Linear Clock",
+            ontology_schema={"time_model": "linear"},
+            metadata={"world_time": "Ngày 1"},
+            initial_entities=[{"entity_id": "e_oc", "name": "Minh", "location_ref": "harbor"}],
+        )
+        r_oc_ev = self.db.apply_outchat_command(
+            conversation_id=c_wt,
+            command_type="record_event",
+            payload={
+                "summary": "Minh cập cảng ngày đầu",
+                "actor_entity_ids": ["e_oc"],
+                "location_ref": "harbor",
+            },
+            expected_parent_revision=i_wt["active_head_revision_id"],
+        )
+        self.db.commit_sim_turn(
+            conversation_id=c_wt,
+            expected_parent_revision=r_oc_ev["revision_id"],
+            world_time="Ngày 4",
+        )
+        ctx_wt = self.db.load_turn_context(conversation_id=c_wt, active_entity_ids=["e_oc"])
+        self.assertEqual(
+            ctx_wt["scene_continuity"]["entities"]["e_oc"]["elapsed_world_time"],
+            {"value": 3, "unit": "Ngày"},
+        )
 
 
 if __name__ == "__main__":

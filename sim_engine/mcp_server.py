@@ -254,7 +254,7 @@ def _item_schema(
         "acquisition_basis": {
             "type": "string",
             "enum": sorted(VALID_ACQUISITION_BASES),
-            "description": "REQUIRED when creating a new item or restoring a broken/depleted/disabled item in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/restoring, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L414-L482).",
+            "description": "REQUIRED when creating a new item, restoring a broken/depleted/disabled item, or increasing item quantity in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/restoring/increasing, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L414-L482).",
         },
         "acquisition_reason": {
             "type": "string",
@@ -893,7 +893,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "item_updates": {
                     "type": "array",
                     "items": _item_schema(allow_operation=True),
-                    "description": "Items to create/update (operation='upsert'; creating a new item or restoring a broken/depleted/disabled item in Sim-chat REQUIRES both acquisition_basis + acquisition_reason after checking character capabilities per luat_nen_goc.txt#L414-L482) or use/consume.",
+                    "description": "Items to create/update (operation='upsert'; creating a new item, restoring a broken/depleted/disabled item, or increasing quantity in Sim-chat REQUIRES both acquisition_basis + acquisition_reason after checking character capabilities per luat_nen_goc.txt#L414-L482) or use/consume.",
                 },
                 "item_usages": {
                     "type": "array",

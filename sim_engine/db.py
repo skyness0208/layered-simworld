@@ -2101,11 +2101,6 @@ class SimEngineDB:
                 f"{context} 'scope' must be a JSON object (dict).",
                 details={"context": context},
             )
-        rule_kind = _opt_str(data, "rule_kind", "world_law")
-        if rule_kind not in VALID_RULE_KINDS:
-            raise ValidationError(
-                f"Invalid rule_kind '{rule_kind}'. Must be one of {sorted(VALID_RULE_KINDS)}."
-            )
         status = _opt_str(data, "status", "active")
         if status not in VALID_RULE_STATUSES:
             raise ValidationError(
@@ -2113,7 +2108,8 @@ class SimEngineDB:
             )
 
         rule_key = str(data.get("rule_key") or data.get("rule_id") or _new_id("rkey"))
-        # Find active rule with same rule_key or explicit supersedes_rule_id
+        # Find active rule with same rule_key or explicit supersedes_rule_id BEFORE defaulting rule_kind
+        # so Out-chat amend_rule omitting rule_kind preserves 'outchat_premise' & its linked thread.
         prev_row = None
         if data.get("supersedes_rule_id"):
             prev_row = conn.execute(
@@ -2134,6 +2130,20 @@ class SimEngineDB:
                 """,
                 (world_id, rule_key),
             ).fetchone()
+
+        if data.get("rule_kind") is not None:
+            rule_kind = str(data["rule_kind"])
+        elif prev_row is not None:
+            if granted_by_permission_id is not None and prev_row["rule_kind"] == "outchat_premise":
+                rule_kind = "amendment"
+            else:
+                rule_kind = str(prev_row["rule_kind"])
+        else:
+            rule_kind = "world_law"
+        if rule_kind not in VALID_RULE_KINDS:
+            raise ValidationError(
+                f"Invalid rule_kind '{rule_kind}'. Must be one of {sorted(VALID_RULE_KINDS)}."
+            )
 
         rule_version = _opt_int(data, "rule_version", 1, context=context)
         supersedes_id = data.get("supersedes_rule_id")
@@ -2656,6 +2666,30 @@ class SimEngineDB:
                     "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                 },
             )
+        new_qty = _opt_float(data, "quantity", float(cur["quantity"]), context=context)
+        if (
+            from_sim
+            and "quantity" in data
+            and data.get("quantity") is not None
+            and new_qty > float(cur["quantity"]) + 1e-9
+            and (not acq_basis_str or not acq_reason_clean)
+        ):
+            raise ValidationError(
+                f"Increasing quantity of item '{item_id}' ({cur['name']}) from {cur['quantity']} to "
+                f"{new_qty} in Sim-chat requires BOTH 'acquisition_basis' "
+                f"(one of {sorted(VALID_ACQUISITION_BASES)}) AND non-empty 'acquisition_reason'. "
+                "Self-check before retrying: infer from the character's actual capabilities, resources, "
+                "and prior events whether gaining these extra units is genuinely plausible "
+                "(do NOT indulge the user or inflate item quantities out of thin air).",
+                details={
+                    "item_id": item_id,
+                    "name": cur["name"],
+                    "previous_quantity": cur["quantity"],
+                    "requested_quantity": new_qty,
+                    "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
+                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                },
+            )
         props = (
             dict(data["properties"])
             if data.get("properties") is not None
@@ -2693,7 +2727,7 @@ class SimEngineDB:
                 else cur["owner_or_holder"],
                 _opt_str(data, "location_ref", cur["location_ref"]),
                 op_state,
-                _opt_float(data, "quantity", float(cur["quantity"]), context=context),
+                new_qty,
                 _to_text_or_json(data["access_conditions"])
                 if data.get("access_conditions") is not None
                 else cur["access_conditions"],
@@ -2917,6 +2951,15 @@ class SimEngineDB:
                     "Sim-chat cannot directly assign 'paradox_visible_to'; "
                     "only Out-chat rollback_to_revision may grant paradox memory visibility.",
                     details={"paradox_visible_to": paradox_list},
+                )
+            if any(str(t) == ERASED_MEMORY_TAG for t in tags):
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot directly attach internal sentinel tag '{ERASED_MEMORY_TAG}' "
+                    "when creating a new memory (use memory_updates with erased=true on existing memories).",
+                    details={
+                        "tags": tags,
+                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                    },
                 )
 
         conn.execute(
@@ -5846,11 +5889,38 @@ class SimEngineDB:
                         )
                     )
 
-                # 8. Events
+                # 8. Events (auto-stamp active world_time when event details omit it)
+                effective_oc_wt = None
+                if evt_list:
+                    w_meta_row = conn.execute(
+                        "SELECT metadata_json FROM worlds WHERE world_id = ?",
+                        (world_id,),
+                    ).fetchone()
+                    if w_meta_row is not None:
+                        effective_oc_wt = self._extract_world_time(
+                            _loads(w_meta_row["metadata_json"], {})
+                        )
                 for ev in evt_list:
                     ev_copy = dict(ev)
                     if ev_copy.get("cause_source") is None:
                         ev_copy["cause_source"] = "outchat"
+                    if effective_oc_wt is not None:
+                        existing_det = (
+                            dict(ev_copy["details"])
+                            if isinstance(ev_copy.get("details"), dict)
+                            else (
+                                _loads(ev_copy.get("details_json"), {})
+                                if ev_copy.get("details_json") is not None
+                                else {}
+                            )
+                        )
+                        if (
+                            isinstance(existing_det, dict)
+                            and self._extract_world_time(existing_det) is None
+                        ):
+                            existing_det["world_time"] = effective_oc_wt
+                            ev_copy["details"] = existing_det
+                            ev_copy.pop("details_json", None)
                     applied["events"].append(
                         self._insert_event(
                             conn,

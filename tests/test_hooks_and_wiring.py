@@ -1064,6 +1064,7 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
             "(Ghi chú: ký hiệu \u201c)\u201d đóng lệnh)",
             "(Ghi chú: ký hiệu \u2018)\u2019 đóng lệnh)",
             "(Set Bob's HP to 10 and don't alert guards)",
+            "(Đặt tên là 'Quán Bob's :)' nhé)",
             "(Cập nhật: ghi \"a \\\" ) \\\" b\")",
         ):
             is_pure, _ = mod._parse_pure_outchat_input(pure_case)

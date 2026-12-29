@@ -269,6 +269,7 @@ def _is_balanced_single_group(s: str) -> bool:
     quote_close: str | None = None
     escaped = False
     prev_ch = ""
+    n = len(s)
     for idx, ch in enumerate(s):
         if escaped:
             escaped = False
@@ -278,6 +279,10 @@ def _is_balanced_single_group(s: str) -> bool:
             if ch == "\\" and quote_close in ('"', "'"):
                 escaped = True
             elif ch == quote_close:
+                next_ch = s[idx + 1] if idx + 1 < n else ""
+                if quote_close == "'" and prev_ch.isalnum() and next_ch.isalnum():
+                    prev_ch = ch
+                    continue
                 quote_close = None
             prev_ch = ch
             continue
@@ -292,7 +297,7 @@ def _is_balanced_single_group(s: str) -> bool:
             depth -= 1
             if depth < 0:
                 return False
-            if depth == 0 and idx != len(s) - 1:
+            if depth == 0 and idx != n - 1:
                 return False
         prev_ch = ch
     return depth == 0 and quote_close is None
@@ -340,7 +345,8 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
     quote_close: str | None = None
     escaped = False
     prev_ch = ""
-    for ch in cleaned:
+    n = len(cleaned)
+    for idx, ch in enumerate(cleaned):
         if escaped:
             escaped = False
             prev_ch = ch
@@ -349,6 +355,10 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
             if ch == "\\" and quote_close in ('"', "'"):
                 escaped = True
             elif ch == quote_close:
+                next_ch = cleaned[idx + 1] if idx + 1 < n else ""
+                if quote_close == "'" and prev_ch.isalnum() and next_ch.isalnum():
+                    prev_ch = ch
+                    continue
                 quote_close = None
             prev_ch = ch
             continue
