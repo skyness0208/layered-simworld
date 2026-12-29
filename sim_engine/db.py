@@ -4396,6 +4396,25 @@ class SimEngineDB:
 
                 session = self._get_session_row(conn, world_id)
 
+                # Guardrail 0: Collapsed empty vessel (status='inanimate' after T4 detach)
+                # cannot initiate autonomous actions in Sim-chat per §7.3B.
+                if actor_entity_id and str(actor_entity_id).strip().lower() not in OBSERVER_HOLDER_IDS:
+                    act_row = conn.execute(
+                        "SELECT status, state_json FROM entities WHERE world_id = ? AND entity_id = ?",
+                        (world_id, str(actor_entity_id)),
+                    ).fetchone()
+                    if act_row is not None and act_row["status"] == "inanimate":
+                        raise PermissionDeniedError(
+                            f"Entity '{actor_entity_id}' is currently 'inanimate' (collapsed empty vessel "
+                            "after T4 detach) and cannot initiate autonomous actions in Sim-chat per §7.3B. "
+                            "Re-possess it via Out-chat or have an active actor animate/control it first.",
+                            details={
+                                "actor_entity_id": actor_entity_id,
+                                "status": "inanimate",
+                                "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                            },
+                        )
+
                 # Guardrail 1: Strict T3 prohibition on recording/executing Out-chat commands
                 self._validate_sim_t3_guardrail(
                     conn,
@@ -6142,6 +6161,36 @@ class SimEngineDB:
                         if t2_prev_host not in detached_list:
                             detached_list.append(t2_prev_host)
                         new_smeta["t2_detached_host_entity_ids"] = detached_list
+                        # Per §7.3 [T2]: persist a neutral confirmed core memory on the host so
+                        # long-term recall, FTS5 search, and World Atlas reflect post-detach awareness.
+                        t2_host_row = conn.execute(
+                            "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+                            (world_id, t2_prev_host),
+                        ).fetchone()
+                        if t2_host_row is not None and t2_host_row["status"] not in (
+                            "deleted",
+                            "pruned_by_rollback",
+                        ):
+                            t2_aw_mem_id = self._insert_memory(
+                                conn,
+                                world_id=world_id,
+                                revision_id=new_rev_id,
+                                data={
+                                    "owner_entity_id": t2_prev_host,
+                                    "record_type": "memory",
+                                    "content": (
+                                        "Nhận thức rõ bản thân vừa bị một thực thể Quan sát viên "
+                                        "khác chiếm quyền kiểm soát cơ thể."
+                                    ),
+                                    "epistemic_status": "confirmed",
+                                    "source_basis": "t2_detach_awareness",
+                                    "tags": ["core", "t2_detached"],
+                                },
+                                now=now,
+                                context="detach_possession",
+                                allow_system_visibility=True,
+                            )
+                            applied["memories"].append(t2_aw_mem_id)
 
                     conn.execute(
                         """

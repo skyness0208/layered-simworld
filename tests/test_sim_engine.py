@@ -4870,6 +4870,24 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertEqual(v1_det["status"], "inanimate")
 
+        # Collapsed inanimate empty vessel CANNOT initiate autonomous actions as actor_entity_id (§7.3B)
+        with self.assertRaises(PermissionDeniedError) as cm_inan:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=r_v_det["revision_id"],
+                actor_entity_id="v1",
+                summary="Vỏ rỗng tự đứng dậy nói chuyện",
+            )
+        self.assertEqual(cm_inan.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L211-L214")
+
+        # Detaching T2 earlier auto-recorded a confirmed core awareness memory on e1 (searchable via FTS5)
+        fts_t2_aw = self.db.search_world_records(
+            conversation_id=conv_id, query="chiếm quyền kiểm soát", owner_entity_id="e1"
+        )
+        self.assertTrue(
+            any(m["source_basis"] == "t2_detach_awareness" for m in fts_t2_aw["memories"])
+        )
+
         r_v_re = self.db.apply_outchat_command(
             conversation_id=conv_id,
             command_type="start_possession",

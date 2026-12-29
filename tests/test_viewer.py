@@ -1196,7 +1196,15 @@ class ViewerTestSuite(unittest.TestCase):
         )
         self.assertIn("Quan sát viên", real_alert["message"])
         self.assertNotIn("__observer__", real_alert["message"])
-        self.assertEqual([m["memory_id"] for m in d1["memories_and_knowledge"]], ["m_keep"])
+        mem_ids_d1 = [m["memory_id"] for m in d1["memories_and_knowledge"]]
+        self.assertIn("m_keep", mem_ids_d1)
+        self.assertNotIn("m_wipe", mem_ids_d1)
+        self.assertTrue(
+            any(
+                m["owner_entity_id"] == "e1" and m["source_basis"] == "t2_detach_awareness"
+                for m in d1["memories_and_knowledge"]
+            )
+        )
         self.assertEqual(
             [m["memory_id"] for m in d1["user_session_state"]["session_meta"]["t2_observer_memories"]],
             ["m_keep"],
