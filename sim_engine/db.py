@@ -2144,6 +2144,7 @@ class SimEngineDB:
         granted_by_permission_id: str | None = None,
         allowed_keys: frozenset[str] = RULE_KEYS,
         context: str = "rule_updates",
+        from_sim: bool = False,
     ) -> str:
         _validate_dict_keys(data, allowed_keys, context=context)
         action = _opt_str(data, "action", "upsert").lower()
@@ -2358,6 +2359,47 @@ class SimEngineDB:
                 prev_sc = _loads(prev_row["scope_json"], {})
                 if isinstance(prev_sc, dict) and prev_sc.get("origin") == "inferred_default":
                     scope_obj_final.setdefault("origin", "inferred_default")
+        if from_sim:
+            prev_sc_origin = None
+            if prev_row is not None:
+                prev_sc_loaded = _loads(prev_row["scope_json"], {})
+                if isinstance(prev_sc_loaded, dict) and prev_sc_loaded.get("origin") is not None:
+                    prev_sc_origin = str(prev_sc_loaded["origin"]).strip()
+            has_req_origin = (
+                "origin" in scope_obj_final and scope_obj_final.get("origin") is not None
+            )
+            req_origin = str(scope_obj_final["origin"]).strip() if has_req_origin else None
+            if prev_row is not None:
+                if has_req_origin and req_origin != (prev_sc_origin or ""):
+                    raise PermissionDeniedError(
+                        f"Sim-chat cannot alter rule authority tag 'scope.origin' on '{rule_key}' "
+                        f"(existing origin={prev_sc_origin!r}, requested={req_origin!r}). "
+                        "Only Out-chat may lock or unlock a rule's authority tier "
+                        "(use action='revoke' with sim_reality_edit_granted if destroying a locked law).",
+                        details={
+                            "rule_key": rule_key,
+                            "existing_origin": prev_sc_origin,
+                            "requested_origin": req_origin,
+                            "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        },
+                    )
+                if prev_sc_origin:
+                    scope_obj_final["origin"] = prev_sc_origin
+                else:
+                    scope_obj_final.pop("origin", None)
+            elif has_req_origin and (req_origin or "").lower() in (
+                "locked_outchat",
+                "inferred_default",
+            ):
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot assign Out-chat authority tag scope.origin='{req_origin}' "
+                    f"when creating rule '{rule_key}'. Only Out-chat controls rule authority locks.",
+                    details={
+                        "rule_key": rule_key,
+                        "requested_origin": req_origin,
+                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                    },
+                )
         scope_json = _dumps(scope_obj_final)
 
         conn.execute(
@@ -3359,6 +3401,24 @@ class SimEngineDB:
                     details={
                         "memory_id": memory_id,
                         "visibility_status": cur["visibility_status"],
+                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                    },
+                )
+            cur_owner_row = conn.execute(
+                "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, cur["owner_entity_id"]),
+            ).fetchone()
+            if cur_owner_row is not None and cur_owner_row["status"] in (
+                "deleted",
+                "pruned_by_rollback",
+            ):
+                raise NotFoundError(
+                    f"Cannot edit memory '{memory_id}' in Sim-chat because owner entity "
+                    f"'{cur['owner_entity_id']}' has system status '{cur_owner_row['status']}'.",
+                    details={
+                        "memory_id": memory_id,
+                        "owner_entity_id": cur["owner_entity_id"],
+                        "owner_status": cur_owner_row["status"],
                         "rulebook_ref": "luat_nen_goc.txt#L280-L310",
                     },
                 )
@@ -4796,17 +4856,23 @@ class SimEngineDB:
                         ):
                             actor_is_active_controller = True
 
-                # Also reject events whose sole listed actors are inanimate vessels when no active controller leads the turn
-                if not actor_is_active_controller and event_list:
+                # Validate events[].actor_entity_ids:
+                # 1) Reject deleted / pruned_by_rollback entities in ANY Sim-chat event.
+                # 2) Reject events whose sole listed actors are collapsed 'inanimate' empty vessels
+                #    when no active controller (living actor or Observer) leads the turn (§7.3B).
+                if event_list:
                     for ev in event_list:
                         ev_actors = ev.get("actor_entity_ids")
                         if isinstance(ev_actors, list) and ev_actors:
-                            if any(
+                            has_observer_actor = any(
                                 aid and str(aid).strip().lower() in OBSERVER_HOLDER_IDS
                                 for aid in ev_actors
-                            ):
-                                continue
-                            non_obs_ids = [str(aid) for aid in ev_actors if aid]
+                            )
+                            non_obs_ids = [
+                                str(aid)
+                                for aid in ev_actors
+                                if aid and str(aid).strip().lower() not in OBSERVER_HOLDER_IDS
+                            ]
                             if not non_obs_ids:
                                 continue
                             ph = ",".join("?" for _ in non_obs_ids)
@@ -4815,7 +4881,23 @@ class SimEngineDB:
                                 (world_id, *non_obs_ids),
                             ).fetchall()
                             st_map = {str(r["entity_id"]): str(r["status"]) for r in st_rows}
-                            if st_map and all(st_map.get(aid) == "inanimate" for aid in non_obs_ids):
+                            for aid in non_obs_ids:
+                                if st_map.get(aid) in ("deleted", "pruned_by_rollback"):
+                                    raise NotFoundError(
+                                        f"Event '{ev.get('summary', '')}' lists entity '{aid}' with system status "
+                                        f"'{st_map[aid]}' in actor_entity_ids; deleted/pruned entities cannot act in Sim-chat.",
+                                        details={
+                                            "actor_entity_id": aid,
+                                            "status": st_map[aid],
+                                            "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                        },
+                                    )
+                            if (
+                                not actor_is_active_controller
+                                and not has_observer_actor
+                                and st_map
+                                and all(st_map.get(aid) == "inanimate" for aid in non_obs_ids)
+                            ):
                                 raise PermissionDeniedError(
                                     f"Event '{ev.get('summary', '')}' lists only 'inanimate' empty vessel(s) "
                                     f"{non_obs_ids} as actors with no active living actor_entity_id (§7.3B). "
@@ -5189,6 +5271,7 @@ class SimEngineDB:
                         granted_by_permission_id=(perm["permission_id"] if perm is not None else None),
                         allowed_keys=SIM_RULE_UPDATE_KEYS,
                         context="rule_updates",
+                        from_sim=True,
                     )
                     for ru, perm in validated_rule_perms
                 ]

@@ -5826,6 +5826,136 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         head = c_free_holder["revision_id"]
 
+        # --- Round 3 red-team hardening (3 final edge cases) ---
+        # R3-1: Sim-chat CANNOT tamper with rule scope.origin (no downgrading locked rule to inferred_default,
+        #       no self-locking inferred_default to locked_outchat, no forging locked_outchat on new rule)!
+        r_r3_setup = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="batch_update",
+            payload={
+                "rule_updates": [
+                    {
+                        "rule_key": "r3_locked_law",
+                        "title": "Luật Khóa",
+                        "content": "Không có phép thuật.",
+                        "scope": {"domain": "magic"},
+                    },
+                    {
+                        "rule_key": "r3_open_law",
+                        "title": "Luật Mở",
+                        "content": "Phép thuật theo cơ chế tự nhiên.",
+                        "scope": {"domain": "magic", "origin": "inferred_default"},
+                    },
+                ],
+                "permissions": [
+                    {
+                        "permission_id": "perm_magic_god",
+                        "holder_entity_id": "e_mage",
+                        "target_scope": "*",
+                        "domain_scope": "magic",
+                        "effective_layer": "sim_reality_edit_granted",
+                    }
+                ],
+                "memories": [
+                    {
+                        "memory_id": "m_del_owner",
+                        "owner_entity_id": "e_villager",
+                        "content": "Ký ức trước khi bị xóa",
+                    }
+                ],
+            },
+            expected_parent_revision=head,
+        )
+        head = r_r3_setup["revision_id"]
+
+        # Downgrading locked rule to inferred_default via sim_reality_edit_granted is blocked!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                permission_id="perm_magic_god",
+                rule_updates=[
+                    {
+                        "rule_key": "r3_locked_law",
+                        "content": "Chỉ có phép lửa.",
+                        "scope": {"domain": "magic", "origin": "inferred_default"},
+                    }
+                ],
+            )
+        # Self-locking an open inferred_default rule to locked_outchat via world_mechanism_basis is blocked!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                world_mechanism_basis="Cố tự khóa luật mở thành luật Out-chat",
+                rule_updates=[
+                    {
+                        "rule_key": "r3_open_law",
+                        "content": "Khóa cứng luật phép thuật.",
+                        "scope": {"domain": "magic", "origin": "locked_outchat"},
+                    }
+                ],
+            )
+        # Normal edit omitting origin preserves existing origin cleanly!
+        c_open_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_mage",
+            world_mechanism_basis="Đại Pháp Sư điều chỉnh dòng ma lực tự nhiên",
+            rule_updates=[
+                {
+                    "rule_key": "r3_open_law",
+                    "content": "Ma lực hội tụ theo chu kỳ trăng.",
+                    "scope": {"domain": "magic"},
+                }
+            ],
+        )
+        head = c_open_ok["revision_id"]
+        open_rule_now = next(
+            r
+            for r in self.db.load_turn_context(conversation_id=conv_id)["world_rules"]
+            if r["rule_key"] == "r3_open_law"
+        )
+        self.assertEqual(open_rule_now["scope"].get("origin"), "inferred_default")
+
+        # R3-2: Sim-chat CANNOT edit a memory owned by a deleted entity via memory_updates!
+        r_del_v = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_entity",
+            payload={"entity_id": "e_villager"},
+            expected_parent_revision=head,
+        )
+        head = r_del_v["revision_id"]
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                memory_updates=[{"memory_id": "m_del_owner", "content": "Sửa ký ức người đã xóa"}],
+            )
+
+        # R3-3: events[].actor_entity_ids rejects deleted / pruned_by_rollback entities (both with & without top-level actor!)
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                events=[{"summary": "Người đã xóa xuất hiện", "actor_entity_ids": ["e_villager"]}],
+            )
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_mage",
+                events=[
+                    {
+                        "summary": "Nhân vật từ nhánh rollback xuất hiện cùng Pháp Sư",
+                        "actor_entity_ids": ["e_mage", "e_future_npc"],
+                    }
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
