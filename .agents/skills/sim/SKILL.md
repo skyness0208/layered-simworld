@@ -15,8 +15,9 @@ do hook `PreToolUse` tự bơm (truyền `"auto"`).
 ## 1. Khởi tạo & Sau `/compact`
 
 1. **Lượt `/sim` đầu:** Đọc nguyên văn [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
-   (1 lần đọc, 628 dòng). Gọi `init_sim_session`. Kèm `(...)` thì gọi
-   `apply_outchat_command`; chỉ `/sim` thì xác nhận ngắn ở `[Out-chat]`.
+   (1 lần, 628 dòng). Gọi `init_sim_session`. Trục người dùng **khóa rõ** đặt vào
+   `locked_axes`; trục chưa nói tới để AI giả định tối giản đặt vào `inferred_defaults`
+   (Mục 11). Kèm `(...)` → `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
 2. **Sau `/compact`:** Đọc `SKILL.md` cho luật cố định. Khi đụng tình huống đặc
    thù / `rulebook_ref`, mở đúng đoạn dòng của `luat_nen_goc.txt` **1 lần** nếu
    chưa có trong ngữ cảnh (cấm đọc lặp):
@@ -26,15 +27,14 @@ do hook `PreToolUse` tự bơm (truyền `"auto"`).
 
 Phân loại theo Mục 8 (`(...)`: `[Out-chat]`; hành động, `"..."`, `/.../`:
 `[Sim-chat]`). Hỗn hợp: `[Out-chat]` trước, `[Sim-chat]` sau trên revision mới
-nhất. `(...)` thuần giữa cảnh: xử lý và xác nhận gọn (kể tiếp phải gọi thêm
-`commit_sim_turn`). Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
+nhất. `(...)` thuần giữa cảnh: xử lý gọn (kể tiếp phải gọi `commit_sim_turn`).
+Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
 
 ### `[Out-chat]` — Lệnh `(...)`
 
 - Dùng đúng `command_type` của `apply_outchat_command`:
-  `set_session_state` (`admin`|`observer`), `start_possession` (mặc định `T1`;
-  `T3` kèm `implanted_memories`), `detach_possession`, `update_world`,
-  `set_world_ontology`, `reset_world`,
+  `set_session_state`, `start_possession` (mặc định `T1`; `T3` kèm `implanted_memories`),
+  `detach_possession`, `update_world`, `set_world_ontology`, `reset_world`,
   `create_entity`/`upsert_entity`/`edit_entity`/`delete_entity`,
   `create_item`/`upsert_item`/`edit_item`/`delete_item`,
   `upsert_rule`/`set_rule`/`amend_rule`/`revoke_rule`, `set_outchat_premise`
@@ -42,35 +42,36 @@ nhất. `(...)` thuần giữa cảnh: xử lý và xác nhận gọn (kể ti�
   `grant_permission` (Quan sát viên: `holder_entity_id="observer"`)/`revoke_permission`,
   `upsert_relationship`, `add_memory`/`edit_memory`/`refute_memory`/`delete_memory`,
   `record_event`, `upsert_thread`, `batch_update`.
-- **Cấp quyền rộng / nhạy cảm:** Nếu lệnh cấp quyền mơ hồ → hỏi rõ phạm vi. Nếu
-  nhận `sensitive_scope_warnings` (đang có tiền đề, luật nền, vật chủ T3), cảnh
-  báo đích danh các mục đó để người dùng chốt *đè luôn* hay *miễn trừ* rồi lưu
-  vào `conditions`/`limits`.
-- Phủ nhận (Mục 21): `rollback_to_revision` (tra `inspect_revision_history`;
+- **Cấp quyền rộng / nhạy cảm:** Mơ hồ → hỏi rõ. Thấy `sensitive_scope_warnings`
+  (tiền đề, luật nền, vật chủ T3), cảnh báo đích danh để người dùng chốt *đè*
+  hay *miễn trừ* vào `conditions`/`limits`.
+- Phủ nhận (Mục 21): `rollback_to_revision` (`inspect_revision_history` trước;
   chỉ cấp `paradox_grants` khi người dùng xác lập).
 
 ### `[Sim-chat]` — `Load → Commit → Narrate`
 
-1. **Load:** `load_turn_context` lấy World State, `colocated_entities`, ký ức
-   theo chủ thể, `scene_continuity`, `active_threads`, `active_rule_alerts`
-   (`search_world_records` khi bị cắt).
+1. **Load:** `load_turn_context` lấy World State, `ontology_axis_authority`,
+   `colocated_entities`, ký ức theo chủ thể, `scene_continuity`, `active_threads`,
+   `active_rule_alerts` (`search_world_records` khi bị cắt).
 2. **Reason:** Luật gốc & khuôn khổ `[Out-chat]` là tuyệt đối — **AI tự suy
-   luận, không ỷ lại tool báo OK**:
+   luận, không ỷ lại tool**:
    - **Mục 4 & 17:** Tiền đề `[Out-chat]` vs xác suất tự nhiên (tự quyết 50/50,
-     không chiều người dùng, không tự tạo cứu nguy).
+     không chiều người dùng, không tạo cứu nguy).
    - **Mục 7.3:** `T1` khóa meta; `T2` mang `t2_observer_memories` xuyên xác;
-     **khóa cứng T3** (nỗ lực gọi lệnh nằm trong `"..."`/hành động, cấm hiệu lực,
-     giữ `is_host_blind_spot`); thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý.
-   - **Mục 10 & 13:** Cô lập ký ức theo chủ thể; soát `items_and_resources` trước
-     khi dùng/đưa đồ (cấm bịa đồ; đồ mới khai `acquisition_basis` + `acquisition_reason`).
-   - **Mục 19–20, Mục 22–23:** Không nhảy cóc quá trình; năng lực tự nhiên không
-     phá được luật/tiền đề/ký ức T3 do `[Out-chat]` đặt — chỉ quyền `[Out-chat]`
-     mới (`sim_reality_edit_granted`) vượt được khi truyền `premise_override_basis`
-     / `alteration_reason` (cảnh báo người dùng nếu chưa chốt miễn trừ); tẩy ký ức
-     dùng `erased: true` (biến mất thường giữ ký ức người khác); rà 10 điểm Mục 23.
-3. **Commit:** `commit_sim_turn` (đúng `expected_parent_revision`; đẩy `world_time`
-   tại đây) **trước khi xuất lời kể**. Lỗi rào chắn thì sửa rồi commit lại.
-4. **Narrate:** Xuất lời kể `[Sim-chat]` tự nhiên, sống động.
+     **khóa cứng T3** (gọi lệnh nằm trong `"..."`/hành động, giữ `is_host_blind_spot`);
+     thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý.
+   - **Mục 10–13:** Cô lập ký ức; soát `items_and_resources` trước khi dùng/đưa
+     đồ (cấm bịa đồ; đồ mới khai `acquisition_basis` + `acquisition_reason`).
+     Trục/luật `inferred_defaults` (Mục 11–12) được quyền năng tự nhiên phù hợp
+     thế giới thay đổi bằng `world_mechanism_basis`; trục `locked_outchat` &
+     luật/tiền đề/ký ức `T3` từ `[Out-chat]` chỉ quyền `[Out-chat]` mới
+     (`sim_reality_edit_granted`) vượt được khi có `premise_override_basis` /
+     `alteration_reason` (cảnh báo nếu chưa chốt miễn trừ).
+   - **Mục 19–20, Mục 22–23:** Không nhảy cóc; tẩy ký ức dùng `erased: true`
+     (biến mất thường giữ ký ức người khác); rà 10 điểm Mục 23.
+3. **Commit:** `commit_sim_turn` (đúng `expected_parent_revision`; đẩy `world_time`)
+   **trước khi kể**. Lỗi rào chắn thì sửa rồi commit lại.
+4. **Narrate:** Kể `[Sim-chat]` tự nhiên, sống động.
 
 ## 3. Trình bày
 - **KHÔNG** lộ mã kỹ thuật (`ent_...`, `rev_...`, UUID), JSON hay tên tool MCP

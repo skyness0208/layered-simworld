@@ -4434,6 +4434,178 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertEqual(self.db.load_turn_context(conversation_id=c_sens)["memories_by_entity"]["e_t3"], [])
 
+    # ------------------------------------------------------------------
+    # Scenario 26: Locked Out-chat axes/rules vs AI-inferred minimal defaults (§11-§12)
+    # ------------------------------------------------------------------
+    def test_26_locked_outchat_axes_vs_inferred_defaults_world_mechanism(self) -> None:
+        # Case A: Tu Tiên universe where user did NOT lock time (AI set inferred_defaults)
+        c_open = "conv_26_tutien_open"
+        init_o = self.db.init_sim_session(
+            conversation_id=c_open,
+            world_name="Vũ Trụ Tu Tiên (Mở)",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3D chuẩn",
+                "inferred_defaults": ["time_model", "space_model"],
+            },
+            initial_entities=[{"entity_id": "e_dainang", "name": "Tiên Đế"}],
+            initial_rules=[
+                {
+                    "rule_key": "default_day_cycle",
+                    "rule_kind": "world_law",
+                    "title": "Chu kỳ ngày đêm mặc định",
+                    "content": "Mặt trời mọc lặn 24 giờ.",
+                    "scope": {"origin": "inferred_default"},
+                },
+                {
+                    "rule_key": "explicit_outchat_law",
+                    "rule_kind": "world_law",
+                    "title": "Luật nền khóa cứng",
+                    "content": "Không tồn tại du hành ngược về trước lúc vũ trụ sinh ra.",
+                },
+            ],
+        )
+        h_o = init_o["active_head_revision_id"]
+        ctx_o = self.db.load_turn_context(conversation_id=c_open)
+        self.assertEqual(ctx_o["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertEqual(ctx_o["ontology_axis_authority"]["space_model"], "inferred_default")
+        # Must NOT fire false NONLINEAR alert just because inferred_defaults list exists
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in ctx_o["active_rule_alerts"]})
+
+        # Trying to modify inferred_default without world_mechanism_basis is still rejected
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_open,
+                expected_parent_revision=h_o,
+                actor_entity_id="e_dainang",
+                ontology_patch={"time_model": "branching_time"},
+            )
+        # Trying to tamper with locked_axes / inferred_defaults directly in Sim-chat is rejected
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_open,
+                expected_parent_revision=h_o,
+                actor_entity_id="e_dainang",
+                world_mechanism_basis="Tiên Đế thử mở khóa",
+                ontology_patch={"locked_axes": []},
+            )
+        # Đại Năng naturally bends unlocked inferred_default time_model AND updates inferred_default rule via world_mechanism_basis!
+        c1 = self.db.commit_sim_turn(
+            conversation_id=c_open,
+            expected_parent_revision=h_o,
+            actor_entity_id="e_dainang",
+            world_mechanism_basis="Đại Năng Tiên Đế vận dụng Thời Gian Pháp Tắc mở dòng thời gian song song",
+            ontology_patch={"time_model": "branching_time"},
+            rule_updates=[
+                {
+                    "rule_key": "default_day_cycle",
+                    "rule_kind": "amendment",
+                    "content": "Hai nhánh thời gian song song có chu kỳ nhật nguyệt độc lập.",
+                }
+            ],
+        )
+        h_o = c1["revision_id"]
+        ctx_o2 = self.db.load_turn_context(conversation_id=c_open)
+        self.assertEqual(ctx_o2["world"]["ontology_schema"]["time_model"], "branching_time")
+        self.assertEqual(ctx_o2["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in ctx_o2["active_rule_alerts"]})
+
+        # Đại Năng still CANNOT touch an explicit Out-chat world_law using world_mechanism_basis!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_open,
+                expected_parent_revision=h_o,
+                actor_entity_id="e_dainang",
+                world_mechanism_basis="Tiên Đế thử phá luật Out-chat khóa cứng",
+                rule_updates=[{"rule_key": "explicit_outchat_law", "content": "Phá luôn luật gốc"}],
+            )
+
+        # Newer Out-chat explicitly sets time_model='tuyến tính' -> promotes it OUT of inferred_defaults into locked_outchat!
+        oc_lock = self.db.apply_outchat_command(
+            conversation_id=c_open,
+            command_type="set_world_ontology",
+            payload={"ontology_patch": {"time_model": "tuyến tính"}},
+            expected_parent_revision=h_o,
+        )
+        h_o = oc_lock["revision_id"]
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=c_open)["ontology_axis_authority"]["time_model"],
+            "locked_outchat",
+        )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_open,
+                expected_parent_revision=h_o,
+                actor_entity_id="e_dainang",
+                world_mechanism_basis="Tiên Đế thử bẻ lại sau khi Out-chat đã khóa",
+                ontology_patch={"time_model": "branching_time"},
+            )
+
+        # Case B: Tu Tiên universe WITH explicitly locked linear time (`locked_axes: ["time_model"]`)
+        c_locked = "conv_26_tutien_locked"
+        init_l = self.db.init_sim_session(
+            conversation_id=c_locked,
+            world_name="Vũ Trụ Tu Tiên (Khóa Thời Gian)",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3D chuẩn",
+                "locked_axes": ["time_model"],
+                "inferred_defaults": ["space_model"],
+            },
+            initial_entities=[{"entity_id": "e_dainang", "name": "Tiên Đế"}],
+        )
+        h_l = init_l["active_head_revision_id"]
+        ctx_l = self.db.load_turn_context(conversation_id=c_locked)
+        self.assertEqual(ctx_l["ontology_axis_authority"]["time_model"], "locked_outchat")
+        self.assertEqual(ctx_l["ontology_axis_authority"]["space_model"], "inferred_default")
+
+        # Natural Đại Năng CANNOT bend locked time_model, even with world_mechanism_basis!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_locked,
+                expected_parent_revision=h_l,
+                actor_entity_id="e_dainang",
+                world_mechanism_basis="Tiên Đế dùng Thời Gian Pháp Tắc",
+                ontology_patch={"time_model": "branching_time"},
+            )
+        # Same Đại Năng CAN bend unlocked space_model (inferred_default)!
+        c_sp = self.db.commit_sim_turn(
+            conversation_id=c_locked,
+            expected_parent_revision=h_l,
+            actor_entity_id="e_dainang",
+            world_mechanism_basis="Tiên Đế xé rách không gian mở tiểu thế giới",
+            ontology_patch={"space_model": "multi_dimensional"},
+        )
+        h_l = c_sp["revision_id"]
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=c_locked)["world"]["ontology_schema"]["space_model"],
+            "multi_dimensional",
+        )
+        # Once Out-chat explicitly grants sim_reality_edit_granted covering time -> NOW Đại Năng CAN bend locked time_model!
+        p_t = self.db.apply_outchat_command(
+            conversation_id=c_locked,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_time_lord",
+                "holder_entity_id": "e_dainang",
+                "target_scope": "*",
+                "domain_scope": "thời gian",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=h_l,
+        )
+        c_tm = self.db.commit_sim_turn(
+            conversation_id=c_locked,
+            expected_parent_revision=p_t["revision_id"],
+            actor_entity_id="e_dainang",
+            permission_id="p_time_lord",
+            ontology_patch={"time_model": "branching_time"},
+        )
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=c_locked)["world"]["ontology_schema"]["time_model"],
+            "branching_time",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

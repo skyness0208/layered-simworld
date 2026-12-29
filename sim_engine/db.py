@@ -305,7 +305,13 @@ RULE_KEYS = frozenset(
     }
 )
 SIM_RULE_UPDATE_KEYS = RULE_KEYS | frozenset(
-    {"permission_id", "actor_entity_id", "domain", "premise_override_basis"}
+    {
+        "permission_id",
+        "actor_entity_id",
+        "domain",
+        "premise_override_basis",
+        "world_mechanism_basis",
+    }
 )
 REVOKE_RULE_KEYS = frozenset({"rule_id", "rule_key", "action"})
 PREMISE_EXTRA_KEYS = frozenset({"create_thread", "priority"})
@@ -937,6 +943,82 @@ def _is_erased_memory(tags: Any) -> bool:
     if isinstance(tags, list):
         return any(str(t) == ERASED_MEMORY_TAG for t in tags)
     return False
+
+
+_ONTOLOGY_META_KEYS = frozenset(
+    {"locked_axes", "inferred_defaults", "note", "notes", "description"}
+)
+_ONTOLOGY_CONTROL_KEYS = frozenset(
+    {
+        "permission_id",
+        "actor_entity_id",
+        "domain",
+        "premise_override_basis",
+        "world_mechanism_basis",
+    }
+)
+_ONTOLOGY_AXIS_ALIASES: dict[str, str] = {
+    "time": "time_model",
+    "temporal": "time_model",
+    "temporal_model": "time_model",
+    "space": "space_model",
+    "spatial": "space_model",
+    "spatial_model": "space_model",
+    "causality": "causality_model",
+    "causal": "causality_model",
+    "causal_model": "causality_model",
+    "identity": "identity_model",
+    "self": "identity_model",
+    "self_model": "identity_model",
+    "memory": "memory_model",
+}
+
+
+def _normalize_ontology_axis(key: str) -> str:
+    k = str(key).strip().lower()
+    return _ONTOLOGY_AXIS_ALIASES.get(k, k)
+
+
+def _get_ontology_axis_authority(ontology: Any) -> dict[str, str]:
+    """Classify each ontology axis as `'locked_outchat'` or `'inferred_default'` (§6/§11).
+
+    - Explicit `locked_axes` ALWAYS win -> `'locked_outchat'`.
+    - Axes in `inferred_defaults` or with value `''` / `'minimal_default'` -> `'inferred_default'`.
+    - Any other explicitly defined axis value (including legacy DBs without lists) -> `'locked_outchat'`.
+    """
+    if not isinstance(ontology, dict):
+        return {}
+    raw_locked = ontology.get("locked_axes")
+    locked_norm = {
+        _normalize_ontology_axis(x)
+        for x in (raw_locked if isinstance(raw_locked, list) else [])
+        if isinstance(x, str) and x.strip()
+    }
+    raw_inferred = ontology.get("inferred_defaults")
+    inferred_norm = {
+        _normalize_ontology_axis(x)
+        for x in (raw_inferred if isinstance(raw_inferred, list) else [])
+        if isinstance(x, str) and x.strip()
+    }
+    authority: dict[str, str] = {}
+    for ax in sorted(locked_norm):
+        authority[ax] = "locked_outchat"
+    for ax in sorted(inferred_norm):
+        if ax not in authority:
+            authority[ax] = "inferred_default"
+    for k, v in ontology.items():
+        if k in _ONTOLOGY_META_KEYS or k in _ONTOLOGY_CONTROL_KEYS:
+            continue
+        ax = _normalize_ontology_axis(k)
+        if ax in locked_norm:
+            authority[ax] = "locked_outchat"
+        elif ax in inferred_norm or (
+            isinstance(v, str) and v.strip().lower() in ("", "minimal_default")
+        ):
+            authority[ax] = "inferred_default"
+        else:
+            authority[ax] = "locked_outchat"
+    return authority
 
 
 def _get_reset_floor_seq(world: dict[str, Any]) -> int:
@@ -1960,6 +2042,12 @@ class SimEngineDB:
             scope_obj_final = {}
         if data.get("premise_override_basis"):
             scope_obj_final["_premise_override_basis"] = str(data["premise_override_basis"]).strip()
+        if data.get("world_mechanism_basis"):
+            scope_obj_final["_world_mechanism_basis"] = str(data["world_mechanism_basis"]).strip()
+            if prev_row is not None:
+                prev_sc = _loads(prev_row["scope_json"], {})
+                if isinstance(prev_sc, dict) and prev_sc.get("origin") == "inferred_default":
+                    scope_obj_final.setdefault("origin", "inferred_default")
         scope_json = _dumps(scope_obj_final)
 
         conn.execute(
@@ -3913,6 +4001,7 @@ class SimEngineDB:
         summary: str = "",
         actor_entity_id: str | None = None,
         permission_id: str | None = None,
+        world_mechanism_basis: str | None = None,
         executes_outchat_command: bool = False,
         outchat_commands: list[dict[str, Any]] | None = None,
         world_time: Any = None,
@@ -3985,9 +4074,40 @@ class SimEngineDB:
                     rule_updates=rule_list,
                 )
 
-                # Guardrail 2: Strict permission check for any world_rules or ontology modification in Sim-chat
-                validated_rule_perms: list[tuple[dict[str, Any], dict[str, Any]]] = []
+                # Guardrail 2: Strict permission check for locked Out-chat rules/ontology in Sim-chat;
+                # AI-inferred minimal defaults (`inferred_defaults` / `origin='inferred_default'`) may
+                # evolve naturally via established in-world mechanisms (`world_mechanism_basis`, §11-§12).
+                validated_rule_perms: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+                turn_mech_basis = str(world_mechanism_basis or "").strip()
                 for ru in rule_list:
+                    ru_perm_id = ru.get("permission_id") or permission_id
+                    ru_mech_basis = _opt_str(ru, "world_mechanism_basis", "").strip() or turn_mech_basis
+                    if not ru_perm_id and ru_mech_basis:
+                        existing_r = self._lookup_existing_target_rule(
+                            conn, world_id=world_id, rule_update=ru
+                        )
+                        ex_scope = (
+                            _loads(existing_r.get("scope_json"), {})
+                            if existing_r is not None
+                            else {}
+                        )
+                        req_prio = (
+                            _opt_int(ru, "priority_tier", 50, context="rule_updates")
+                            if ru.get("priority_tier") is not None
+                            else 50
+                        )
+                        if (
+                            existing_r is not None
+                            and existing_r.get("rule_kind") != "outchat_premise"
+                            and isinstance(ex_scope, dict)
+                            and ex_scope.get("origin") == "inferred_default"
+                            and ru.get("rule_kind") != "outchat_premise"
+                            and req_prio > 10
+                        ):
+                            ru_copy = dict(ru)
+                            ru_copy["world_mechanism_basis"] = ru_mech_basis
+                            validated_rule_perms.append((ru_copy, None))
+                            continue
                     perm = self._validate_sim_rule_permission(
                         conn,
                         world_id=world_id,
@@ -3997,15 +4117,63 @@ class SimEngineDB:
                     )
                     validated_rule_perms.append((ru, perm))
 
+                clean_ont_patch: dict[str, Any] | None = None
+                ont_used_mechanism = False
+                ont_mech_basis_used = ""
                 if ontology_patch:
-                    self._validate_sim_rule_permission(
-                        conn,
-                        world_id=world_id,
-                        rule_update=ontology_patch,
-                        turn_permission_id=permission_id,
-                        turn_actor_entity_id=actor_entity_id,
-                        for_ontology=True,
+                    ont_perm_id = ontology_patch.get("permission_id") or permission_id
+                    ont_mech_basis = (
+                        _opt_str(ontology_patch, "world_mechanism_basis", "").strip()
+                        or turn_mech_basis
                     )
+                    clean_ont_patch = {
+                        k: v for k, v in ontology_patch.items() if k not in _ONTOLOGY_CONTROL_KEYS
+                    }
+                    if not clean_ont_patch:
+                        raise ValidationError(
+                            "ontology_patch must contain at least one ontology axis key."
+                        )
+                    cur_ont_check = _loads(world["ontology_schema_json"], {})
+                    if not isinstance(cur_ont_check, dict):
+                        cur_ont_check = {}
+                    if not ont_perm_id:
+                        if any(k in ("locked_axes", "inferred_defaults") for k in clean_ont_patch):
+                            raise PermissionDeniedError(
+                                "Sim-chat cannot modify 'locked_axes' or 'inferred_defaults' without "
+                                "an active 'sim_reality_edit_granted' permission."
+                            )
+                        axis_auth = _get_ontology_axis_authority(cur_ont_check)
+                        locked_hits = [
+                            k
+                            for k in clean_ont_patch
+                            if axis_auth.get(_normalize_ontology_axis(k), "inferred_default")
+                            == "locked_outchat"
+                        ]
+                        if locked_hits:
+                            raise PermissionDeniedError(
+                                f"Ontology axis(es) {locked_hits} are explicitly locked by Out-chat and "
+                                "cannot be modified by natural Sim-chat powers without an active "
+                                "Out-chat-granted 'sim_reality_edit_granted' permission.",
+                                details={"locked_axes": locked_hits},
+                            )
+                        if not ont_mech_basis:
+                            raise PermissionDeniedError(
+                                "Modifying inferred-default ontology axis(es) in Sim-chat requires "
+                                "'world_mechanism_basis' explaining the established in-world mechanism "
+                                "(§11-§12), or an active 'sim_reality_edit_granted' permission_id.",
+                                details={"ontology_keys": sorted(clean_ont_patch.keys())},
+                            )
+                        ont_used_mechanism = True
+                        ont_mech_basis_used = ont_mech_basis
+                    else:
+                        self._validate_sim_rule_permission(
+                            conn,
+                            world_id=world_id,
+                            rule_update=ontology_patch,
+                            turn_permission_id=permission_id,
+                            turn_actor_entity_id=actor_entity_id,
+                            for_ontology=True,
+                        )
 
                 # Guardrail 2b: Protect outchat_premise threads from creation in Sim-chat;
                 # pruning/overriding an outchat_premise thread requires active sim_reality_edit_granted
@@ -4105,7 +4273,21 @@ class SimEngineDB:
                     cur_ont = _loads(world["ontology_schema_json"], {})
                     if not isinstance(cur_ont, dict):
                         cur_ont = {}
-                    new_ont = {**cur_ont, **ontology_patch} if ontology_patch else cur_ont
+                    if clean_ont_patch:
+                        new_ont = {**cur_ont, **clean_ont_patch}
+                        if ont_used_mechanism:
+                            # Keep axes modified via natural world mechanism marked as inferred_defaults
+                            # (never silently escalate an unlocked axis into an Out-chat lock).
+                            inf_list = list(new_ont.get("inferred_defaults") or [])
+                            inf_norm = {_normalize_ontology_axis(x) for x in inf_list if isinstance(x, str)}
+                            for k in clean_ont_patch:
+                                ax = _normalize_ontology_axis(k)
+                                if ax not in inf_norm:
+                                    inf_list.append(ax)
+                                    inf_norm.add(ax)
+                            new_ont["inferred_defaults"] = inf_list
+                    else:
+                        new_ont = cur_ont
                     conn.execute(
                         """
                         UPDATE worlds
@@ -4213,7 +4395,7 @@ class SimEngineDB:
                         revision_id=new_rev_id,
                         data=ru,
                         now=now,
-                        granted_by_permission_id=perm["permission_id"],
+                        granted_by_permission_id=(perm["permission_id"] if perm is not None else None),
                         allowed_keys=SIM_RULE_UPDATE_KEYS,
                         context="rule_updates",
                     )
@@ -5087,6 +5269,37 @@ class SimEngineDB:
                         new_ont = dict(cur_ont)
                     if world_update_payload.get("ontology_patch") is not None:
                         new_ont = {**new_ont, **world_update_payload["ontology_patch"]}
+                    # When Out-chat explicitly sets a concrete axis value (without placing it in
+                    # inferred_defaults in this call), promote it out of inferred_defaults per §5/§11.
+                    explicit_ont_sources: dict[str, Any] = {}
+                    if isinstance(world_update_payload.get("ontology_schema"), dict):
+                        explicit_ont_sources.update(world_update_payload["ontology_schema"])
+                    if isinstance(world_update_payload.get("ontology_patch"), dict):
+                        explicit_ont_sources.update(world_update_payload["ontology_patch"])
+                    if explicit_ont_sources and isinstance(new_ont.get("inferred_defaults"), list):
+                        explicit_inf = {
+                            _normalize_ontology_axis(x)
+                            for x in (
+                                explicit_ont_sources.get("inferred_defaults")
+                                if isinstance(explicit_ont_sources.get("inferred_defaults"), list)
+                                else []
+                            )
+                            if isinstance(x, str)
+                        }
+                        promoted_axes = {
+                            _normalize_ontology_axis(k)
+                            for k, v in explicit_ont_sources.items()
+                            if k not in _ONTOLOGY_META_KEYS
+                            and k not in _ONTOLOGY_CONTROL_KEYS
+                            and not (isinstance(v, str) and v.strip().lower() in ("", "minimal_default"))
+                            and _normalize_ontology_axis(k) not in explicit_inf
+                        }
+                        if promoted_axes:
+                            new_ont["inferred_defaults"] = [
+                                x
+                                for x in new_ont["inferred_defaults"]
+                                if not (isinstance(x, str) and _normalize_ontology_axis(x) in promoted_axes)
+                            ]
 
                     cur_meta = _loads(world["metadata_json"], {})
                     if not isinstance(cur_meta, dict):
@@ -6625,7 +6838,10 @@ class SimEngineDB:
             return False
         if isinstance(tm, (dict, list)) and tm:
             return False
-        serialized = json.dumps(ontology, ensure_ascii=False).lower()
+        scan_obj = {
+            k: v for k, v in ontology.items() if k not in ("locked_axes", "inferred_defaults")
+        }
+        serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
         for kw in (
             "nonlinear",
             "non-linear",
@@ -7367,9 +7583,13 @@ class SimEngineDB:
             ):
                 t2_observer_memories = list(sess_meta["t2_observer_memories"])
 
+            world_formatted = self._format_world(world)
+            ont_axis_authority = _get_ontology_axis_authority(
+                world_formatted.get("ontology_schema")
+            )
             result_ctx: dict[str, Any] = {
                 "conversation_id": conversation_id,
-                "world": self._format_world(world),
+                "world": world_formatted,
                 "active_head_revision_id": world["active_head_revision_id"],
                 "active_branch_id": world["active_branch_id"],
                 "user_session_state": self._format_session(session),
@@ -7387,6 +7607,8 @@ class SimEngineDB:
                 "scene_continuity": scene_continuity,
                 "active_rule_alerts": active_rule_alerts,
             }
+            if ont_axis_authority:
+                result_ctx["ontology_axis_authority"] = ont_axis_authority
             if t2_observer_memories:
                 result_ctx["t2_observer_memories"] = t2_observer_memories
             return result_ctx
@@ -7722,7 +7944,10 @@ class SimEngineDB:
                 triggers.append(f"{key}={val}")
             elif isinstance(val, (dict, list)) and val:
                 triggers.append(f"{key}=custom")
-        serialized = json.dumps(ontology, ensure_ascii=False).lower()
+        scan_obj = {
+            k: v for k, v in ontology.items() if k not in ("locked_axes", "inferred_defaults")
+        }
+        serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
         for kw in (
             "nonlinear",
             "non-linear",

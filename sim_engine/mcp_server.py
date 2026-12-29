@@ -189,6 +189,10 @@ def _rule_schema(*, for_sim: bool = False, for_init: bool = False) -> dict[str, 
             "type": "string",
             "description": "Required ONLY when an Out-chat-granted sim_reality_edit_granted permission lawfully overrides an older outchat_premise (or sets priority_tier<=10) per §5; explain why the permission covers it.",
         }
+        props["world_mechanism_basis"] = {
+            "type": "string",
+            "description": "Optional in-world mechanism justification (§11-§12) when updating a rule explicitly marked scope.origin='inferred_default' without needing sim_reality_edit_granted.",
+        }
     schema: dict[str, Any] = {
         "type": "object",
         "properties": props,
@@ -736,7 +740,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "ontology_schema": {
                     "type": "object",
-                    "description": "Optional ontology JSON object describing space/time/causality/identity (canonical optional keys: space_model, time_model, causality_model, identity_model, nonlinear).",
+                    "description": "Optional ontology JSON object describing space/time/causality/identity (canonical optional keys: space_model, time_model, causality_model, identity_model, nonlinear, locked_axes, inferred_defaults). Put user-locked axes in 'locked_axes' and AI-assumed minimal defaults in 'inferred_defaults' (§11).",
                 },
                 "initial_mode": {
                     "type": "string",
@@ -853,7 +857,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "permission_id": {
                     "type": "string",
-                    "description": "Active permission_id with effective_layer='sim_reality_edit_granted' when modifying world_rules.",
+                    "description": "Active permission_id with effective_layer='sim_reality_edit_granted' when modifying locked world_rules/ontology or T3 implanted memories.",
+                },
+                "world_mechanism_basis": {
+                    "type": "string",
+                    "description": "Optional in-world mechanism justification (§11-§12) allowing natural Sim-chat powers to evolve AI-inferred default ontology axes ('inferred_defaults'/'minimal_default') or 'inferred_default' rules without altering Out-chat locked axes/rules.",
                 },
                 "executes_outchat_command": {
                     "type": "boolean",
@@ -875,7 +883,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "ontology_patch": {
                     "type": "object",
-                    "description": "Optional world ontology patch in Sim-chat (strictly requires an active 'sim_reality_edit_granted' permission_id + matching actor_entity_id).",
+                    "description": "Optional world ontology patch in Sim-chat (locked Out-chat axes strictly require active 'sim_reality_edit_granted' permission_id + matching actor_entity_id; inferred_defaults/minimal_default axes may evolve naturally with world_mechanism_basis per §11-§12).",
                 },
                 "entity_updates": {
                     "type": "array",

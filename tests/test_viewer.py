@@ -1218,11 +1218,34 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertEqual(d2["active_rule_alerts"], [])
         self.assertNotIn("_reset_floor_seq", d2["world"]["metadata"])
 
-        # Verify UI template includes Observer permissions & T2 cross-host memories sections
+        # Verify UI template includes Observer permissions, T2 cross-host memories & Ontology authority badges
         _, _, html_bytes = self._http_get(f"{base_url}/")
         html_text = html_bytes.decode("utf-8")
         self.assertIn("Quyền hạn của Quan sát viên", html_text)
         self.assertIn("Ký ức xuyên vật chủ T2", html_text)
+        self.assertIn("Khóa Quản trị", html_text)
+        self.assertIn("Mặc định suy luận", html_text)
+
+        # Verify ontology_axis_authority cleanly exposes locked_outchat vs inferred_default without false nonlinear alert
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {
+                    "time_model": "tuyến tính",
+                    "space_model": "3D chuẩn",
+                    "locked_axes": ["time_model"],
+                    "inferred_defaults": ["space_model"],
+                },
+                "replace_ontology": True,
+            },
+        )
+        st3, _, raw3 = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st3, 200)
+        d3 = json.loads(raw3.decode("utf-8"))
+        self.assertEqual(d3["world"]["ontology_axis_authority"]["time_model"], "locked_outchat")
+        self.assertEqual(d3["world"]["ontology_axis_authority"]["space_model"], "inferred_default")
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d3["active_rule_alerts"]})
 
 
 if __name__ == "__main__":

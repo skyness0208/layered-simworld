@@ -2179,9 +2179,10 @@
         };
       }
 
-      function buildOntologyCards(ontology) {
+      function buildOntologyCards(ontology, authorityMap) {
         const ont = ontology && typeof ontology === "object" ? ontology : {};
-        const usedKeys = new Set(["note", "notes", "description"]);
+        const auth = authorityMap && typeof authorityMap === "object" ? authorityMap : {};
+        const usedKeys = new Set(["note", "notes", "description", "locked_axes", "inferred_defaults"]);
 
         const pickFirst = (keys) => {
           for (const k of keys) {
@@ -2196,26 +2197,31 @@
         const axes = [
           {
             title: "Không gian",
+            axisKey: "space_model",
             raw: pickFirst(["space", "space_model", "spatial", "spatial_model"]),
             fallback: "Không gian mặc định",
           },
           {
             title: "Thời gian",
+            axisKey: "time_model",
             raw: pickFirst(["time", "time_model", "temporal", "temporal_model"]),
             fallback: "Thời gian mặc định",
           },
           {
             title: "Nhân quả",
+            axisKey: "causality_model",
             raw: pickFirst(["causality", "causality_model", "causal", "causal_model"]),
             fallback: "Nhân quả mặc định",
           },
           {
             title: "Ký ức & Nhận thức",
+            axisKey: "memory_model",
             raw: pickFirst(["memory", "memory_model", "cognition", "perception"]),
             fallback: "Ký ức riêng từng cá thể",
           },
           {
             title: "Bản sắc",
+            axisKey: "identity_model",
             raw: pickFirst(["identity", "identity_model", "self", "self_model"]),
             fallback: "Bản sắc cá thể thống nhất",
           },
@@ -2223,7 +2229,7 @@
 
         const cards = axes.map((ax) => {
           const info = interpretOntologyValue(ax.raw, ax.fallback);
-          return { title: ax.title, ...info };
+          return { title: ax.title, authority: auth[ax.axisKey] || null, ...info };
         });
 
         // Include any extra custom ontology keys cleanly
@@ -2236,12 +2242,13 @@
                 label: "Thế giới phi tuyến",
                 desc: "Các chiều vận hành không tuân theo mô hình tuyến tính chuẩn.",
                 special: true,
+                authority: auth[k] || null,
               });
             }
             continue;
           }
           const info = interpretOntologyValue(v, "");
-          cards.push({ title: viAttrKey(k), ...info });
+          cards.push({ title: viAttrKey(k), authority: auth[k] || null, ...info });
         }
 
         const note = ont.note || ont.notes || ont.description || "";
@@ -3207,14 +3214,21 @@
           : "";
 
         // Ontology Cards
-        const { cards: ontoCards, note: ontoNote } = buildOntologyCards(w.ontology_schema);
+        const { cards: ontoCards, note: ontoNote } = buildOntologyCards(
+          w.ontology_schema,
+          w.ontology_axis_authority
+        );
         const ontoGridHtml = `<div class="ontology-grid">${ontoCards
           .map(
             (c) => `
             <div class="onto-card ${c.special ? "special" : ""}">
               <div class="onto-head">
                 <span>${esc(c.title)}</span>
-                ${c.special ? `<span class="badge badge-plum">Đặc thù</span>` : ""}
+                <span style="display:inline-flex;gap:4px;flex-wrap:wrap;">
+                  ${c.authority === "locked_outchat" ? `<span class="badge badge-plum" style="font-size:10px;padding:1px 6px;">Khóa Quản trị</span>` : ""}
+                  ${c.authority === "inferred_default" ? `<span class="badge" style="font-size:10px;padding:1px 6px;">Mặc định suy luận</span>` : ""}
+                  ${c.special ? `<span class="badge badge-ochre" style="font-size:10px;padding:1px 6px;">Đặc thù</span>` : ""}
+                </span>
               </div>
               <div class="onto-val">${esc(c.label)}</div>
               ${c.desc ? `<div class="onto-sub">${esc(c.desc)}</div>` : ""}

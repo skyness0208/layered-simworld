@@ -192,7 +192,10 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
             triggers.append(f"{key}={val}")
         elif isinstance(val, (dict, list)) and val:
             triggers.append(f"{key}=custom")
-    serialized = json.dumps(ontology, ensure_ascii=False).lower()
+    scan_obj = {
+        k: v for k, v in ontology.items() if k not in ("locked_axes", "inferred_defaults")
+    }
+    serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
     for kw in (
         "nonlinear",
         "non-linear",
@@ -905,12 +908,60 @@ def load_world_snapshot(
             world_meta = {
                 k: v for k, v in raw_world_meta.items() if k != "_reset_floor_seq"
             }
+            ont_schema_obj = _safe_json_loads(w["ontology_schema_json"], {})
+            if not isinstance(ont_schema_obj, dict):
+                ont_schema_obj = {}
+            _alias_map = {
+                "time": "time_model",
+                "temporal": "time_model",
+                "temporal_model": "time_model",
+                "space": "space_model",
+                "spatial": "space_model",
+                "spatial_model": "space_model",
+                "causality": "causality_model",
+                "causal": "causality_model",
+                "causal_model": "causality_model",
+                "identity": "identity_model",
+                "self": "identity_model",
+                "self_model": "identity_model",
+                "memory": "memory_model",
+            }
+            _norm_ax = lambda x: _alias_map.get(str(x).strip().lower(), str(x).strip().lower())
+            _locked_norm = {
+                _norm_ax(x)
+                for x in (ont_schema_obj.get("locked_axes") if isinstance(ont_schema_obj.get("locked_axes"), list) else [])
+                if isinstance(x, str) and x.strip()
+            }
+            _inferred_norm = {
+                _norm_ax(x)
+                for x in (ont_schema_obj.get("inferred_defaults") if isinstance(ont_schema_obj.get("inferred_defaults"), list) else [])
+                if isinstance(x, str) and x.strip()
+            }
+            ont_axis_authority: dict[str, str] = {}
+            for _ax in sorted(_locked_norm):
+                ont_axis_authority[_ax] = "locked_outchat"
+            for _ax in sorted(_inferred_norm):
+                ont_axis_authority.setdefault(_ax, "inferred_default")
+            for _k, _v in ont_schema_obj.items():
+                if _k in ("locked_axes", "inferred_defaults", "note", "notes", "description"):
+                    continue
+                _ax = _norm_ax(_k)
+                if _ax in _locked_norm:
+                    ont_axis_authority[_ax] = "locked_outchat"
+                elif _ax in _inferred_norm or (
+                    isinstance(_v, str) and _v.strip().lower() in ("", "minimal_default")
+                ):
+                    ont_axis_authority[_ax] = "inferred_default"
+                else:
+                    ont_axis_authority[_ax] = "locked_outchat"
+
             world_info = {
                 "world_id": selected_world_id,
                 "conversation_id": w["conversation_id"],
                 "name": w["name"],
                 "description": w["description"],
-                "ontology_schema": _safe_json_loads(w["ontology_schema_json"], {}),
+                "ontology_schema": ont_schema_obj,
+                "ontology_axis_authority": ont_axis_authority,
                 "active_head_revision": active_head,
                 "active_head_revision_id": active_head,
                 "active_branch_id": w["active_branch_id"],
