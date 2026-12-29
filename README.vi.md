@@ -4,9 +4,14 @@
 
 **Layered SimWorld** là bộ công cụ vận hành **Hệ thống mô phỏng phân tầng (`[Out-chat]` / `[Sim-chat]`)** chạy hoàn toàn bằng **thư viện chuẩn Python** (`0 pip install`), lưu trữ mỗi cuộc trò chuyện vào 1 tệp SQLite cô lập (`WAL + FTS5`) và đi kèm giao diện web **Sổ tay Thế giới** tuyệt đối chỉ đọc.
 
-- **Cơ sở dữ liệu cô lập theo phiên**: mỗi cuộc trò chuyện `/sim` có tệp SQLite riêng trong `data/worlds/`, hỗ trợ cây phiên bản kiểu Git (Rollback + nhánh nghịch lý song song), trigger khóa bất biến `outchat_audit_log`, cô lập ký ức theo chủ thể (`owner_entity_id`), khóa cứng `T3` bền vững qua thoát thể, xóa ký ức thoát thể `T4`, cửa sổ ký ức chống phình context (`memories_per_entity_limit`) và gợi ý tiếp nối cảnh trung lập (`scene_continuity`).
-- **Tích hợp đầy đủ cho Antigravity** (skill `/sim` + bộ hooks tự động Auto-GC / bơm UUID phiên / giữ kỷ luật commit) **và tương thích chuẩn MCP stdio** với Claude Desktop, Claude Code, Cursor.
-- **Sổ tay Thế giới (World Atlas)**: giao diện web chỉ đọc tuyệt đối (`mode=ro`, chặn mọi phương thức ghi HTTP) dùng mượt trên cả máy tính lẫn điện thoại qua LAN / Tailscale.
+- **Cơ sở dữ liệu cô lập & rào chắn chặt trong khuôn khổ `[Out-chat]`**: mỗi cuộc trò chuyện `/sim` có tệp SQLite riêng trong `data/worlds/`, hỗ trợ:
+  - **Cây phiên bản kiểu Git**: Rollback đa tầng (kể cả tua ngược về trước `reset_world` hay `delete_entity`) + ký ức nghịch lý có chọn lọc + trigger khóa bất biến `outchat_audit_log`.
+  - **Phân tách trục khóa cứng vs. mặc định suy luận mở (§5, §11–§12)**: trục bản thể trong `locked_axes`, luật nền, tiền đề `outchat_premise` (tự đồng bộ & tự đóng mạch nhắc việc đi kèm) và ký ức cấy `T3` bị khóa trước sức mạnh tự nhiên — chỉ vượt qua khi `[Out-chat]` cấp `sim_reality_edit_granted` (kèm cảnh báo `sensitive_scope_warnings` khi cấp quyền rộng); trong khi các trục/luật mặc định suy luận (`inferred_defaults`) được quyền năng tự nhiên phù hợp thế giới thay đổi bằng `world_mechanism_basis`.
+  - **Chống bịa vật phẩm & tự suy luận năng lực (§15 & §17)**: cấm dùng đồ không tồn tại/hỏng/cạn, đồng thời bắt buộc khai **cả `acquisition_basis` (4 nguồn chuẩn) VÀ `acquisition_reason`** (kèm câu nhắc tự suy luận năng lực thực tế & `rulebook_ref`) khi `[Sim-chat]` tạo đồ mới, phục hồi đồ hỏng/cạn hoặc tăng số lượng (`quantity`).
+  - **Cô lập ký ức chặt & 4 tầng nhập thể (`T1`–`T4`) + Quan sát viên**: tách biệt sự thật thế giới và kiến thức từng nhân vật (`owner_entity_id`), chặn tự bật lại ký ức đã xóa (`__erased__`) hay đổi trực tiếp chủ ký ức trong `[Sim-chat]` (đọc/đánh cắp ký ức ghi đúng bản ghi nhân quả), đồng bộ nhật ký xuyên xác `T2` (`t2_observer_memories`), khóa cứng `T3` bền vững qua thoát thể, xóa ký ức thoát thể `T4` (tự chuyển vỏ rỗng về `inanimate` và tự kích hoạt lại khi nhập lại).
+  - **Sẵn sàng chơi dài & sau `/compact`**: cửa sổ ký ức `memories_per_entity_limit` + FTS5 tiếng Việt, tự đóng dấu `world_time` lên sự kiện cho tính bù thời gian tuyến tính `scene_continuity` (tự tắt trên thế giới phi tuyến), và chỉ mục dòng `rulebook_ref` giúp AI sau `/compact` chỉ mở đọc lại đúng đoạn luật cần đối chiếu.
+- **Tích hợp đầy đủ cho Antigravity** (skill `/sim` < 5 KB + bộ hooks tự động Auto-GC / bơm UUID phiên / giữ kỷ luật commit) **và tương thích chuẩn MCP stdio** với Claude Desktop, Claude Code, Cursor.
+- **Sổ tay Thế giới (World Atlas)**: giao diện web tiếng Việt chỉ đọc tuyệt đối (`mode=ro`, chặn mọi phương thức ghi HTTP) hiển thị huy hiệu **Khóa Quản trị / Mặc định suy luận**, quyền Quan sát viên, nhật ký xuyên xác `T2`, dòng thời gian sạch sau `reset_world` — dùng mượt trên cả máy tính lẫn điện thoại qua LAN / Tailscale.
 
 ### Yêu cầu môi trường
 
@@ -77,7 +82,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Đảm bảo toàn bộ **40 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
+   Đảm bảo toàn bộ **53 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
 
 4. **Nhắc người dùng hoàn tất bước kích hoạt trên giao diện Antigravity**:
    - Mở thư mục `SimWorld` vừa cài làm **Project** (Workspace) trong Antigravity.
@@ -116,7 +121,7 @@ Lõi `sim_engine/mcp_server.py` chạy theo giao thức **MCP chuẩn (JSON-RPC 
 - Gõ **`/sim`** trong một cuộc trò chuyện mới để khởi tạo phiên mô phỏng phân tầng và tạo tệp SQLite riêng cho phiên đó.
 - **`[Out-chat]`** — dùng ngoặc tròn `(...)` để thiết lập thế giới, nhân vật, luật, tiền đề, chuyển chế độ quan sát viên / quản trị, nhập thể (`T1`–`T4`), thoát thể, hoặc phủ nhận sự kiện (rollback).
 - **`[Sim-chat]`** — nhập hành động tự nhiên, lời thoại `"..."`, suy nghĩ nội tâm `/.../` để diễn biến thế giới vận hành theo chu trình chuẩn `Load → Commit → Narrate`.
-- Khi phiên chat dài (30–60 lượt), bạn có thể gõ **`/compact`** để nén gọn khung chat mà **không ảnh hưởng dữ liệu trong SQLite** — lượt sau AI vẫn nạp lại đầy đủ World State chuẩn từ DB.
+- Khi phiên chat dài (30–60 lượt), bạn có thể gõ **`/compact`** để nén gọn khung chat mà **không ảnh hưởng dữ liệu trong SQLite** — lượt sau AI vẫn nạp lại đầy đủ World State chuẩn từ DB, và khi gặp cảnh báo/lỗi đặc thù sẽ dựa vào chỉ mục `rulebook_ref` để mở đối chiếu đúng đoạn dòng trong `luat_nen_goc.txt` (không cần đọc lại cả 628 dòng).
 
 ---
 
@@ -173,7 +178,7 @@ layered-simworld/
 │   └── skills/sim/                       # Skill /sim và bản sao nguyên văn luật nền
 ├── sim_engine/                           # Lõi SQLite (WAL + FTS5), MCP server & Auto-GC
 ├── viewer/                               # Máy chủ & giao diện web Sổ tay Thế giới (chỉ đọc)
-├── tests/                                # 40 bài kiểm thử tự động (unittest)
+├── tests/                                # 53 bài kiểm thử tự động (unittest)
 └── data/
     ├── worlds/.gitkeep                   # Chứa tệp SQLite thế giới (được .gitignore bỏ qua)
     └── runtime/.gitkeep                  # Chứa trạng thái phiên tạm (được .gitignore bỏ qua)

@@ -8,7 +8,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Stdlib%20Only)-2ea44f)
 ![SQLite WAL + FTS5](https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-003B57?logo=sqlite&logoColor=white)
 ![MCP stdio](https://img.shields.io/badge/Protocol-MCP%20(JSON--RPC%202.0%20stdio)-6f42c1)
-![Tests](https://img.shields.io/badge/Tests-40%20Unit%20%26%20E2E%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-53%20Unit%20%26%20E2E%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ---
@@ -19,16 +19,18 @@ Long-running LLM roleplay and world simulations inevitably break down when state
 
 **Layered SimWorld** moves the **Single Source of Truth** out of the chat window into an **isolated per-conversation SQLite database (`WAL + FTS5`)** enforced by hard ACID guardrails — with **zero external packages (`0 pip install`)**:
 
-- **Strict Layer Separation (`[Out-chat]` vs `[Sim-chat]`)**: Authoritative world setup/admin commands `(...)` are separated from in-world simulation turns (`Load → Reason → Commit → Narrate`). `[Sim-chat]` cannot forge Out-chat events, self-grant permissions, alter core rules without an explicit `sim_reality_edit_granted` permission, or use nonexistent/broken/depleted items.
-- **Per-Entity Knowledge Isolation & Epistemic States**: Separates **World Truth** (`entities`, `items_and_resources`, `sim_events`) from **Actor Knowledge** (`memories_and_knowledge` strictly filtered by `owner_entity_id` with 5 epistemic statuses: `confirmed`, `unverified`, `inferred`, `unknown`, `refuted`).
-- **Four Possession Modes (`T1`–`T4`) Enforced in Code**:
+- **Strict Layer Separation & Flexible Authority Within Out-chat (`[Out-chat]` vs `[Sim-chat]`)**: Authoritative world setup/admin commands `(...)` are separated from in-world simulation turns (`Load → Reason → Commit → Narrate`).
+  - **Locked Out-chat Axes vs. Open World Mechanisms (§5, §11–§12)**: Explicitly locked ontology axes (`locked_axes`), world laws, `outchat_premise` rules (auto-synced with their companion threads), and Out-chat `T3` implanted memories can ONLY be overridden in `[Sim-chat]` via an active Out-chat-granted `sim_reality_edit_granted` permission (with explicit `premise_override_basis` / `alteration_reason` and automatic **`sensitive_scope_warnings`** when granting broad powers). Open AI-inferred minimal defaults (`inferred_defaults` / `scope.origin="inferred_default"`) can evolve naturally via in-world powers with `world_mechanism_basis`.
+  - **Anti-Conjuring Item Guardrails (§15 & §17)**: Blocks using nonexistent, broken, or depleted items, and requires BOTH `acquisition_basis` (4 canonical origins) AND non-empty `acquisition_reason` (with a neutral capability self-check & `rulebook_ref`) whenever `[Sim-chat]` creates a new item, restores a `broken`/`depleted`/`disabled` item, or increases an item's `quantity`.
+- **Per-Entity Knowledge Isolation & Epistemic Integrity (§10)**: Separates **World Truth** (`entities`, `items_and_resources`, `sim_events`) from **Actor Knowledge** (`memories_and_knowledge` strictly isolated by `owner_entity_id` with 5 epistemic statuses: `confirmed`, `unverified`, `inferred`, `unknown`, `refuted`). Blocks raw `owner_entity_id` swaps and casual restoration of erased (`__erased__`) memories in `[Sim-chat]` while supporting legitimate mind-reading / memory-stealing via causal records.
+- **Four Possession Modes (`T1`–`T4`) & Observer Authority Enforced in Code**:
   - `T1`: Immersive roleplay (in-character knowledge only).
-  - `T2`: Transcendent observer entity carrying cross-host memory.
-  - `T3`: **Implanted-Memory Hard Lock** — freezes `implanted_meta_cutoff_revision` on the host entity (persisting even after detach!) and hard-blocks any Out-chat command execution in `[Sim-chat]`.
-  - `T4`: **Missing-Time Detach** — automatically erases host memories created during the possession window (`erased_by_T4_detach`) while preserving physical items and consequences.
-- **Git-Like Revision Tree & Paradox Rollback**: Periodic full snapshots + deltas allow exact state rollback (`rollback_to_revision`) with an **immutable `outchat_audit_log`** (locked by SQLite triggers) and optional selective **paradox memory grants** for designated entities.
-- **Long-Campaign Readiness**: Smart `memories_per_entity_limit` windowing (retains foundational/core + newest + confirmed memories, with FTS5 BM25 deep recall via `search_world_records`) and neutral `scene_continuity` hints (auto-disabled for non-linear / time-loop / timeless ontologies).
-- **Read-Only World Atlas (`viewer/`)**: Clean web UI opened in strict SQLite read-only mode (`mode=ro`, `query_only=ON`, HTTP write methods blocked) for browsing entities, isolated memories, rules, and rollback branches on desktop or mobile over LAN / Tailscale.
+  - `T2`: Transcendent observer entity carrying synchronized cross-host `t2_observer_memories` & detached-host awareness tracking (plus dedicated `__observer__` permissions).
+  - `T3`: **Implanted-Memory Hard Lock** — freezes `implanted_meta_cutoff_revision` on the host entity (persisting even after detach!), protects `t3_implanted` memories from casual Sim-chat erasure, and hard-blocks any Out-chat command execution in `[Sim-chat]`.
+  - `T4`: **Missing-Time Detach** — automatically erases host memories created during the possession window (`erased_by_T4_detach`), collapses empty vessels (`is_empty_vessel`) to `inanimate` on detach (reactivating on re-possession), while preserving physical items and consequences.
+- **Git-Like Revision Tree, Clean `reset_world` & Paradox Rollback**: Periodic full snapshots + deltas + diverged-branch auto-snapshots allow exact multi-hop rollback (`rollback_to_revision`) — even rolling back before a `reset_world` or `delete_entity` — with an **immutable `outchat_audit_log`** (locked by SQLite triggers) and optional selective **paradox memory grants**.
+- **Long-Campaign & Post-`/compact` Readiness**: Smart `memories_per_entity_limit` windowing (retains foundational/core + newest + confirmed memories, with FTS5 BM25 deep recall via `search_world_records`), automatic `world_time` event stamping for neutral linear `scene_continuity` (auto-disabled for non-linear / time-loop / timeless ontologies), and exact **`rulebook_ref` line pointers** on alerts & guardrail errors so post-`/compact` turns re-read only the needed rulebook section.
+- **Read-Only World Atlas (`viewer/`)**: Clean Vietnamese web UI opened in strict SQLite read-only mode (`mode=ro`, `query_only=ON`, HTTP write methods blocked) showing **Khóa Quản trị / Mặc định suy luận** ontology badges, Observer permissions, T2 cross-host logs, isolated memories, clean post-reset Timeline, and rollback branches on desktop or mobile over LAN / Tailscale.
 
 ---
 
@@ -61,18 +63,22 @@ flowchart TD
 
 ---
 
-## Two Guardrails in Action
+## Three Guardrails in Action
 
 ### 1. World Truth vs. Actor Knowledge Isolation (§10)
 - **World State (`items_and_resources`)**: `Nửa Chìa Khóa Bạc` (Silver Half-Key) exists in the Archive Hall behind a brass plaque.
 - **Linh's Memory (`owner_entity_id="ent_linh"`)**: `"Linh knows the second half of the silver key is hidden behind the brass plaque."` (`confirmed`, `core`)
 - **Minh's Memory (`owner_entity_id="ent_minh"`)**: `"Minh only knows someone broke into the Archive Hall last night."` (`confirmed`)
-- When Minh enters the Archive Hall, `load_turn_context(active_entity_ids=["ent_minh"])` shows the narrator the physical room truth while strictly isolating Minh's memory — preventing accidental secret leakage unless Minh actually searches and discovers it in-world.
+- When Minh enters the Archive Hall, `load_turn_context(active_entity_ids=["ent_minh"])` shows the narrator the physical room truth while strictly isolating Minh's memory — preventing accidental secret leakage (and blocking raw `owner_entity_id` swaps in `[Sim-chat]`) unless Minh discovers, reads, or steals it through an actual in-world cause.
 
 ### 2. T3 Implanted-Memory Hard Lock (§7.3 & §22)
 - User enters `T3` possession on Linh → `implanted_meta_cutoff_revision` freezes automatically on both the session and Linh's entity state (surviving `detach_possession`).
-- Any later Out-chat meta notes remain invisible to Linh in both `load_turn_context` and FTS5 `search_world_records`.
+- Any later Out-chat meta notes remain invisible to Linh in both `load_turn_context` and FTS5 `search_world_records`, and Linh's `t3_implanted` memories cannot be casually softened or erased in `[Sim-chat]` without an explicit Out-chat-granted `sim_reality_edit_granted` permission.
 - If Linh remembers the admin syntax and attempts `(spawn 100 amber crystals)` inside `[Sim-chat]`, `commit_sim_turn` rejects the execution with `T3GuardrailError` (`T3_OUTCHAT_FORBIDDEN`) — enforcing genuine in-world powerlessness.
+
+### 3. Locked Out-chat Axes vs. Open World Mechanisms & Anti-Conjuring Items (§11–§12, §15)
+- **Locked vs. Open Ontology**: If you initialize a cultivation realm without specifying time, `time_model` sits in `inferred_defaults` — an apex cultivator can naturally branch time using `world_mechanism_basis`. If you explicitly lock `time_model` in `locked_axes`, even an apex cultivator is blocked until `[Out-chat]` grants `sim_reality_edit_granted` (and `[Out-chat]` automatically surfaces `sensitive_scope_warnings` if broad powers could touch existing premises, laws, or `T3` hosts).
+- **Anti-Conjuring Items**: Creating a new item, restoring a `broken`/`depleted`/`disabled` item, or increasing item `quantity` in `[Sim-chat]` requires BOTH `acquisition_basis` (`crafted_or_manifested`, `world_consequence`, `neutral_minor_detail`, or verified `outchat_premise`) AND a non-empty `acquisition_reason`, prompting the AI to verify the character's real capabilities (with `rulebook_ref: luat_nen_goc.txt#L414-L482`) instead of indulging the user.
 
 ---
 
@@ -107,7 +113,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Confirm all **40 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
+   Confirm all **53 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
 
 4. **Prompt the user to finish activation in Antigravity**:
    - Open the cloned `SimWorld` folder as a **Project** (Workspace) in Antigravity.
@@ -184,9 +190,9 @@ The World Atlas opens SQLite with `file:<path>?mode=ro` + `PRAGMA query_only = O
 | Tool | Purpose |
 | :--- | :--- |
 | `init_sim_session` | Create or load `data/worlds/<conversation_id>.db` with WAL + FTS5 schema and root snapshot. |
-| `load_turn_context` | Load active-branch world state, strictly isolated per-owner memories (with smart windowing), `scene_continuity`, `active_threads`, and `active_rule_alerts`. |
-| `commit_sim_turn` | Atomically commit a `[Sim-chat]` turn with optimistic revision locking, universal stratification guardrails, T3 lock, rule-permission checks, and item state validation. |
-| `apply_outchat_command` | Execute authoritative `[Out-chat]` commands with immutable `outchat_audit_log`, automatic T3 cutoff freezing/stamping, and T4 detach memory erasure. |
+| `load_turn_context` | Load active-branch world state, `ontology_axis_authority`, `colocated_entities`, strictly isolated per-owner memories (with smart windowing), neutral `scene_continuity`, `active_threads`, and `active_rule_alerts` (with exact `rulebook_ref` line pointers). |
+| `commit_sim_turn` | Atomically commit a `[Sim-chat]` turn with optimistic revision locking, universal stratification guardrails, T3 lock, `world_mechanism_basis` / `premise_override_basis` / `sim_reality_edit_granted` gating, memory integrity checks, automatic `world_time` event stamping, and mandatory item `acquisition_basis` + `acquisition_reason` checks. |
+| `apply_outchat_command` | Execute authoritative `[Out-chat]` commands (including `delete_memory`, `reset_world`, observer permissions, `batch_update`) with immutable `outchat_audit_log`, `sensitive_scope_warnings` on broad grants, auto-synced `outchat_premise` threads, T3 cutoff freezing/stamping, and T4 detach memory erasure. |
 | `rollback_to_revision` | Restore exact world state to a prior revision, prune diverged branch from Sim-chat & FTS5, log immutably, and optionally apply selective `paradox_grants`. |
 | `search_world_records` | SQLite FTS5 BM25 search over active memories and events (respects T3 cutoff, excludes T4-erased & pruned records; optional authorized paradox search). |
 | `inspect_revision_history` | Inspect the revision tree (active & pruned branches) and immutable `outchat_audit_log`. |
@@ -210,7 +216,7 @@ layered-simworld/
 │   └── skills/sim/                       # Antigravity /sim skill + verbatim rulebook copy
 ├── sim_engine/                           # SQLite (WAL + FTS5) core, MCP stdio server, Auto-GC
 ├── viewer/                               # Strictly read-only World Atlas HTTP server & UI
-├── tests/                                # 40 unit, E2E, soak, wiring, viewer & portability tests
+├── tests/                                # 53 unit, E2E, soak, wiring, viewer & portability tests
 └── data/
     ├── worlds/.gitkeep                   # Personal *.db files (strictly gitignored)
     └── runtime/.gitkeep                  # Session *.state.json files (strictly gitignored)
