@@ -11,3 +11,6 @@
 
 # Windows batch launchers require CRLF
 *.bat text eol=crlf
+
+# Binary documentation assets
+*.png binary

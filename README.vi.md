@@ -1,0 +1,178 @@
+# Layered SimWorld — Hệ thống Mô phỏng Phân tầng cho Antigravity & MCP
+
+[English](./README.md) | **Tiếng Việt**
+
+**Layered SimWorld** là bộ công cụ vận hành **Hệ thống mô phỏng phân tầng (`[Out-chat]` / `[Sim-chat]`)** chạy hoàn toàn bằng **thư viện chuẩn Python** (`0 pip install`), lưu trữ mỗi cuộc trò chuyện vào 1 tệp SQLite cô lập (`WAL + FTS5`) và đi kèm giao diện web **Sổ tay Thế giới** tuyệt đối chỉ đọc.
+
+- **Cơ sở dữ liệu cô lập theo phiên**: mỗi cuộc trò chuyện `/sim` có tệp SQLite riêng trong `data/worlds/`, hỗ trợ cây phiên bản kiểu Git (Rollback + nhánh nghịch lý song song), trigger khóa bất biến `outchat_audit_log`, cô lập ký ức theo chủ thể (`owner_entity_id`), khóa cứng `T3` bền vững qua thoát thể, xóa ký ức thoát thể `T4`, cửa sổ ký ức chống phình context (`memories_per_entity_limit`) và gợi ý tiếp nối cảnh trung lập (`scene_continuity`).
+- **Tích hợp đầy đủ cho Antigravity** (skill `/sim` + bộ hooks tự động Auto-GC / bơm UUID phiên / giữ kỷ luật commit) **và tương thích chuẩn MCP stdio** với Claude Desktop, Claude Code, Cursor.
+- **Sổ tay Thế giới (World Atlas)**: giao diện web chỉ đọc tuyệt đối (`mode=ro`, chặn mọi phương thức ghi HTTP) dùng mượt trên cả máy tính lẫn điện thoại qua LAN / Tailscale.
+
+### Yêu cầu môi trường
+
+- **Python >= 3.10** có hỗ trợ **SQLite FTS5** (mặc định có sẵn trên bộ cài Python chính thức cho Windows, macOS và Linux).
+- **Git** và ứng dụng **Antigravity** (hoặc bất kỳ MCP stdio client nào như Claude Desktop / Claude Code / Cursor).
+
+---
+
+## Giao diện Sổ tay Thế giới (Dữ liệu mẫu giả lập)
+
+| Giao diện Máy tính (`127.0.0.1:8765`) | Giao diện Điện thoại (LAN / Tailscale) |
+| :---: | :---: |
+| <img src="./docs/atlas-desktop.png" alt="Sổ tay Thế giới — Bản Máy tính" width="560" /> | <img src="./docs/atlas-mobile.png" alt="Sổ tay Thế giới — Bản Điện thoại" width="240" /> |
+
+---
+
+## Luồng vận hành phân tầng (`[Out-chat]` / `[Sim-chat]`)
+
+```mermaid
+flowchart TD
+    User["Đầu vào người dùng"] --> Classify{"Phân loại tầng (Mục 8)"}
+    Classify -- "( ... ) Tầng Quản trị [Out-chat]" --> Outchat["apply_outchat_command / rollback_to_revision"]
+    Classify -- "Hành động / Lời nói / Suy nghĩ [Sim-chat]" --> Load["1. load_turn_context (ký ức cô lập, luật, scene_continuity)"]
+    Load --> Reason["2. Suy luận theo 24 mục Luật nền gốc"]
+    Reason --> Commit["3. commit_sim_turn (khóa revision + rào chắn T3 / luật / vật phẩm)"]
+    Commit --> Narrate["4. Xuất lời kể [Sim-chat] tự nhiên"]
+
+    Outchat --> DB[("SQLite cô lập mỗi phiên (WAL + FTS5 + trigger khóa audit)")]
+    Load --> DB
+    Commit --> DB
+    DB -. "Tuyệt đối chỉ đọc (mode=ro)" .-> Atlas["Sổ tay Thế giới (PC / Điện thoại qua LAN & Tailscale)"]
+```
+
+---
+
+## Hướng dẫn cài đặt tự động cho Antigravity
+
+> **Dành cho Antigravity trên máy mới**: Khi người dùng dán link repository này và yêu cầu *"tải về cài cho tôi"* (hoặc tương tự), hãy thực hiện tuần tự đúng 4 bước dưới đây:
+
+1. **Clone repository về máy**:
+   ```bash
+   git clone https://github.com/skyness0208/layered-simworld.git SimWorld
+   cd SimWorld
+   ```
+   *(Nếu người dùng chỉ định thư mục khác, clone vào đúng thư mục đó.)*
+
+2. **Chạy script cài đặt tự động `setup.py`**:
+   - Trên Windows:
+     ```powershell
+     python setup.py
+     ```
+   - Trên macOS / Linux:
+     ```bash
+     python3 setup.py
+     ```
+   Script sẽ tự động:
+   - Kiểm tra phiên bản Python >= 3.10 và khả năng chạy SQLite FTS5.
+   - Tạo sẵn 2 thư mục dữ liệu `data/worlds/` và `data/runtime/`.
+   - Tự sinh `.agents/mcp_config.json` và `.agents/hooks.json` theo đúng đường dẫn `sys.executable` đang chạy và vị trí thư mục thực tế của máy mới.
+   - Tự động chạy toàn bộ bộ kiểm thử `unittest`.
+
+3. **Chạy lại lệnh kiểm thử đầy đủ để xác nhận 100% PASS**:
+   - Trên Windows:
+     ```powershell
+     python -W default -m unittest discover -s tests -v
+     ```
+   - Trên macOS / Linux:
+     ```bash
+     python3 -W default -m unittest discover -s tests -v
+     ```
+   Đảm bảo toàn bộ **38 bài test** trả về `OK` (0 warning, 0 error).
+
+4. **Nhắc người dùng hoàn tất bước kích hoạt trên giao diện Antigravity**:
+   - Mở thư mục `SimWorld` vừa cài làm **Project** (Workspace) trong Antigravity.
+   - Bật layout **`Software Engineering`** (nếu chưa bật) để Antigravity nạp đầy đủ MCP server và lifecycle hooks của dự án.
+   - **Khởi động lại Antigravity 1 lần** để hệ thống nhận cấu hình mới trong `.agents/mcp_config.json` và `.agents/hooks.json`.
+   - Mở một cuộc trò chuyện mới trong Project và gõ `/sim` để bắt đầu mô phỏng.
+
+---
+
+## Dùng với Claude Desktop, Claude Code hoặc Cursor (MCP stdio chuẩn)
+
+Lõi `sim_engine/mcp_server.py` chạy theo giao thức **MCP chuẩn (JSON-RPC 2.0 over stdio)** và **Sổ tay Thế giới** chạy độc lập, nên bạn có thể gắn vào Claude Desktop, Claude Code hoặc Cursor qua cấu hình MCP:
+
+```json
+{
+  "mcpServers": {
+    "sim-db": {
+      "command": "python3",
+      "args": ["/duong-dan-toi/layered-simworld/sim_engine/mcp_server.py"],
+      "env": {
+        "PYTHONUTF8": "1",
+        "SIMWORLD_DATA_DIR": "/duong-dan-toi/layered-simworld/data/worlds"
+      }
+    }
+  }
+}
+```
+
+- **Trên Antigravity**: tự động hoàn toàn (skill `/sim`, tự bơm UUID `conversation_id`, hook `Stop` giữ kỷ luật commit, Auto-GC dọn `.db` mồ côi).
+- **Trên Claude Desktop / Claude Code / Cursor**: toàn bộ 7 tool MCP, khóa cứng SQLite (T1–T4, cô lập ký ức, Rollback) và Sổ tay Thế giới hoạt động y hệt; bạn chỉ cần dán quy trình từ `.agents/skills/sim/SKILL.md` + `mô phỏng phân tầng_bản chính.txt` vào Project Instructions / `CLAUDE.md` / `.cursor/rules` và chọn một tên `conversation_id` cố định cho mỗi thế giới (ví dụ `"the_gioi_01"`).
+
+---
+
+## Sử dụng nhanh trong Antigravity
+
+- Gõ **`/sim`** trong một cuộc trò chuyện mới để khởi tạo phiên mô phỏng phân tầng và tạo tệp SQLite riêng cho phiên đó.
+- **`[Out-chat]`** — dùng ngoặc tròn `(...)` để thiết lập thế giới, nhân vật, luật, tiền đề, chuyển chế độ quan sát viên / quản trị, nhập thể (`T1`–`T4`), thoát thể, hoặc phủ nhận sự kiện (rollback).
+- **`[Sim-chat]`** — nhập hành động tự nhiên, lời thoại `"..."`, suy nghĩ nội tâm `/.../` để diễn biến thế giới vận hành theo chu trình chuẩn `Load → Commit → Narrate`.
+- Khi phiên chat dài (30–60 lượt), bạn có thể gõ **`/compact`** để nén gọn khung chat mà **không ảnh hưởng dữ liệu trong SQLite** — lượt sau AI vẫn nạp lại đầy đủ World State chuẩn từ DB.
+
+---
+
+## Mở Sổ tay Thế giới (World Atlas — Chỉ đọc)
+
+Sổ tay Thế giới mở tệp SQLite ở chế độ **chỉ đọc tuyệt đối** (`mode=ro`, `query_only=ON`) và chặn toàn bộ phương thức ghi HTTP (`POST`, `PUT`, `DELETE`, `PATCH`), đảm bảo không bao giờ làm hỏng hay khóa file thế giới đang chơi.
+
+### 1. Xem trên máy tính (PC)
+
+- **Windows**: nhấp đúp tệp **`Mo_Bang_Theo_Doi.bat`** ở thư mục gốc (`http://127.0.0.1:8765`, tự động thử cổng kế tiếp nếu bận và tự mở trình duyệt).
+- **macOS / Linux**:
+  ```bash
+  python3 viewer/server.py --open-browser
+  ```
+
+### 2. Xem trên điện thoại (Wi-Fi LAN hoặc Tailscale)
+
+- **Windows**: nhấp đúp tệp **`Mo_Bang_Theo_Doi_Dien_Thoai.bat`** ở thư mục gốc (`0.0.0.0:8765`, tự in sẵn link **Tailscale** `http://100.x.y.z:8765` và link **Wi-Fi LAN**).
+- **macOS / Linux**:
+  ```bash
+  python3 viewer/server.py --host 0.0.0.0 --port 8765
+  ```
+
+### 3. Kết nối điện thoại đầy đủ (Remote Control + Tailscale)
+
+1. **Cài Tailscale** trên cả máy tính và điện thoại, đăng nhập cùng một tài khoản Tailscale (mạng riêng mã hóa, không cần mở port router).
+2. **Chơi trực tiếp qua Remote Control**: dùng **Remote Control** trên điện thoại để gửi lệnh `/sim`, `[Out-chat]` và `[Sim-chat]` vào phiên Antigravity trên máy tính.
+3. **Xem Sổ tay Thế giới song song**: chạy `Mo_Bang_Theo_Doi_Dien_Thoai.bat` trên PC, rồi mở trình duyệt điện thoại vào đúng địa chỉ **Tailscale** (`http://100.x.y.z:8765`) hiển thị trên cửa sổ dòng lệnh (bật nút **Tự làm mới** nếu muốn).
+4. *(Nếu lần đầu điện thoại không vào được cổng `8765` trên Windows)*: cho phép `python` đi qua **Windows Defender Firewall** cho mạng Private / Tailscale.
+
+---
+
+## Cấu trúc thư mục, Bảo mật Git & Giấy phép
+
+```text
+layered-simworld/
+├── setup.py                              # Script cài đặt tự động đa nền tảng
+├── README.md                             # Tài liệu tiếng Anh (trang chủ GitHub)
+├── README.vi.md                          # Tài liệu tiếng Việt đầy đủ (tệp này)
+├── LICENSE                               # Giấy phép MIT
+├── Mo_Bang_Theo_Doi.bat                  # Mở Sổ tay Thế giới cục bộ (Windows)
+├── Mo_Bang_Theo_Doi_Dien_Thoai.bat       # Mở Sổ tay Thế giới cho LAN / Tailscale (Windows)
+├── mô phỏng phân tầng_bản chính.txt      # Bản văn luật nền gốc (nguyên văn)
+├── docs/                                 # Ảnh minh họa từ dữ liệu giả lập
+├── .agents/
+│   ├── mcp_config.example.json           # Mẫu cấu hình MCP (không chứa đường dẫn máy)
+│   ├── hooks.example.json                # Mẫu cấu hình hooks (không chứa đường dẫn máy)
+│   ├── sim_hooks.py                      # Bộ xử lý lifecycle hooks cho /sim
+│   └── skills/sim/                       # Skill /sim và bản sao nguyên văn luật nền
+├── sim_engine/                           # Lõi SQLite (WAL + FTS5), MCP server & Auto-GC
+├── viewer/                               # Máy chủ & giao diện web Sổ tay Thế giới (chỉ đọc)
+├── tests/                                # 38 bài kiểm thử tự động (unittest)
+└── data/
+    ├── worlds/.gitkeep                   # Chứa tệp SQLite thế giới (được .gitignore bỏ qua)
+    └── runtime/.gitkeep                  # Chứa trạng thái phiên tạm (được .gitignore bỏ qua)
+```
+
+- **Bảo mật dữ liệu cá nhân**: `.gitignore` chặn tuyệt đối `data/worlds/*.db*`, `data/runtime/*.state.json`, `__pycache__/`, `*.pyc`, `*.bak`, và cấu hình mang đường dẫn cục bộ `.agents/mcp_config.json`, `.agents/hooks.json`.
+- **Giấy phép**: Mã nguồn phát hành theo **[MIT License](./LICENSE)**. Văn bản luật nền gốc (`mô phỏng phân tầng_bản chính.txt` và `.agents/skills/sim/references/luat_nen_goc.txt`) thuộc quyền tác giả `skyness0208`.

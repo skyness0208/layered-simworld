@@ -2385,9 +2385,9 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertTrue(custom_state.exists())
 
     # ------------------------------------------------------------------
-    # Scenario 17: Priority 1 — Detached T3 persistence & universal Sim stratification
+    # Scenario 17: Detached T3 persistence & universal Sim stratification
     # ------------------------------------------------------------------
-    def test_17_priority1_detached_t3_persistence_and_universal_sim_guardrails(self) -> None:
+    def test_17_detached_t3_persistence_and_universal_sim_guardrails(self) -> None:
         conv_id = str(uuid.uuid4())
         init = self.db.init_sim_session(
             conversation_id=conv_id,
@@ -2626,9 +2626,9 @@ class SimEngineTestSuite(unittest.TestCase):
         )
 
     # ------------------------------------------------------------------
-    # Scenario 18: Priority 2 — Smart memories_per_entity_limit windowing
+    # Scenario 18: Smart memories_per_entity_limit windowing
     # ------------------------------------------------------------------
-    def test_18_priority2_memories_per_entity_limit_preserves_core_and_recent(self) -> None:
+    def test_18_memories_per_entity_limit_preserves_core_and_recent(self) -> None:
         conv_id = str(uuid.uuid4())
         init = self.db.init_sim_session(
             conversation_id=conv_id,
@@ -2810,9 +2810,9 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertEqual(sc["memories_truncated_counts"], {"ent_hero": 9})
 
     # ------------------------------------------------------------------
-    # Scenario 19: Priority 3 — Neutral scene_continuity (linear, nonlinear, rollback)
+    # Scenario 19: Neutral scene_continuity (linear, nonlinear, rollback)
     # ------------------------------------------------------------------
-    def test_19_priority3_scene_continuity_linear_nonlinear_and_rollback(self) -> None:
+    def test_19_scene_continuity_linear_nonlinear_and_rollback(self) -> None:
         # A. Linear-time world with explicit in-world clock and off-screen NPC/location return
         conv_lin = str(uuid.uuid4())
         init = self.db.init_sim_session(

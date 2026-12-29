@@ -1,128 +1,222 @@
-# SimWorld — Hệ thống Mô phỏng Phân tầng cho Antigravity
+# Layered SimWorld
 
-**SimWorld** là bộ công cụ vận hành **Hệ thống mô phỏng phân tầng (`[Out-chat]` / `[Sim-chat]`)** trên Antigravity, chạy hoàn toàn bằng **thư viện chuẩn Python** (không cần `pip install`):
+> **Zero-dependency, SQLite-backed MCP engine for strict two-layer AI world simulation (`[Out-chat]` / `[Sim-chat]`) — built for Antigravity and compatible with any MCP stdio client (Claude Desktop, Claude Code, Cursor).**
 
-- **Cơ sở dữ liệu cô lập theo phiên**: mỗi cuộc trò chuyện `/sim` có một tệp SQLite riêng (`WAL + FTS5`) trong `data/worlds/`, quản lý cây phiên bản kiểu Git (rollback, nhánh song song, cô lập ký ức theo thực thể, khóa cứng `T3`, xóa ký ức thoát thể `T4`).
-- **Tích hợp sẵn cho Antigravity**: MCP server `sim-db`, skill `/sim` kèm trọn vẹn văn bản luật nền gốc, và bộ lifecycle hooks tự động (`SessionStart` Auto-GC, `PreToolUse` bơm `conversation_id`, `PostToolUse` & `Stop` giữ kỷ luật commit).
-- **Sổ tay Thế giới (World Atlas)**: giao diện web **tuyệt đối chỉ đọc** để tra cứu nhân vật, địa điểm, vật phẩm, luật thế giới, ký ức, dòng thời gian trên cả PC lẫn điện thoại.
+**English** | [Tiếng Việt](./README.vi.md)
 
-### Yêu cầu môi trường
-
-- **Python >= 3.10** có hỗ trợ **SQLite FTS5** (mặc định có sẵn trên bộ cài Python chính thức cho Windows, macOS và Linux).
-- **Git** và ứng dụng **Antigravity**.
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Stdlib%20Only)-2ea44f)
+![SQLite WAL + FTS5](https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-003B57?logo=sqlite&logoColor=white)
+![MCP stdio](https://img.shields.io/badge/Protocol-MCP%20(JSON--RPC%202.0%20stdio)-6f42c1)
+![Tests](https://img.shields.io/badge/Tests-38%20Unit%20%26%20E2E%20Passing-brightgreen)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ---
 
-## Hướng dẫn cài đặt tự động cho Antigravity
+## Why Layered SimWorld?
 
-> **Dành cho Antigravity trên máy mới**: Khi người dùng dán link repository này và yêu cầu *"tải về cài cho tôi"* (hoặc tương tự), hãy thực hiện tuần tự đúng 4 bước dưới đây:
+Long-running LLM roleplay and world simulations inevitably break down when state lives only in chat history: characters forget facts, leak each other's secrets, conjure items out of thin air, bypass world rules, or lose consistency after retcons.
 
-1. **Clone repository về máy**:
+**Layered SimWorld** moves the **Single Source of Truth** out of the chat window into an **isolated per-conversation SQLite database (`WAL + FTS5`)** enforced by hard ACID guardrails — with **zero external packages (`0 pip install`)**:
+
+- **Strict Layer Separation (`[Out-chat]` vs `[Sim-chat]`)**: Authoritative world setup/admin commands `(...)` are separated from in-world simulation turns (`Load → Reason → Commit → Narrate`). `[Sim-chat]` cannot forge Out-chat events, self-grant permissions, alter core rules without an explicit `sim_reality_edit_granted` permission, or use nonexistent/broken/depleted items.
+- **Per-Entity Knowledge Isolation & Epistemic States**: Separates **World Truth** (`entities`, `items_and_resources`, `sim_events`) from **Actor Knowledge** (`memories_and_knowledge` strictly filtered by `owner_entity_id` with 5 epistemic statuses: `confirmed`, `unverified`, `inferred`, `unknown`, `refuted`).
+- **Four Possession Modes (`T1`–`T4`) Enforced in Code**:
+  - `T1`: Immersive roleplay (in-character knowledge only).
+  - `T2`: Transcendent observer entity carrying cross-host memory.
+  - `T3`: **Implanted-Memory Hard Lock** — freezes `implanted_meta_cutoff_revision` on the host entity (persisting even after detach!) and hard-blocks any Out-chat command execution in `[Sim-chat]`.
+  - `T4`: **Missing-Time Detach** — automatically erases host memories created during the possession window (`erased_by_T4_detach`) while preserving physical items and consequences.
+- **Git-Like Revision Tree & Paradox Rollback**: Periodic full snapshots + deltas allow exact state rollback (`rollback_to_revision`) with an **immutable `outchat_audit_log`** (locked by SQLite triggers) and optional selective **paradox memory grants** for designated entities.
+- **Long-Campaign Readiness**: Smart `memories_per_entity_limit` windowing (retains foundational/core + newest + confirmed memories, with FTS5 BM25 deep recall via `search_world_records`) and neutral `scene_continuity` hints (auto-disabled for non-linear / time-loop / timeless ontologies).
+- **Read-Only World Atlas (`viewer/`)**: Clean web UI opened in strict SQLite read-only mode (`mode=ro`, `query_only=ON`, HTTP write methods blocked) for browsing entities, isolated memories, rules, and rollback branches on desktop or mobile over LAN / Tailscale.
+
+---
+
+## Visual Preview — Read-Only World Atlas
+
+*(Captured from synthetic demo data — personal worlds in `data/worlds/` are never committed to Git.)*
+
+| Desktop View (`127.0.0.1:8765`) | Mobile View (LAN / Tailscale) |
+| :---: | :---: |
+| <img src="./docs/atlas-desktop.png" alt="SimWorld World Atlas — Desktop View" width="560" /> | <img src="./docs/atlas-mobile.png" alt="SimWorld World Atlas — Mobile View" width="240" /> |
+
+---
+
+## Architecture & Turn Lifecycle
+
+```mermaid
+flowchart TD
+    User["User Input"] --> Classify{"Layer Classification"}
+    Classify -- "( ... ) Out-chat" --> Outchat["apply_outchat_command / rollback_to_revision"]
+    Classify -- "Action / Dialogue / Thought (Sim-chat)" --> Load["1. load_turn_context (isolated memories, rules, scene_continuity)"]
+    Load --> Reason["2. Reason under 24 Canonical Rules"]
+    Reason --> Commit["3. commit_sim_turn (optimistic lock + T3/rule/item guardrails)"]
+    Commit --> Narrate["4. Narrate in-world response"]
+
+    Outchat --> DB[("Isolated SQLite DB (WAL + FTS5 + immutable audit triggers)")]
+    Load --> DB
+    Commit --> DB
+    DB -. "Strict Read-Only (mode=ro)" .-> Atlas["World Atlas Web UI (PC / Mobile via LAN & Tailscale)"]
+```
+
+---
+
+## Two Guardrails in Action
+
+### 1. World Truth vs. Actor Knowledge Isolation (§10)
+- **World State (`items_and_resources`)**: `Nửa Chìa Khóa Bạc` (Silver Half-Key) exists in the Archive Hall behind a brass plaque.
+- **Linh's Memory (`owner_entity_id="ent_linh"`)**: `"Linh knows the second half of the silver key is hidden behind the brass plaque."` (`confirmed`, `core`)
+- **Minh's Memory (`owner_entity_id="ent_minh"`)**: `"Minh only knows someone broke into the Archive Hall last night."` (`confirmed`)
+- When Minh enters the Archive Hall, `load_turn_context(active_entity_ids=["ent_minh"])` shows the narrator the physical room truth while strictly isolating Minh's memory — preventing accidental secret leakage unless Minh actually searches and discovers it in-world.
+
+### 2. T3 Implanted-Memory Hard Lock (§7.3 & §22)
+- User enters `T3` possession on Linh → `implanted_meta_cutoff_revision` freezes automatically on both the session and Linh's entity state (surviving `detach_possession`).
+- Any later Out-chat meta notes remain invisible to Linh in both `load_turn_context` and FTS5 `search_world_records`.
+- If Linh remembers the admin syntax and attempts `(spawn 100 amber crystals)` inside `[Sim-chat]`, `commit_sim_turn` rejects the execution with `T3GuardrailError` (`T3_OUTCHAT_FORBIDDEN`) — enforcing genuine in-world powerlessness.
+
+---
+
+## Automated Setup for Antigravity
+
+> **For Antigravity on a new machine**: When the user shares this repository URL and asks you to clone and install it (e.g., *"clone and set this up for me"* / *"tải về cài cho tôi"*), run these 4 steps in order:
+
+1. **Clone the repository**:
    ```bash
-   git clone <LINK_REPO> SimWorld
+   git clone https://github.com/skyness0208/layered-simworld.git SimWorld
    cd SimWorld
    ```
-   *(Nếu người dùng chỉ định thư mục khác, clone vào đúng thư mục đó.)*
+   *(Or clone into the directory requested by the user.)*
 
-2. **Chạy script cài đặt tự động `setup.py`**:
-   - Trên Windows:
+2. **Run the cross-platform `setup.py` script** (Windows / macOS / Linux, Python >= 3.10 with SQLite FTS5):
+   - Windows:
      ```powershell
      python setup.py
      ```
-   - Trên macOS / Linux:
+   - macOS / Linux:
      ```bash
      python3 setup.py
      ```
-   Script sẽ tự động:
-   - Kiểm tra phiên bản Python >= 3.10 và khả năng chạy SQLite FTS5.
-   - Tạo sẵn 2 thư mục dữ liệu `data/worlds/` và `data/runtime/`.
-   - Tự sinh `.agents/mcp_config.json` và `.agents/hooks.json` theo đúng đường dẫn `sys.executable` đang chạy và vị trí thư mục thực tế của máy mới.
-   - Tự động chạy toàn bộ bộ kiểm thử `unittest`.
+   `setup.py` automatically checks Python >= 3.10 + SQLite FTS5, creates `data/worlds/` and `data/runtime/`, generates machine-local `.agents/mcp_config.json` and `.agents/hooks.json` using the exact active `sys.executable` and cloned repository path, and runs the test suite.
 
-3. **Chạy lại lệnh kiểm thử đầy đủ để xác nhận 100% PASS**:
-   - Trên Windows:
+3. **Run the full test suite to verify 100% PASS**:
+   - Windows:
      ```powershell
      python -W default -m unittest discover -s tests -v
      ```
-   - Trên macOS / Linux:
+   - macOS / Linux:
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Đảm bảo toàn bộ test trả về `OK` (không có lỗi hay thất bại).
+   Confirm all **38 tests** report `OK` with zero warnings or errors.
 
-4. **Nhắc người dùng hoàn tất bước kích hoạt trên giao diện Antigravity**:
-   - Mở thư mục `SimWorld` vừa cài làm **Project** (Workspace) trong Antigravity.
-   - Bật layout **`Software Engineering`** (nếu chưa bật) để Antigravity nạp đầy đủ MCP server và lifecycle hooks của dự án.
-   - **Khởi động lại Antigravity 1 lần** để hệ thống nhận cấu hình mới trong `.agents/mcp_config.json` và `.agents/hooks.json`.
-   - Mở một cuộc trò chuyện mới trong Project và gõ `/sim` để bắt đầu mô phỏng.
-
----
-
-## Sử dụng nhanh trong Antigravity
-
-- Gõ **`/sim`** trong một cuộc trò chuyện mới để khởi tạo phiên mô phỏng phân tầng và tạo tệp SQLite riêng cho phiên đó.
-- **`[Out-chat]`** — dùng ngoặc tròn `(...)` để thiết lập thế giới, nhân vật, luật, tiền đề, chuyển chế độ quan sát viên / quản trị, nhập thể (`T1`–`T4`), thoát thể, hoặc phủ nhận sự kiện (rollback).
-- **`[Sim-chat]`** — nhập hành động tự nhiên, lời thoại `"..."`, suy nghĩ nội tâm `/.../` để diễn biến thế giới vận hành theo chu trình chuẩn `Load → Commit → Narrate`.
-- Các cuộc trò chuyện thông thường không gõ `/sim` sẽ không bị ảnh hưởng bởi skill hay hook của SimWorld.
+4. **Prompt the user to finish activation in Antigravity**:
+   - Open the cloned `SimWorld` folder as a **Project** (Workspace) in Antigravity.
+   - Enable the **`Software Engineering`** layout (if not already active) so Antigravity loads workspace MCP servers and hooks.
+   - **Restart Antigravity once** to load `.agents/mcp_config.json` (`sim-db`) and `.agents/hooks.json`.
+   - Start a new conversation in the project and type `/sim` to begin.
 
 ---
 
-## Mở Sổ tay Thế giới (World Atlas — Chỉ đọc)
+## Using with Claude Desktop, Claude Code & Cursor (MCP stdio)
 
-Sổ tay Thế giới mở tệp SQLite ở chế độ **chỉ đọc tuyệt đối** (`mode=ro`, `query_only=ON`) và chặn toàn bộ phương thức ghi HTTP (`POST`, `PUT`, `DELETE`, `PATCH`), đảm bảo không bao giờ làm hỏng hay khóa file thế giới đang chơi.
+The core engine (`sim_engine/mcp_server.py`) speaks standard **MCP (JSON-RPC 2.0 over stdio)** and the Read-Only World Atlas (`viewer/server.py`) runs standalone — so you can use them in any MCP client.
 
-### 1. Xem trên máy tính (PC)
+| Capability | Antigravity | Claude Desktop / Claude Code / Cursor |
+| :--- | :---: | :---: |
+| Core MCP server (7 tools) & SQLite ACID guardrails | Full | Full |
+| Read-Only World Atlas web UI (`viewer/`) | Full | Full |
+| Automatic `/sim` skill loading | Built-in (`.agents/skills/sim/`) | Paste rules into Project Instructions / `CLAUDE.md` / `.cursor/rules` |
+| Lifecycle hooks (auto UUID `conversation_id`, commit enforcement, Auto-GC) | Built-in (`.agents/hooks.json`) | Pass a fixed `conversation_id` per world (e.g. `"world_01"`) |
 
-- **Windows**: nhấp đúp tệp **`Mo_Bang_Theo_Doi.bat`** ở thư mục gốc.
-  - Máy chủ lắng nghe cục bộ tại `http://127.0.0.1:8765` (tự động đổi sang cổng kế tiếp nếu 8765 đang bận) và tự mở trình duyệt.
-- **macOS / Linux**:
+### Generic MCP Client Configuration
+
+Add `sim-db` to your client's MCP config (`claude_desktop_config.json`, `.mcp.json`, or `.cursor/mcp.json`), replacing `/path/to/layered-simworld` and `python3` (or full Python path) with your local paths:
+
+```json
+{
+  "mcpServers": {
+    "sim-db": {
+      "command": "python3",
+      "args": ["/path/to/layered-simworld/sim_engine/mcp_server.py"],
+      "env": {
+        "PYTHONUTF8": "1",
+        "SIMWORLD_DATA_DIR": "/path/to/layered-simworld/data/worlds"
+      }
+    }
+  }
+}
+```
+
+Then instruct your assistant to follow the `Load → Reason → Commit → Narrate` cycle using the 7 `sim-db` tools (see [.agents/skills/sim/SKILL.md](./.agents/skills/sim/SKILL.md) and the full canonical rulebook in [mô phỏng phân tầng_bản chính.txt](./mô%20phỏng%20phân%20tầng_bản%20chính.txt)).
+
+---
+
+## Read-Only World Atlas & Mobile Viewing (LAN / Tailscale)
+
+The World Atlas opens SQLite with `file:<path>?mode=ro` + `PRAGMA query_only = ON` and rejects all HTTP write methods (`POST`, `PUT`, `DELETE`, `PATCH`), so it can run safely alongside an active simulation without ever locking or mutating your world database.
+
+- **Local PC (Windows)**: double-click `Mo_Bang_Theo_Doi.bat` (opens `http://127.0.0.1:8765`, auto-falls back to the next port if busy).
+- **Local PC (macOS / Linux)**:
   ```bash
   python3 viewer/server.py --open-browser
   ```
-
-### 2. Xem trên điện thoại (Wi-Fi LAN hoặc Tailscale)
-
-- **Windows**: nhấp đúp tệp **`Mo_Bang_Theo_Doi_Dien_Thoai.bat`** ở thư mục gốc.
-  - Máy chủ lắng nghe `0.0.0.0:8765` (chỉ đọc) và tự động in ra sẵn đường dẫn **Tailscale** (`http://100.x.y.z:8765`) cùng đường dẫn **Wi-Fi LAN** (`http://192.168.x.x:8765`) ngay trên màn hình cửa sổ dòng lệnh.
-- **macOS / Linux**:
+- **Phone via Wi-Fi LAN or Tailscale (Windows)**: double-click `Mo_Bang_Theo_Doi_Dien_Thoai.bat` (binds `0.0.0.0:8765` read-only and prints both your Tailscale `http://100.x.y.z:8765` and LAN URLs directly in the terminal).
+- **Phone via Wi-Fi LAN or Tailscale (macOS / Linux)**:
   ```bash
   python3 viewer/server.py --host 0.0.0.0 --port 8765
   ```
-
-### 3. Kết nối điện thoại đầy đủ (Remote Control + Tailscale)
-
-Để vừa chơi `/sim` vừa mở Sổ tay Thế giới trực tiếp trên điện thoại dù không ngồi trước máy tính:
-
-1. **Cài Tailscale** trên cả máy tính và điện thoại, đăng nhập cùng một tài khoản Tailscale (tạo mạng riêng mã hóa, không cần mở port router).
-2. **Chơi trực tiếp qua Remote Control**: dùng tính năng **Remote Control** trên điện thoại để gửi tin nhắn `/sim`, lệnh `[Out-chat]` và diễn biến `[Sim-chat]` vào phiên Antigravity đang chạy trên máy tính.
-3. **Xem Sổ tay Thế giới song song**: chạy `Mo_Bang_Theo_Doi_Dien_Thoai.bat` trên máy tính, rồi mở trình duyệt điện thoại vào đúng địa chỉ **Tailscale** (`http://100.x.y.z:8765`) hiển thị trong cửa sổ terminal (có thể bật nút **Tự làm mới** trên giao diện web).
-4. *(Nếu lần đầu điện thoại không truy cập được cổng `8765` trên Windows)*: cho phép ứng dụng `python` đi qua **Windows Defender Firewall** cho mạng Private / Tailscale.
+- **Playing + Browsing from Phone (Remote Control + Tailscale)**:
+  1. Install **Tailscale** on both your computer and phone (signed into the same account — encrypted private mesh, no router port forwarding required).
+  2. Send `/sim`, `[Out-chat]`, and `[Sim-chat]` turns via **Remote Control** on your phone.
+  3. Open the Tailscale URL (`http://100.x.y.z:8765`) in your phone browser to follow entities, memories, rules, and rollback history in real time (enable **Auto-refresh** in the top bar).
 
 ---
 
-## Cấu trúc thư mục & Bảo mật dữ liệu cá nhân
+## MCP Tools & Repository Layout
+
+### 7 Exposed MCP Tools (`sim-db`)
+
+| Tool | Purpose |
+| :--- | :--- |
+| `init_sim_session` | Create or load `data/worlds/<conversation_id>.db` with WAL + FTS5 schema and root snapshot. |
+| `load_turn_context` | Load active-branch world state, strictly isolated per-owner memories (with smart windowing), `scene_continuity`, `active_threads`, and `active_rule_alerts`. |
+| `commit_sim_turn` | Atomically commit a `[Sim-chat]` turn with optimistic revision locking, universal stratification guardrails, T3 lock, rule-permission checks, and item state validation. |
+| `apply_outchat_command` | Execute authoritative `[Out-chat]` commands with immutable `outchat_audit_log`, automatic T3 cutoff freezing/stamping, and T4 detach memory erasure. |
+| `rollback_to_revision` | Restore exact world state to a prior revision, prune diverged branch from Sim-chat & FTS5, log immutably, and optionally apply selective `paradox_grants`. |
+| `search_world_records` | SQLite FTS5 BM25 search over active memories and events (respects T3 cutoff, excludes T4-erased & pruned records; optional authorized paradox search). |
+| `inspect_revision_history` | Inspect the revision tree (active & pruned branches) and immutable `outchat_audit_log`. |
+
+### Project Structure & Privacy Guarantee
 
 ```text
-SimWorld/
-├── setup.py                              # Script cài đặt tự động đa nền tảng
-├── README.md                             # Tài liệu hướng dẫn này
-├── Mo_Bang_Theo_Doi.bat                  # Mở Sổ tay Thế giới cục bộ (Windows)
-├── Mo_Bang_Theo_Doi_Dien_Thoai.bat       # Mở Sổ tay Thế giới cho LAN / Tailscale (Windows)
-├── mô phỏng phân tầng_bản chính.txt      # Bản văn luật nền gốc (nguyên văn)
+layered-simworld/
+├── setup.py                              # Zero-dependency cross-platform setup script
+├── README.md                             # English documentation (this file)
+├── README.vi.md                          # Full Vietnamese documentation
+├── LICENSE                               # MIT License
+├── Mo_Bang_Theo_Doi.bat                  # Local World Atlas launcher (Windows)
+├── Mo_Bang_Theo_Doi_Dien_Thoai.bat       # LAN / Tailscale World Atlas launcher (Windows)
+├── mô phỏng phân tầng_bản chính.txt      # Canonical 24-section rulebook (Vietnamese)
+├── docs/                                 # Synthetic demo screenshots for README
 ├── .agents/
-│   ├── mcp_config.example.json           # Mẫu cấu hình MCP (không chứa đường dẫn máy)
-│   ├── hooks.example.json                # Mẫu cấu hình hooks (không chứa đường dẫn máy)
-│   ├── sim_hooks.py                      # Bộ xử lý lifecycle hooks cho /sim
-│   └── skills/sim/                       # Skill /sim và bản sao nguyên văn luật nền
-├── sim_engine/                           # Lõi SQLite (WAL + FTS5), MCP server & Auto-GC
-├── viewer/                               # Máy chủ & giao diện web Sổ tay Thế giới (chỉ đọc)
-├── tests/                                # Bộ kiểm thử tự động (unittest)
+│   ├── mcp_config.example.json           # Portable MCP config template
+│   ├── hooks.example.json                # Portable Antigravity hooks template
+│   ├── sim_hooks.py                      # Lifecycle hooks (Auto-GC, UUID inject, Stop guard)
+│   └── skills/sim/                       # Antigravity /sim skill + verbatim rulebook copy
+├── sim_engine/                           # SQLite (WAL + FTS5) core, MCP stdio server, Auto-GC
+├── viewer/                               # Strictly read-only World Atlas HTTP server & UI
+├── tests/                                # 38 unit, E2E, wiring, viewer & portability tests
 └── data/
-    ├── worlds/.gitkeep                   # Chứa các tệp SQLite thế giới (được .gitignore bỏ qua)
-    └── runtime/.gitkeep                  # Chứa trạng thái phiên tạm (được .gitignore bỏ qua)
+    ├── worlds/.gitkeep                   # Personal *.db files (strictly gitignored)
+    └── runtime/.gitkeep                  # Session *.state.json files (strictly gitignored)
 ```
 
-### Chính sách bảo mật Git (`.gitignore`)
+Personal simulation worlds (`data/worlds/*.db*`), session states (`data/runtime/*.state.json`), and machine-local configs (`.agents/mcp_config.json`, `.agents/hooks.json`) are strictly excluded by `.gitignore` and verified by automated portability tests.
 
-- **Không bao giờ đưa dữ liệu chơi cá nhân lên Git**: toàn bộ `data/worlds/*.db`, `*.db-wal`, `*.db-shm`, `data/runtime/*.state.json`, `__pycache__/`, `*.pyc`, `*.bak` và tệp tạm đều bị loại trừ bởi `.gitignore`.
-- **Không bao giờ đưa đường dẫn riêng của máy lên Git**: `.agents/mcp_config.json` và `.agents/hooks.json` được tạo cục bộ bởi `python setup.py` và nằm trong `.gitignore`; trên repo chỉ lưu 2 mẫu sạch `.agents/mcp_config.example.json` và `.agents/hooks.example.json`.
+---
+
+## License
+
+The source code in this repository is licensed under the **[MIT License](./LICENSE)**.
+
+The canonical rulebook text (`mô phỏng phân tầng_bản chính.txt` and `.agents/skills/sim/references/luat_nen_goc.txt`) is authored by `skyness0208` and included in this repository with attribution preserved.
