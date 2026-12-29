@@ -17,6 +17,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import setup as sim_setup
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS_DIR = REPO_ROOT / ".agents"
 SOURCE_RULE_FILE = REPO_ROOT / "mô phỏng phân tầng_bản chính.txt"
@@ -24,7 +26,9 @@ SKILL_DIR = AGENTS_DIR / "skills" / "sim"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REF_RULE_FILE = SKILL_DIR / "references" / "luat_nen_goc.txt"
 MCP_CONFIG_PATH = AGENTS_DIR / "mcp_config.json"
+MCP_EXAMPLE_PATH = AGENTS_DIR / "mcp_config.example.json"
 HOOKS_JSON_PATH = AGENTS_DIR / "hooks.json"
+HOOKS_EXAMPLE_PATH = AGENTS_DIR / "hooks.example.json"
 SIM_HOOKS_PY = AGENTS_DIR / "sim_hooks.py"
 
 EXPECTED_RULE_BYTES = 33307
@@ -60,7 +64,7 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
             cfg = json.loads(HOOKS_JSON_PATH.read_text(encoding="utf-8"))
             spec = next(iter(cfg.values()))
             return str(spec["SessionStart"][0]["command"])
-        return f"{sys.executable} sim_hooks.py"
+        return sim_setup.format_hook_command(os.path.abspath(sys.executable))
 
     def _run_hook_cmd(
         self,
@@ -162,8 +166,15 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
     # 2. mcp_config.json & hooks.json JSON + Antigravity schema checks
     # ------------------------------------------------------------------
     def test_03_mcp_config_schema_and_stdio_env_wiring(self) -> None:
-        self.assertTrue(MCP_CONFIG_PATH.exists())
-        cfg = json.loads(MCP_CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertTrue(MCP_EXAMPLE_PATH.exists(), ".agents/mcp_config.example.json must exist.")
+        example_cfg = json.loads(MCP_EXAMPLE_PATH.read_text(encoding="utf-8"))
+        self.assertIn("sim-db", example_cfg.get("mcpServers", {}))
+
+        if MCP_CONFIG_PATH.exists():
+            cfg = json.loads(MCP_CONFIG_PATH.read_text(encoding="utf-8"))
+        else:
+            # Hermetic fallback for fresh git clones / CI before `python setup.py` runs
+            cfg = sim_setup.build_mcp_config(REPO_ROOT, os.path.abspath(sys.executable))
 
         self.assertIn("mcpServers", cfg)
         self.assertIn("sim-db", cfg["mcpServers"])
@@ -249,9 +260,16 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
         self.assertTrue((self.worlds_dir / f"{conv_id}.db").exists())
 
     def test_04_hooks_json_schema_and_structure(self) -> None:
-        self.assertTrue(HOOKS_JSON_PATH.exists())
+        self.assertTrue(HOOKS_EXAMPLE_PATH.exists(), ".agents/hooks.example.json must exist.")
+        example_hooks = json.loads(HOOKS_EXAMPLE_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(len(example_hooks), 1)
         self.assertTrue(SIM_HOOKS_PY.exists())
-        hooks_cfg = json.loads(HOOKS_JSON_PATH.read_text(encoding="utf-8"))
+
+        if HOOKS_JSON_PATH.exists():
+            hooks_cfg = json.loads(HOOKS_JSON_PATH.read_text(encoding="utf-8"))
+        else:
+            # Hermetic fallback for fresh git clones / CI before `python setup.py` runs
+            hooks_cfg = sim_setup.build_hooks_config(os.path.abspath(sys.executable))
 
         self.assertIsInstance(hooks_cfg, dict)
         self.assertNotIn("session-start-poc", hooks_cfg)

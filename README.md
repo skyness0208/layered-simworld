@@ -8,7 +8,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Stdlib%20Only)-2ea44f)
 ![SQLite WAL + FTS5](https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-003B57?logo=sqlite&logoColor=white)
 ![MCP stdio](https://img.shields.io/badge/Protocol-MCP%20(JSON--RPC%202.0%20stdio)-6f42c1)
-![Tests](https://img.shields.io/badge/Tests-38%20Unit%20%26%20E2E%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-40%20Unit%20%26%20E2E%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ---
@@ -107,7 +107,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Confirm all **38 tests** report `OK` with zero warnings or errors.
+   Confirm all **40 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`.)
 
 4. **Prompt the user to finish activation in Antigravity**:
    - Open the cloned `SimWorld` folder as a **Project** (Workspace) in Antigravity.
@@ -160,8 +160,13 @@ The World Atlas opens SQLite with `file:<path>?mode=ro` + `PRAGMA query_only = O
   ```bash
   python3 viewer/server.py --open-browser
   ```
-- **Phone via Wi-Fi LAN or Tailscale (Windows)**: double-click `Mo_Bang_Theo_Doi_Dien_Thoai.bat` (binds `0.0.0.0:8765` read-only and prints both your Tailscale `http://100.x.y.z:8765` and LAN URLs directly in the terminal).
-- **Phone via Wi-Fi LAN or Tailscale (macOS / Linux)**:
+- **Phone via Tailscale only (recommended on public Wi-Fi — Windows / macOS / Linux)**:
+  ```bash
+  python3 viewer/server.py --tailscale-only --port 8765
+  ```
+  Binds strictly to your Tailscale IP (`100.64.0.0/10`) and fails closed if Tailscale is off, so devices on public Wi-Fi cannot read your world database.
+- **Phone via trusted home Wi-Fi LAN or Tailscale (Windows)**: double-click `Mo_Bang_Theo_Doi_Dien_Thoai.bat` (binds `0.0.0.0:8765` read-only and prints both your Tailscale `http://100.x.y.z:8765` and LAN URLs directly in the terminal; avoid using `0.0.0.0` on untrusted public Wi-Fi).
+- **Phone via trusted home Wi-Fi LAN or Tailscale (macOS / Linux)**:
   ```bash
   python3 viewer/server.py --host 0.0.0.0 --port 8765
   ```
@@ -205,7 +210,7 @@ layered-simworld/
 │   └── skills/sim/                       # Antigravity /sim skill + verbatim rulebook copy
 ├── sim_engine/                           # SQLite (WAL + FTS5) core, MCP stdio server, Auto-GC
 ├── viewer/                               # Strictly read-only World Atlas HTTP server & UI
-├── tests/                                # 38 unit, E2E, wiring, viewer & portability tests
+├── tests/                                # 40 unit, E2E, soak, wiring, viewer & portability tests
 └── data/
     ├── worlds/.gitkeep                   # Personal *.db files (strictly gitignored)
     └── runtime/.gitkeep                  # Session *.state.json files (strictly gitignored)

@@ -1749,8 +1749,8 @@ def create_server(
     )
 
 
-def _discover_phone_urls(port: int) -> tuple[list[str], list[str]]:
-    """Return (tailscale_urls, lan_urls) for IPv4 addresses on this machine."""
+def _discover_local_ips() -> tuple[list[str], list[str]]:
+    """Return (tailscale_ips, lan_ips) for IPv4 addresses on this machine."""
     import ipaddress
     import socket
 
@@ -1763,12 +1763,14 @@ def _discover_phone_urls(port: int) -> tuple[list[str], list[str]]:
                 candidates.add(ip)
     except OSError:
         pass
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(("8.8.8.8", 80))
-            candidates.add(sock.getsockname()[0])
-    except OSError:
-        pass
+    # Kernel route lookups (UDP connect sends zero packets) for default LAN and Tailscale MagicDNS
+    for probe_ip, probe_port in (("8.8.8.8", 80), ("100.100.100.100", 53)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((probe_ip, probe_port))
+                candidates.add(sock.getsockname()[0])
+        except OSError:
+            pass
 
     tailscale_ips: list[str] = []
     lan_ips: list[str] = []
@@ -1783,6 +1785,12 @@ def _discover_phone_urls(port: int) -> tuple[list[str], list[str]]:
             tailscale_ips.append(raw)
         elif addr.is_private:
             lan_ips.append(raw)
+    return tailscale_ips, lan_ips
+
+
+def _discover_phone_urls(port: int) -> tuple[list[str], list[str]]:
+    """Return (tailscale_urls, lan_urls) for IPv4 addresses on this machine."""
+    tailscale_ips, lan_ips = _discover_local_ips()
     return (
         [f"http://{ip}:{port}" for ip in tailscale_ips],
         [f"http://{ip}:{port}" for ip in lan_ips],
@@ -1802,6 +1810,11 @@ def main(argv: list[str] | None = None) -> int:
         "--host",
         default=LOCALHOST,
         help=f"Địa chỉ IP lắng nghe (mặc định: {LOCALHOST}; dùng 0.0.0.0 để xem trên điện thoại qua LAN/Tailscale).",
+    )
+    parser.add_argument(
+        "--tailscale-only",
+        action="store_true",
+        help="Chỉ lắng nghe trên IP Tailscale (100.64.0.0/10), không mở cổng ra Wi-Fi LAN công cộng.",
     )
     parser.add_argument(
         "--port",
@@ -1827,7 +1840,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     worlds_dir = Path(args.worlds_dir)
-    bind_host = (args.host or LOCALHOST).strip() or LOCALHOST
+    if args.tailscale_only:
+        ts_ips, _ = _discover_local_ips()
+        if not ts_ips:
+            sys.stderr.write(
+                "[LỖI] Không phát hiện giao diện Tailscale (dải 100.64.0.0/10). "
+                "Từ chối tự mở ra 0.0.0.0 để bảo vệ quyền riêng tư; hãy bật Tailscale rồi thử lại.\n"
+            )
+            return 2
+        bind_host = ts_ips[0]
+    else:
+        bind_host = (args.host or LOCALHOST).strip() or LOCALHOST
     server, bound_port = create_server(
         worlds_dir=worlds_dir,
         host=bind_host,
@@ -1839,7 +1862,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print("=" * 64)
     print("  SimWorld — Sổ tay Thế giới (Tuyệt đối chỉ đọc)")
-    print(f"  Địa chỉ PC   : {url}")
+    if args.tailscale_only:
+        print(f"  Tailscale    : {url} (chỉ mở riêng mạng Tailscale)")
+    else:
+        print(f"  Địa chỉ PC   : {url}")
     if bind_host in ("0.0.0.0", "::"):
         tailscale_urls, lan_urls = _discover_phone_urls(bound_port)
         print("  --- MỞ TRÊN ĐIỆN THOẠI (LAN / TAILSCALE) ---")
@@ -1853,6 +1879,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  Wi-Fi (LAN)  : {lan_url}")
         else:
             print("  Wi-Fi (LAN)  : (chưa phát hiện IP nội bộ LAN)")
+        print("  Lưu ý mạng   : 0.0.0.0 cho phép máy cùng Wi-Fi đọc; dùng --tailscale-only khi ở Wi-Fi công cộng.")
     print(f"  Thư mục DB   : {worlds_dir}")
     print("  Chế độ SQLite: file:<path>?mode=ro (timeout=2s, query_only=ON)")
     print("  Nhấn Ctrl+C để dừng máy chủ.")

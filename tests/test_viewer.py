@@ -1030,6 +1030,25 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertIn("http://127.0.0.1:8765", text)
         self.assertIn("--open-browser", text)
 
+    # ------------------------------------------------------------------
+    # Test 7: --tailscale-only fails closed when Tailscale is absent
+    # ------------------------------------------------------------------
+    def test_07_tailscale_only_fails_closed_without_tailscale_interface(self) -> None:
+        from unittest import mock
+        import io
+        from viewer import server as viewer_server
+
+        err_buf = io.StringIO()
+        with mock.patch.object(
+            viewer_server, "_discover_local_ips", return_value=([], ["192.168.1.25"])
+        ), mock.patch.object(viewer_server.sys, "stderr", err_buf):
+            rc = viewer_server.main(
+                ["--tailscale-only", "--worlds-dir", str(self.worlds_dir)]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("Tailscale", err_buf.getvalue())
+        self.assertIn("0.0.0.0", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

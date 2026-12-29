@@ -3039,6 +3039,154 @@ class SimEngineTestSuite(unittest.TestCase):
             )
         )
 
+    # ------------------------------------------------------------------
+    # Scenario 20: Long-campaign soak (120 turns), cross-snapshot rollback & concurrent lock
+    # ------------------------------------------------------------------
+    def test_20_long_campaign_soak_cross_snapshot_rollback_and_concurrent_lock(self) -> None:
+        import threading
+
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Long Campaign Soak",
+            snapshot_interval=10,
+            initial_entities=[
+                {"entity_id": "ent_hero", "name": "Kien", "location_ref": "outpost"}
+            ],
+            initial_items=[
+                {
+                    "item_id": "item_rations",
+                    "name": "Rations",
+                    "item_kind": "resource",
+                    "owner_or_holder": "ent_hero",
+                    "location_ref": "outpost",
+                    "quantity": 150.0,
+                }
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # Seed a foundational core memory before 120 turns of play
+        core_rev = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_core_vow",
+                "owner_entity_id": "ent_hero",
+                "content": "Kien carries the original obsidian compass from the northern tower",
+                "epistemic_status": "confirmed",
+                "source_basis": "outchat_established",
+                "tags": ["core"],
+            },
+            expected_parent_revision=head,
+        )
+        head = core_rev["revision_id"]
+
+        checkpoint_rev_25: str | None = None
+        for turn in range(1, 121):
+            t = self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_hero",
+                summary=f"Campaign turn {turn}",
+                item_usages=[{"item_id": "item_rations", "consume_quantity": 1}],
+                memories=[
+                    {
+                        "memory_id": f"mem_turn_{turn:03d}",
+                        "owner_entity_id": "ent_hero",
+                        "content": f"Turn {turn} expedition note marker_turn_{turn:03d}",
+                        "epistemic_status": "confirmed" if turn % 5 == 0 else "unverified",
+                        "source_basis": "direct_experience",
+                    }
+                ],
+                events=[
+                    {
+                        "summary": f"Marched segment {turn}",
+                        "actor_entity_ids": ["ent_hero"],
+                        "location_ref": "outpost",
+                    }
+                ],
+            )
+            head = t["revision_id"]
+            if turn == 25:
+                checkpoint_rev_25 = head
+
+        assert checkpoint_rev_25 is not None
+
+        # Verify bounded default windowing preserves core memory + newest turn after 120 turns
+        ctx_120 = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_hero"]
+        )
+        kept_ids = [m["memory_id"] for m in ctx_120["memories_by_entity"]["ent_hero"]]
+        self.assertEqual(len(kept_ids), 40)
+        self.assertIn("mem_core_vow", kept_ids)
+        self.assertIn("mem_turn_120", kept_ids)
+        self.assertEqual(ctx_120["memories_truncated_counts"], {"ent_hero": 81})
+        self.assertEqual(len(ctx_120["recent_events"]), 20)
+        self.assertAlmostEqual(ctx_120["items_and_resources"][0]["quantity"], 30.0)
+
+        # FTS5 deep recall still locates turn-1 omitted memory accurately
+        early_hit = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="marker_turn_001",
+            record_scope="memories",
+            owner_entity_id="ent_hero",
+        )
+        self.assertEqual([m["memory_id"] for m in early_hit["memories"]], ["mem_turn_001"])
+
+        # Concurrent optimistic-lock collision: two threads racing on same expected_parent_revision
+        barrier = threading.Barrier(2)
+        outcomes: list[tuple[str, str]] = []
+        outcomes_lock = threading.Lock()
+
+        def worker(label: str) -> None:
+            barrier.wait()
+            try:
+                res = self.db.commit_sim_turn(
+                    conversation_id=conv_id,
+                    expected_parent_revision=head,
+                    actor_entity_id="ent_hero",
+                    summary=f"Concurrent commit {label}",
+                    events=[{"summary": f"Concurrent action {label}"}],
+                )
+                with outcomes_lock:
+                    outcomes.append(("ok", res["revision_id"]))
+            except RevisionConflictError:
+                with outcomes_lock:
+                    outcomes.append(("conflict", label))
+
+        th_a = threading.Thread(target=worker, args=("A",))
+        th_b = threading.Thread(target=worker, args=("B",))
+        th_a.start()
+        th_b.start()
+        th_a.join(timeout=10)
+        th_b.join(timeout=10)
+
+        self.assertEqual(len(outcomes), 2)
+        self.assertEqual(sorted(kind for kind, _ in outcomes), ["conflict", "ok"])
+
+        # Cross-snapshot rollback across ~10 snapshot intervals back to turn 25
+        rb = self.db.rollback_to_revision(
+            conversation_id=conv_id,
+            target_revision_id=checkpoint_rev_25,
+            reason="Rewind across 10 snapshot boundaries back to turn 25",
+        )
+        self.assertEqual(rb["active_head_revision_id"], checkpoint_rev_25)
+        ctx_25 = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_hero"]
+        )
+        self.assertAlmostEqual(ctx_25["items_and_resources"][0]["quantity"], 125.0)
+        self.assertEqual(len(ctx_25["memories_by_entity"]["ent_hero"]), 26)
+        self.assertEqual(ctx_25["memories_truncated_counts"], {})
+        # Pruned turn-120 memory must be completely hidden from FTS5
+        pruned_hit = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="marker_turn_120",
+            record_scope="memories",
+            owner_entity_id="ent_hero",
+        )
+        self.assertEqual(pruned_hit["memories"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

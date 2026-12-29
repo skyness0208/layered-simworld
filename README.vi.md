@@ -77,7 +77,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Đảm bảo toàn bộ **38 bài test** trả về `OK` (0 warning, 0 error).
+   Đảm bảo toàn bộ **40 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`).
 
 4. **Nhắc người dùng hoàn tất bước kích hoạt trên giao diện Antigravity**:
    - Mở thư mục `SimWorld` vừa cài làm **Project** (Workspace) trong Antigravity.
@@ -132,10 +132,15 @@ Sổ tay Thế giới mở tệp SQLite ở chế độ **chỉ đọc tuyệt �
   python3 viewer/server.py --open-browser
   ```
 
-### 2. Xem trên điện thoại (Wi-Fi LAN hoặc Tailscale)
+### 2. Xem trên điện thoại (Tailscale hoặc Wi-Fi LAN tin cậy)
 
-- **Windows**: nhấp đúp tệp **`Mo_Bang_Theo_Doi_Dien_Thoai.bat`** ở thư mục gốc (`0.0.0.0:8765`, tự in sẵn link **Tailscale** `http://100.x.y.z:8765` và link **Wi-Fi LAN**).
-- **macOS / Linux**:
+- **Chỉ mở riêng qua Tailscale (khuyên dùng khi ở Wi-Fi công cộng / quán cà phê)**:
+  ```bash
+  python viewer/server.py --tailscale-only --port 8765
+  ```
+  *(macOS/Linux dùng `python3` — máy chủ chỉ bind đúng IP Tailscale `100.64.0.0/10` và tự từ chối nếu chưa bật Tailscale, tránh lộ quyền đọc ra mạng Wi-Fi công cộng.)*
+- **Windows (Wi-Fi nhà tin cậy + Tailscale)**: nhấp đúp tệp **`Mo_Bang_Theo_Doi_Dien_Thoai.bat`** ở thư mục gốc (`0.0.0.0:8765`, tự in sẵn link **Tailscale** `http://100.x.y.z:8765` và link **Wi-Fi LAN**; tránh dùng chế độ `0.0.0.0` ở Wi-Fi công cộng).
+- **macOS / Linux (Wi-Fi nhà tin cậy + Tailscale)**:
   ```bash
   python3 viewer/server.py --host 0.0.0.0 --port 8765
   ```
@@ -168,7 +173,7 @@ layered-simworld/
 │   └── skills/sim/                       # Skill /sim và bản sao nguyên văn luật nền
 ├── sim_engine/                           # Lõi SQLite (WAL + FTS5), MCP server & Auto-GC
 ├── viewer/                               # Máy chủ & giao diện web Sổ tay Thế giới (chỉ đọc)
-├── tests/                                # 38 bài kiểm thử tự động (unittest)
+├── tests/                                # 40 bài kiểm thử tự động (unittest)
 └── data/
     ├── worlds/.gitkeep                   # Chứa tệp SQLite thế giới (được .gitignore bỏ qua)
     └── runtime/.gitkeep                  # Chứa trạng thái phiên tạm (được .gitignore bỏ qua)
