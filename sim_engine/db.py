@@ -4905,7 +4905,10 @@ class SimEngineDB:
                         if prev_session["mode"] == "possessing" and not leaving_t4:
                             detached_at_rev = new_rev_id
 
-                    cur_meta = _loads(prev_session["session_meta_json"], {})
+                    latest_sess = self._get_session_row(conn, world_id)
+                    cur_meta = _loads(latest_sess["session_meta_json"], {})
+                    if not isinstance(cur_meta, dict):
+                        cur_meta = {}
                     if isinstance(session_cfg.get("session_meta"), dict):
                         new_smeta = {**cur_meta, **session_cfg["session_meta"]}
                     else:
