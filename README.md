@@ -107,7 +107,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Confirm all **40 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`.)
+   Confirm all **40 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
 
 4. **Prompt the user to finish activation in Antigravity**:
    - Open the cloned `SimWorld` folder as a **Project** (Workspace) in Antigravity.

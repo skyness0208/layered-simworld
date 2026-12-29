@@ -77,7 +77,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Đảm bảo toàn bộ **40 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`).
+   Đảm bảo toàn bộ **40 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
 
 4. **Nhắc người dùng hoàn tất bước kích hoạt trên giao diện Antigravity**:
    - Mở thư mục `SimWorld` vừa cài làm **Project** (Workspace) trong Antigravity.
