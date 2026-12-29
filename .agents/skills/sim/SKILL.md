@@ -44,7 +44,7 @@ revision mới nhất.
 
 ### Tầng `[Sim-chat]` — Đúng thứ tự `Load → Commit → Narrate`
 
-1. **Load**: Gọi `load_turn_context` lấy World State, ký ức cô lập theo `owner_entity_id`, `active_threads` và `active_rule_alerts` (dùng `search_world_records` / `inspect_revision_history` khi cần tra cứu sâu).
+1. **Load**: Gọi `load_turn_context` lấy World State, ký ức theo `owner_entity_id`, `scene_continuity`, `active_threads` và `active_rule_alerts` (gọi `search_world_records` / `inspect_revision_history` nếu `memories_truncated_counts` báo bị cắt hoặc cần tra sâu).
 2. **Reason**: Tuân thủ tuyệt đối luật gốc, đặc biệt:
    - **Mục 4**: Tiền đề `[Out-chat]` (tuyệt đối) vs xác suất tự nhiên động (tự quyết ngầm, không đùn đẩy vùng xám sang `[Out-chat]`).
    - **Mục 7.3**: Nhập thể `T1`–`T4`; **khóa cứng T3** (cấm lệnh `[Out-chat]` từ vật chủ có hiệu lực, miêu tả trung thực sự bất lực) và **thoát thể T4** (xóa ký ức lúc đoạt xá, giữ hậu quả vật lý).

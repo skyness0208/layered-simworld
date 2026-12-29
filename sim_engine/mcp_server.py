@@ -32,6 +32,7 @@ if __package__ in (None, ""):
         sys.path.insert(0, _REPO_ROOT)
 
 from sim_engine.db import (
+    DEFAULT_MEMORIES_PER_ENTITY_LIMIT,
     DEFAULT_WORLDS_DIR,
     VALID_CAUSE_SOURCES,
     VALID_DETACH_RETURN_MODES,
@@ -324,12 +325,12 @@ def _memory_schema() -> dict[str, Any]:
             "visibility_status": {
                 "type": "string",
                 "enum": sorted(VALID_MEMORY_VISIBILITIES),
-                "description": "Visibility status (default 'active').",
+                "description": "Visibility status (default 'active'; non-active system states are reserved for Out-chat T4 detach/rollback).",
             },
             "paradox_visible_to": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional list of entity_ids with paradox read access.",
+                "description": "Optional list of entity_ids with paradox read access (reserved for Out-chat rollback_to_revision).",
             },
         },
         "required": ["owner_entity_id", "content"],
@@ -394,7 +395,7 @@ def _event_schema() -> dict[str, Any]:
             },
             "details": {
                 "type": "object",
-                "description": "Optional structured JSON details of the event.",
+                "description": "Optional structured JSON details of the event (e.g. optional 'world_time' for linear-time continuity).",
             },
             "details_json": {
                 "type": "string",
@@ -412,7 +413,7 @@ def _event_schema() -> dict[str, Any]:
             "cause_source": {
                 "type": "string",
                 "enum": sorted(VALID_CAUSE_SOURCES),
-                "description": "Cause source: 'sim_action' (default in Sim-chat), 'outchat' (default in Out-chat; forbidden for T3 Sim-chat), 'world_law', or 'logical_consequence'.",
+                "description": "Cause source: 'sim_action' (default in Sim-chat), 'world_law', 'logical_consequence', or 'outchat' (Out-chat only; rejected in commit_sim_turn).",
             },
         },
         "required": ["summary"],
@@ -621,7 +622,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "metadata": {
                     "type": "object",
-                    "description": "Optional freeform world metadata (e.g. {'locations': {'loc_key': {'name': '...', 'description': '...'}}}).",
+                    "description": "Optional freeform world metadata (e.g. {'locations': {...}, 'world_time': 'Ngày 1'}).",
                 },
                 "initial_rules": {
                     "type": "array",
@@ -651,8 +652,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "load_turn_context",
         "description": (
             "Load selective active-branch turn context for active_entity_ids with strict per-owner "
-            "memory isolation, active_threads, and automatic active_rule_alerts (T3, T4, Out-chat "
-            "premises, non-linear worlds, paradox memories)."
+            "memory isolation, smart memory windowing (memories_per_entity_limit), neutral "
+            "scene_continuity data, active_threads, and automatic active_rule_alerts (T3, T4, "
+            "Out-chat premises, non-linear worlds, paradox memories)."
         ),
         "inputSchema": {
             "type": "object",
@@ -676,6 +678,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "default": False,
                     "description": "Whether to include superseded/revoked world_rules in addition to active rules (default false).",
+                },
+                "memories_per_entity_limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": DEFAULT_MEMORIES_PER_ENTITY_LIMIT,
+                    "description": (
+                        "Maximum active memories returned per entity (integer >= 0, default 40). "
+                        "Retains pinned core/foundational memories, newest records, and confirmed facts; "
+                        "omitted counts appear in memories_truncated_counts."
+                    ),
                 },
             },
             "required": ["conversation_id"],

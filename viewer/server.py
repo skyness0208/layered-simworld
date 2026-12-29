@@ -1152,18 +1152,30 @@ def load_world_snapshot(
             active_threads = [t for t in all_threads if t["status"] == "active"]
 
             # 10. Memories & knowledge (with T3 cutoff, T4 detach, rollback & paradox tags)
-            t3_host_id: str | None = None
-            t3_cutoff_seq: int | None = None
+            t3_cutoff_by_entity: dict[str, int] = {}
+            for ent in entities_raw:
+                st = ent.get("state")
+                if isinstance(st, dict) and (
+                    st.get("t3_implanted") is True or st.get("possession_mode") == "T3"
+                ):
+                    c_rev = st.get("t3_implanted_meta_cutoff_revision") or st.get(
+                        "implanted_meta_cutoff_revision"
+                    )
+                    if isinstance(c_rev, str) and c_rev in rev_by_id:
+                        t3_cutoff_by_entity[ent["entity_id"]] = int(
+                            rev_by_id[c_rev]["seq_no"]
+                        )
             if (
                 user_session_state
                 and user_session_state["mode"] == "possessing"
                 and user_session_state["possession_mode"] == "T3"
                 and user_session_state["host_entity_id"]
             ):
-                t3_host_id = user_session_state["host_entity_id"]
                 cutoff_rev = user_session_state.get("implanted_meta_cutoff_revision")
                 if cutoff_rev and cutoff_rev in rev_by_id:
-                    t3_cutoff_seq = int(rev_by_id[cutoff_rev]["seq_no"])
+                    t3_cutoff_by_entity[user_session_state["host_entity_id"]] = int(
+                        rev_by_id[cutoff_rev]["seq_no"]
+                    )
 
             mem_rows = conn.execute(
                 """
@@ -1202,14 +1214,13 @@ def load_world_snapshot(
                 is_meta = src_lower.startswith("outchat") or (
                     isinstance(tags, list) and "meta" in tags
                 )
+                owner_t3_cutoff = t3_cutoff_by_entity.get(md["owner_entity_id"])
                 t3_hidden = bool(
-                    t3_host_id
-                    and t3_cutoff_seq is not None
-                    and md["owner_entity_id"] == t3_host_id
+                    owner_t3_cutoff is not None
                     and vis == "active"
                     and is_meta
                     and rev_seq is not None
-                    and int(rev_seq) > t3_cutoff_seq
+                    and int(rev_seq) > owner_t3_cutoff
                 )
 
                 mem_item = {

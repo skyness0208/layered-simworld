@@ -2384,6 +2384,661 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertTrue((gc_runtime / f"{uid_active}.state.json").exists())
         self.assertTrue(custom_state.exists())
 
+    # ------------------------------------------------------------------
+    # Scenario 17: Priority 1 — Detached T3 persistence & universal Sim stratification
+    # ------------------------------------------------------------------
+    def test_17_priority1_detached_t3_persistence_and_universal_sim_guardrails(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Stratification Hardening",
+            initial_entities=[
+                {"entity_id": "ent_host", "name": "Kael", "location_ref": "hall"},
+                {"entity_id": "ent_other", "name": "Lyra", "location_ref": "hall"},
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # Pre-cutoff meta memory for Kael
+        pre_meta = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_pre_t3",
+                "owner_entity_id": "ent_host",
+                "record_type": "knowledge",
+                "content": "Orion briefing implanted before T3 cutoff",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=head,
+        )
+        pre_t3_rev = pre_meta["revision_id"]
+
+        # Start T3 -> auto-stamps host entity state with t3_implanted & cutoff revision
+        t3_start = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_host", "possession_mode": "T3"},
+            expected_parent_revision=pre_t3_rev,
+        )
+        cutoff_rev = t3_start["revision_id"]
+        ctx_during = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        host_state = ctx_during["entities"][0]["state"]
+        self.assertTrue(host_state["t3_implanted"])
+        self.assertEqual(host_state["t3_implanted_meta_cutoff_revision"], cutoff_rev)
+
+        # Detach T3 -> return to observer; T3 lock & cutoff MUST persist on ent_host
+        t3_detach = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=cutoff_rev,
+        )
+        self.assertEqual(t3_detach["user_session_state"]["mode"], "observer")
+        self.assertIsNone(t3_detach["user_session_state"]["possession_mode"])
+        self.assertIsNone(t3_detach["user_session_state"]["implanted_meta_cutoff_revision"])
+        head = t3_detach["revision_id"]
+
+        # Add post-cutoff meta memories AFTER T3 detach
+        post_meta = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_post_t3_after_detach",
+                "owner_entity_id": "ent_host",
+                "record_type": "knowledge",
+                "content": "Orion secret admin note written after T3 detach",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=head,
+        )
+        head = post_meta["revision_id"]
+
+        # Detached T3 host still sees pre-cutoff meta, NEVER post-cutoff meta (load + FTS5)
+        ctx_after = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_after["memories_by_entity"]["ent_host"]],
+            ["mem_pre_t3"],
+        )
+        t3_alerts = [a for a in ctx_after["active_rule_alerts"] if a["code"] == "T3_HOST_ACTIVE"]
+        self.assertEqual(len(t3_alerts), 1)
+        self.assertEqual(
+            t3_alerts[0]["refs"]["implanted_meta_cutoff_by_entity"],
+            {"ent_host": cutoff_rev},
+        )
+        search_res = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="Orion",
+            record_scope="memories",
+            owner_entity_id="ent_host",
+        )
+        self.assertEqual(
+            [m["memory_id"] for m in search_res["memories"]],
+            ["mem_pre_t3"],
+        )
+
+        # Detached T3 host attempting Out-chat command/event in Sim-chat still raises T3GuardrailError
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_host",
+                executes_outchat_command=True,
+                summary="Detached T3 host attempts Out-chat override",
+            )
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_host",
+                events=[
+                    {
+                        "summary": "Detached T3 host invokes outchat event",
+                        "actor_entity_ids": ["ent_host"],
+                        "cause_source": "outchat",
+                    }
+                ],
+            )
+
+        # Universal Sim-chat stratification guardrails for NON-T3 entity (ent_other in observer mode)
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_other",
+                events=[
+                    {
+                        "summary": "Non-T3 Sim turn wrongly marks cause_source outchat",
+                        "actor_entity_ids": ["ent_other"],
+                        "cause_source": "outchat",
+                    }
+                ],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_other",
+                events=[
+                    {
+                        "summary": "Non-T3 Sim turn wrongly marks event_type outchat_command",
+                        "actor_entity_ids": ["ent_other"],
+                        "event_type": "outchat_command",
+                    }
+                ],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_other",
+                memories=[
+                    {
+                        "owner_entity_id": "ent_other",
+                        "content": "Attempted Sim-level T4 erasure flag",
+                        "visibility_status": "erased_by_T4_detach",
+                    }
+                ],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_other",
+                memories=[
+                    {
+                        "owner_entity_id": "ent_other",
+                        "content": "Attempted Sim-level rollback pruned flag",
+                        "visibility_status": "pruned_by_rollback",
+                    }
+                ],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_other",
+                memories=[
+                    {
+                        "owner_entity_id": "ent_other",
+                        "content": "Attempted Sim-level paradox grant",
+                        "paradox_visible_to": ["ent_other"],
+                    }
+                ],
+            )
+
+        # Active head must remain untouched after all rejected Sim commits
+        self.assertEqual(
+            self.db.load_turn_context(conversation_id=conv_id)["active_head_revision_id"],
+            head,
+        )
+
+        # Rollback before T3 start cleanly removes t3_implanted stamp from ent_host
+        self.db.rollback_to_revision(
+            conversation_id=conv_id,
+            target_revision_id=pre_t3_rev,
+            reason="Undo T3 implantation",
+        )
+        ctx_rb = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        self.assertNotIn("t3_implanted", ctx_rb["entities"][0]["state"])
+        self.assertNotIn("t3_implanted_meta_cutoff_revision", ctx_rb["entities"][0]["state"])
+        self.assertNotIn(
+            "T3_HOST_ACTIVE", {a["code"] for a in ctx_rb["active_rule_alerts"]}
+        )
+
+        # Legacy DB mid-T3 backfill test: if entity state lacked stamp prior to detach, detach persists it
+        t3_legacy = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "ent_host", "possession_mode": "T3"},
+            expected_parent_revision=pre_t3_rev,
+        )
+        legacy_cutoff = t3_legacy["revision_id"]
+        conn = sqlite3.connect(str(self.db.get_db_path(conv_id)))
+        try:
+            conn.execute(
+                "UPDATE entities SET state_json = '{}' WHERE entity_id = 'ent_host'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=legacy_cutoff,
+        )
+        ctx_legacy = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_host"]
+        )
+        self.assertTrue(ctx_legacy["entities"][0]["state"]["t3_implanted"])
+        self.assertEqual(
+            ctx_legacy["entities"][0]["state"]["t3_implanted_meta_cutoff_revision"],
+            legacy_cutoff,
+        )
+
+    # ------------------------------------------------------------------
+    # Scenario 18: Priority 2 — Smart memories_per_entity_limit windowing
+    # ------------------------------------------------------------------
+    def test_18_priority2_memories_per_entity_limit_preserves_core_and_recent(self) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Long Memory Windowing",
+            initial_entities=[
+                {"entity_id": "ent_hero", "name": "An", "location_ref": "citadel"}
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # 2 foundational/core memories
+        r_core = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="batch_update",
+            payload={
+                "memories": [
+                    {
+                        "memory_id": "mem_core_origin",
+                        "owner_entity_id": "ent_hero",
+                        "content": "An was born in the Glass Valley",
+                        "epistemic_status": "confirmed",
+                        "source_basis": "direct_experience",
+                        "tags": ["core"],
+                    },
+                    {
+                        "memory_id": "mem_core_oath",
+                        "owner_entity_id": "ent_hero",
+                        "content": "An swore never to break the silver seal",
+                        "epistemic_status": "confirmed",
+                        "source_basis": "outchat_established",
+                        "tags": [],
+                    },
+                ]
+            },
+            expected_parent_revision=head,
+        )
+        head = r_core["revision_id"]
+
+        # 8 older unverified/refuted noise memories (some searchable via FTS5)
+        for idx in range(8):
+            ep = "refuted" if idx % 2 == 0 else "unverified"
+            t = self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_hero",
+                memories=[
+                    {
+                        "memory_id": f"mem_noise_{idx}",
+                        "owner_entity_id": "ent_hero",
+                        "content": f"Passing tavern gossip number {idx} about amber fog",
+                        "epistemic_status": ep,
+                        "source_basis": "rumor",
+                    }
+                ],
+            )
+            head = t["revision_id"]
+
+        # 2 mid-late confirmed memories + 2 latest memories (inferred + confirmed)
+        late_specs = [
+            ("mem_mid_conf_1", "Confirmed secret tunnel beneath the gate", "confirmed"),
+            ("mem_mid_conf_2", "Confirmed guard shift changes at dusk", "confirmed"),
+            ("mem_recent_inferred", "Inferred the captain noticed the footprints", "inferred"),
+            ("mem_recent_latest", "Unlocked the inner archive door", "confirmed"),
+        ]
+        for mid, content, ep in late_specs:
+            t = self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="ent_hero",
+                memories=[
+                    {
+                        "memory_id": mid,
+                        "owner_entity_id": "ent_hero",
+                        "content": content,
+                        "epistemic_status": ep,
+                        "source_basis": "direct_experience",
+                    }
+                ],
+            )
+            head = t["revision_id"]
+
+        # Default limit (40) returns all 14 memories with zero truncation
+        ctx_default = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["ent_hero"]
+        )
+        self.assertEqual(len(ctx_default["memories_by_entity"]["ent_hero"]), 14)
+        self.assertEqual(ctx_default["memories_truncated_counts"], {})
+        self.assertNotIn(
+            "MEMORIES_WINDOWED", {a["code"] for a in ctx_default["active_rule_alerts"]}
+        )
+
+        # Tight limit=6 preserves BOTH core memories + newest recent + highest-priority confirmed
+        ctx_win = self.db.load_turn_context(
+            conversation_id=conv_id,
+            active_entity_ids=["ent_hero"],
+            memories_per_entity_limit=6,
+        )
+        kept_ids = [m["memory_id"] for m in ctx_win["memories_by_entity"]["ent_hero"]]
+        self.assertEqual(len(kept_ids), 6)
+        self.assertEqual(
+            kept_ids,
+            [
+                "mem_core_origin",
+                "mem_core_oath",
+                "mem_mid_conf_1",
+                "mem_mid_conf_2",
+                "mem_recent_inferred",
+                "mem_recent_latest",
+            ],
+        )
+        self.assertEqual(ctx_win["memories_truncated_counts"], {"ent_hero": 8})
+        win_alerts = [
+            a for a in ctx_win["active_rule_alerts"] if a["code"] == "MEMORIES_WINDOWED"
+        ]
+        self.assertEqual(len(win_alerts), 1)
+        self.assertEqual(
+            win_alerts[0]["refs"]["omitted_counts_by_entity"], {"ent_hero": 8}
+        )
+
+        # Omitted older memories remain fully retrievable via FTS5 search_world_records
+        found = self.db.search_world_records(
+            conversation_id=conv_id,
+            query="amber fog",
+            record_scope="memories",
+            owner_entity_id="ent_hero",
+        )
+        self.assertEqual(len(found["memories"]), 8)
+
+        # Edge cases: limit=0, limit=1, invalid negative/bool, and MCP server forwarding
+        ctx_zero = self.db.load_turn_context(
+            conversation_id=conv_id,
+            active_entity_ids=["ent_hero"],
+            memories_per_entity_limit=0,
+        )
+        self.assertEqual(ctx_zero["memories_by_entity"]["ent_hero"], [])
+        self.assertEqual(ctx_zero["memories_truncated_counts"], {"ent_hero": 14})
+
+        ctx_one = self.db.load_turn_context(
+            conversation_id=conv_id,
+            active_entity_ids=["ent_hero"],
+            memories_per_entity_limit=1,
+        )
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_one["memories_by_entity"]["ent_hero"]],
+            ["mem_recent_latest"],
+        )
+
+        with self.assertRaises(ValidationError):
+            self.db.load_turn_context(
+                conversation_id=conv_id, memories_per_entity_limit=-1
+            )
+        with self.assertRaises(ValidationError):
+            self.db.load_turn_context(
+                conversation_id=conv_id, memories_per_entity_limit=True  # type: ignore[arg-type]
+            )
+
+        server = SimWorldMCPServer(db=self.db)
+        mcp_resp = server.handle_message(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 91,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "load_turn_context",
+                        "arguments": {
+                            "conversation_id": conv_id,
+                            "active_entity_ids": ["ent_hero"],
+                            "memories_per_entity_limit": 5,
+                        },
+                    },
+                }
+            ).encode("utf-8")
+        )
+        assert mcp_resp is not None
+        self.assertFalse(mcp_resp["result"]["isError"])
+        sc = mcp_resp["result"]["structuredContent"]
+        self.assertEqual(len(sc["memories_by_entity"]["ent_hero"]), 5)
+        self.assertEqual(sc["memories_truncated_counts"], {"ent_hero": 9})
+
+    # ------------------------------------------------------------------
+    # Scenario 19: Priority 3 — Neutral scene_continuity (linear, nonlinear, rollback)
+    # ------------------------------------------------------------------
+    def test_19_priority3_scene_continuity_linear_nonlinear_and_rollback(self) -> None:
+        # A. Linear-time world with explicit in-world clock and off-screen NPC/location return
+        conv_lin = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_lin,
+            world_name="Linear Chronicle",
+            ontology_schema={"time_model": "linear"},
+            metadata={"world_time": "Ngày 1"},
+            initial_entities=[
+                {"entity_id": "ent_hero", "name": "Minh", "location_ref": "forge"},
+                {"entity_id": "ent_smith", "name": "Ông Thợ Rèn", "location_ref": "forge"},
+            ],
+            initial_threads=[
+                {
+                    "thread_id": "thr_blade",
+                    "thread_kind": "entity_plan",
+                    "title": "Rèn xong thanh kiếm bạc",
+                    "related_entity_ids": ["ent_smith"],
+                    "due_trigger": "Ngày 4",
+                }
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # Turn 1: Smith and Hero at forge on Ngày 1
+        t1 = self.db.commit_sim_turn(
+            conversation_id=conv_lin,
+            expected_parent_revision=head,
+            actor_entity_id="ent_smith",
+            events=[
+                {
+                    "summary": "Ông Thợ Rèn nhóm lò và hẹn 3 ngày sau quay lại lấy kiếm",
+                    "actor_entity_ids": ["ent_smith", "ent_hero"],
+                    "location_ref": "forge",
+                    "details": {"world_time": "Ngày 1"},
+                }
+            ],
+        )
+        head = t1["revision_id"]
+
+        # Turns 2-3: Hero travels away to market; smith & forge are off-screen
+        t2 = self.db.commit_sim_turn(
+            conversation_id=conv_lin,
+            expected_parent_revision=head,
+            actor_entity_id="ent_hero",
+            entity_updates=[{"entity_id": "ent_hero", "location_ref": "market"}],
+            events=[
+                {
+                    "summary": "Minh rời lò rèn ra chợ mua lương thực",
+                    "actor_entity_ids": ["ent_hero"],
+                    "location_ref": "market",
+                    "details": {"world_time": "Ngày 2"},
+                }
+            ],
+        )
+        t3 = self.db.commit_sim_turn(
+            conversation_id=conv_lin,
+            expected_parent_revision=t2["revision_id"],
+            actor_entity_id="ent_hero",
+            events=[
+                {
+                    "summary": "Minh nghỉ đêm tại quán trọ gần chợ",
+                    "actor_entity_ids": ["ent_hero"],
+                    "location_ref": "market",
+                    "details": {"world_time": "Ngày 3"},
+                }
+            ],
+        )
+        # Advance linear world clock to Ngày 4 and move hero back to forge
+        t4 = self.db.apply_outchat_command(
+            conversation_id=conv_lin,
+            command_type="batch_update",
+            payload={
+                "metadata": {"world_time": "Ngày 4"},
+                "entity_updates": [{"entity_id": "ent_hero", "location_ref": "forge"}],
+            },
+            expected_parent_revision=t3["revision_id"],
+        )
+        head = t4["revision_id"]
+
+        ctx_return = self.db.load_turn_context(
+            conversation_id=conv_lin, active_entity_ids=["ent_hero", "ent_smith"]
+        )
+        cont = ctx_return["scene_continuity"]
+        self.assertTrue(cont["time_model_linear"])
+        self.assertEqual(cont["current_world_time"], "Ngày 4")
+
+        smith_cont = cont["entities"]["ent_smith"]
+        self.assertGreaterEqual(smith_cont["revisions_elapsed"], 3)
+        self.assertEqual(smith_cont["last_seen_world_time"], "Ngày 1")
+        self.assertEqual(smith_cont["elapsed_world_time"], {"value": 3, "unit": "Ngày"})
+        self.assertEqual(smith_cont["related_thread_ids"], ["thr_blade"])
+        self.assertIn("lò", smith_cont["last_event_summary"])
+
+        forge_cont = cont["locations"]["forge"]
+        self.assertGreaterEqual(forge_cont["revisions_elapsed"], 3)
+        self.assertEqual(forge_cont["last_seen_world_time"], "Ngày 1")
+        self.assertEqual(forge_cont["elapsed_world_time"], {"value": 3, "unit": "Ngày"})
+
+        # Rollback safety: doomed-branch event at forge with Ngày 9 must NOT leak after rollback
+        doomed = self.db.commit_sim_turn(
+            conversation_id=conv_lin,
+            expected_parent_revision=head,
+            actor_entity_id="ent_smith",
+            events=[
+                {
+                    "summary": "Lò rèn sụp đổ trong nhánh bị hủy",
+                    "actor_entity_ids": ["ent_smith"],
+                    "location_ref": "forge",
+                    "details": {"world_time": "Ngày 9"},
+                }
+            ],
+        )
+        self.assertNotEqual(doomed["revision_id"], head)
+        self.db.rollback_to_revision(
+            conversation_id=conv_lin,
+            target_revision_id=head,
+            reason="Undo doomed forge collapse",
+        )
+        ctx_after_rb = self.db.load_turn_context(
+            conversation_id=conv_lin, active_entity_ids=["ent_smith"]
+        )
+        smith_rb = ctx_after_rb["scene_continuity"]["entities"]["ent_smith"]
+        self.assertEqual(smith_rb["last_seen_world_time"], "Ngày 1")
+        self.assertEqual(smith_rb["elapsed_world_time"], {"value": 3, "unit": "Ngày"})
+        self.assertNotIn("nhánh bị hủy", smith_rb["last_event_summary"])
+
+        # Compactness check: consecutive turn with no gap, no time jump, no thread -> empty dicts
+        conv_compact = str(uuid.uuid4())
+        init_c = self.db.init_sim_session(
+            conversation_id=conv_compact,
+            world_name="Compact Check",
+            initial_entities=[
+                {"entity_id": "ent_solo", "name": "Solo", "location_ref": "room"}
+            ],
+        )
+        tc1 = self.db.commit_sim_turn(
+            conversation_id=conv_compact,
+            expected_parent_revision=init_c["active_head_revision_id"],
+            actor_entity_id="ent_solo",
+            events=[{"summary": "Solo looks around", "actor_entity_ids": ["ent_solo"], "location_ref": "room"}],
+        )
+        ctx_c = self.db.load_turn_context(
+            conversation_id=conv_compact, active_entity_ids=["ent_solo"]
+        )
+        self.assertEqual(ctx_c["scene_continuity"]["entities"], {})
+        self.assertEqual(ctx_c["scene_continuity"]["locations"], {})
+        self.assertNotIn("current_world_time", ctx_c["scene_continuity"])
+        self.assertEqual(ctx_c["scene_continuity"]["head_seq_no"], tc1["seq_no"])
+
+        # B. Non-linear / timeless / personal-time worlds MUST disable elapsed_world_time subtraction
+        for bad_ontology in (
+            {"time_model": "time_loop"},
+            {"time_model": "timeless"},
+            {"time_model": "personal_time"},
+            {"nonlinear": True},
+        ):
+            conv_nl = str(uuid.uuid4())
+            init_nl = self.db.init_sim_session(
+                conversation_id=conv_nl,
+                world_name="Nonlinear World",
+                ontology_schema=bad_ontology,
+                metadata={"world_time": "Ngày 1"},
+                initial_entities=[
+                    {"entity_id": "ent_a", "name": "A", "location_ref": "spire"}
+                ],
+            )
+            tn1 = self.db.commit_sim_turn(
+                conversation_id=conv_nl,
+                expected_parent_revision=init_nl["active_head_revision_id"],
+                actor_entity_id="ent_a",
+                events=[
+                    {
+                        "summary": "A entered the spire",
+                        "actor_entity_ids": ["ent_a"],
+                        "location_ref": "spire",
+                        "details": {"world_time": "Ngày 1"},
+                    }
+                ],
+            )
+            tn2 = self.db.commit_sim_turn(
+                conversation_id=conv_nl,
+                expected_parent_revision=tn1["revision_id"],
+                events=[{"summary": "Echoes shift elsewhere"}],
+            )
+            tn3 = self.db.apply_outchat_command(
+                conversation_id=conv_nl,
+                command_type="update_world",
+                payload={"metadata": {"world_time": "Ngày 5"}},
+                expected_parent_revision=tn2["revision_id"],
+            )
+            self.assertIsNotNone(tn3["revision_id"])
+            ctx_nl = self.db.load_turn_context(
+                conversation_id=conv_nl, active_entity_ids=["ent_a"]
+            )
+            nl_cont = ctx_nl["scene_continuity"]
+            self.assertFalse(nl_cont["time_model_linear"])
+            self.assertNotIn("elapsed_world_time", nl_cont["entities"]["ent_a"])
+            self.assertNotIn("elapsed_world_time", nl_cont["locations"]["spire"])
+
+        # C. Direct unit checks on linear time delta parser (ISO, structured dict, mismatch/non-positive)
+        self.assertEqual(
+            SimEngineDB._compute_linear_time_delta("2026-01-01", "2026-01-05"),
+            {"value": 4, "unit": "days"},
+        )
+        self.assertEqual(
+            SimEngineDB._compute_linear_time_delta(
+                {"value": 2, "unit": "giờ"}, {"value": 5.5, "unit": "giờ"}
+            ),
+            {"value": 3.5, "unit": "giờ"},
+        )
+        # Mismatched units, equal or backwards markers must return None (never guess)
+        self.assertIsNone(
+            SimEngineDB._compute_linear_time_delta("Ngày 4", "Ngày 4")
+        )
+        self.assertIsNone(
+            SimEngineDB._compute_linear_time_delta("Ngày 5", "Ngày 2")
+        )
+        self.assertIsNone(
+            SimEngineDB._compute_linear_time_delta("Ngày 1", "Giờ 5")
+        )
+        self.assertIsNone(
+            SimEngineDB._compute_linear_time_delta(
+                {"value": 1, "unit": "day"}, {"value": 4, "unit": "hour"}
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

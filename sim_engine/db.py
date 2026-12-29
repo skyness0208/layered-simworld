@@ -14,14 +14,41 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
 DEFAULT_WORLDS_DIR = Path(__file__).resolve().parent.parent / "data" / "worlds"
+DEFAULT_MEMORIES_PER_ENTITY_LIMIT = 40
 
 _SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_PREFIXED_NUM_TIME_RE = re.compile(r"^\s*([^\d]+?)\s+(-?\d+(?:\.\d+)?)\s*$")
+_ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+CORE_MEMORY_TAGS = frozenset(
+    {
+        "core",
+        "foundational",
+        "identity",
+        "origin",
+        "secret",
+        "premise",
+        "meta",
+        "t3_implanted",
+        "cốt lõi",
+        "nền tảng",
+        "bản ngã",
+    }
+)
+CORE_MEMORY_SOURCE_PREFIXES = ("outchat", "t3_implanted", "core", "origin")
+EPISTEMIC_RETENTION_RANK = {
+    "confirmed": 4,
+    "inferred": 3,
+    "unverified": 2,
+    "unknown": 1,
+    "refuted": 0,
+}
 
 VALID_RULE_KINDS = frozenset({"world_law", "amendment", "outchat_premise"})
 VALID_RULE_STATUSES = frozenset({"active", "superseded", "revoked"})
@@ -1805,6 +1832,7 @@ class SimEngineDB:
         data: dict[str, Any],
         now: str,
         context: str = "memories",
+        allow_system_visibility: bool = True,
     ) -> str:
         _validate_dict_keys(data, MEMORY_KEYS, context=context)
         memory_id = data.get("memory_id") or _new_id("mem")
@@ -1842,6 +1870,19 @@ class SimEngineDB:
         paradox_list = [] if raw_paradox is None else raw_paradox
         if not isinstance(paradox_list, list):
             raise ValidationError("'paradox_visible_to' must be a list of entity IDs.")
+        if not allow_system_visibility:
+            if visibility_status != "active":
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot directly assign system memory visibility_status "
+                    f"'{visibility_status}'; only Out-chat T4 detach or rollback may set it.",
+                    details={"visibility_status": visibility_status},
+                )
+            if paradox_list:
+                raise PermissionDeniedError(
+                    "Sim-chat cannot directly assign 'paradox_visible_to'; "
+                    "only Out-chat rollback_to_revision may grant paradox memory visibility.",
+                    details={"paradox_visible_to": paradox_list},
+                )
 
         conn.execute(
             """
@@ -2222,8 +2263,11 @@ class SimEngineDB:
             session["mode"] == "possessing" and session["possession_mode"] == "T3"
         )
         t3_host_id = session["host_entity_id"] if t3_session_active else None
+        t3_cutoff_ref = (
+            session.get("implanted_meta_cutoff_revision") if t3_session_active else None
+        )
 
-        # Also inspect explicitly named actor(s) for T3 markers
+        # Also inspect explicitly named actor(s) for T3 markers (including detached T3 hosts)
         candidate_actors: set[str] = set()
         if actor_entity_id:
             candidate_actors.add(actor_entity_id)
@@ -2247,6 +2291,11 @@ class SimEngineDB:
                 ):
                     actor_is_t3 = True
                     t3_host_id = t3_host_id or r["entity_id"]
+                    t3_cutoff_ref = (
+                        t3_cutoff_ref
+                        or st.get("t3_implanted_meta_cutoff_revision")
+                        or st.get("implanted_meta_cutoff_revision")
+                    )
                     break
 
         t3_context = t3_session_active or actor_is_t3
@@ -2257,9 +2306,7 @@ class SimEngineDB:
                     "Rejected: T3 host cannot execute or record Out-chat commands in Sim-chat.",
                     details={
                         "host_entity_id": t3_host_id,
-                        "implanted_meta_cutoff_revision": session.get(
-                            "implanted_meta_cutoff_revision"
-                        ),
+                        "implanted_meta_cutoff_revision": t3_cutoff_ref,
                     },
                 )
             raise PermissionDeniedError(
@@ -2267,39 +2314,63 @@ class SimEngineDB:
                 "use apply_outchat_command instead."
             )
 
-        if t3_context:
-            for ev in events or []:
-                ev_details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
-                if (
-                    ev.get("cause_source") == "outchat"
-                    or ev.get("event_type") in ("outchat", "outchat_command")
-                    or ev_details.get("executes_outchat_command") is True
-                ):
+        # Universal Sim-chat stratification guardrails (T3 raises T3GuardrailError;
+        # all other Sim-chat turns raise PermissionDeniedError)
+        for ev in events or []:
+            ev_details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
+            if (
+                ev.get("cause_source") == "outchat"
+                or ev.get("event_type") in ("outchat", "outchat_command")
+                or ev_details.get("executes_outchat_command") is True
+            ):
+                if t3_context:
                     raise T3GuardrailError(
                         "Rejected: T3 host cannot record Out-chat command execution events in Sim-chat.",
                         details={
                             "host_entity_id": t3_host_id,
+                            "implanted_meta_cutoff_revision": t3_cutoff_ref,
                             "event_summary": ev.get("summary", ""),
                             "cause_source": ev.get("cause_source"),
                         },
                     )
-            for mem in memories or []:
-                tags = mem.get("tags") if isinstance(mem.get("tags"), list) else []
-                source_basis = _opt_str(mem, "source_basis", "").lower()
-                if (
-                    source_basis in ("outchat_command_execution", "outchat_execution")
-                    or "outchat_command" in tags
-                    or mem.get("executes_outchat_command") is True
-                ):
+                raise PermissionDeniedError(
+                    "Rejected: Sim-chat cannot record Out-chat events (cause_source='outchat' "
+                    "or Out-chat execution markers); use apply_outchat_command instead.",
+                    details={
+                        "event_summary": ev.get("summary", ""),
+                        "cause_source": ev.get("cause_source"),
+                        "event_type": ev.get("event_type"),
+                    },
+                )
+        for mem in memories or []:
+            tags = mem.get("tags") if isinstance(mem.get("tags"), list) else []
+            source_basis = _opt_str(mem, "source_basis", "").lower()
+            if (
+                source_basis in ("outchat_command_execution", "outchat_execution")
+                or "outchat_command" in tags
+                or mem.get("executes_outchat_command") is True
+            ):
+                if t3_context:
                     raise T3GuardrailError(
                         "Rejected: T3 host cannot record execution of Out-chat commands in memory.",
-                        details={"host_entity_id": t3_host_id},
+                        details={
+                            "host_entity_id": t3_host_id,
+                            "implanted_meta_cutoff_revision": t3_cutoff_ref,
+                        },
                     )
+                raise PermissionDeniedError(
+                    "Rejected: Sim-chat cannot record Out-chat command execution in memory; "
+                    "use apply_outchat_command instead."
+                )
+        if t3_context:
             for ru in rule_updates or []:
                 if ru.get("rule_kind") == "outchat_premise":
                     raise T3GuardrailError(
                         "Rejected: T3 host cannot create or alter Out-chat premises in Sim-chat.",
-                        details={"host_entity_id": t3_host_id},
+                        details={
+                            "host_entity_id": t3_host_id,
+                            "implanted_meta_cutoff_revision": t3_cutoff_ref,
+                        },
                     )
 
     def _validate_sim_rule_permission(
@@ -2806,6 +2877,7 @@ class SimEngineDB:
                         data=m,
                         now=now,
                         context="memories",
+                        allow_system_visibility=False,
                     )
                     for m in memory_list
                 ]
@@ -3634,6 +3706,29 @@ class SimEngineDB:
                         )
                         applied["t4_erased_memory_ids"] = erased_ids
 
+                    # Check T3 detach/switch so legacy DBs mid-T3 also persist the host T3 stamp
+                    was_t3 = (
+                        prev_session["mode"] == "possessing"
+                        and prev_session["possession_mode"] == "T3"
+                        and prev_session["host_entity_id"] is not None
+                    )
+                    leaving_t3 = was_t3 and (
+                        new_mode != "possessing"
+                        or new_pmode != "T3"
+                        or new_host != prev_session["host_entity_id"]
+                    )
+                    if leaving_t3 and prev_session["implanted_meta_cutoff_revision"]:
+                        self._stamp_entity_t3_implant(
+                            conn,
+                            world_id=world_id,
+                            entity_id=str(prev_session["host_entity_id"]),
+                            cutoff_revision_id=str(
+                                prev_session["implanted_meta_cutoff_revision"]
+                            ),
+                            revision_id=new_rev_id,
+                            now=now,
+                        )
+
                     # Determine linked_at_revision & T3 frozen implanted_meta_cutoff_revision
                     same_possession = (
                         prev_session["mode"] == "possessing"
@@ -3655,6 +3750,16 @@ class SimEngineDB:
                             else:
                                 cutoff_rev = new_rev_id
                             applied["t3_cutoff_frozen_revision"] = cutoff_rev
+                            # Persist T3 implant marker + frozen cutoff onto the host entity itself
+                            # so T3 guardrails & meta-cutoff isolation survive detach_possession.
+                            self._stamp_entity_t3_implant(
+                                conn,
+                                world_id=world_id,
+                                entity_id=str(new_host),
+                                cutoff_revision_id=str(cutoff_rev),
+                                revision_id=new_rev_id,
+                                now=now,
+                            )
                         else:
                             cutoff_rev = None
                         if not same_possession:
@@ -3768,6 +3873,48 @@ class SimEngineDB:
                 "applied": applied,
                 "user_session_state": self._format_session(updated_session),
             }
+
+    def _stamp_entity_t3_implant(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        entity_id: str,
+        cutoff_revision_id: str,
+        revision_id: str,
+        now: str,
+    ) -> bool:
+        """Persist T3 implant marker and frozen meta cutoff revision onto the host entity."""
+        row = conn.execute(
+            "SELECT state_json FROM entities WHERE world_id = ? AND entity_id = ?",
+            (world_id, entity_id),
+        ).fetchone()
+        if row is None:
+            return False
+        cur_state = _loads(row["state_json"], {})
+        if not isinstance(cur_state, dict):
+            cur_state = {}
+        if (
+            cur_state.get("t3_implanted") is True
+            and cur_state.get("t3_implanted_meta_cutoff_revision") == cutoff_revision_id
+        ):
+            return False
+        new_state = {
+            **cur_state,
+            "t3_implanted": True,
+            "t3_implanted_meta_cutoff_revision": cutoff_revision_id,
+        }
+        conn.execute(
+            """
+            UPDATE entities
+            SET state_json = ?,
+                updated_at_revision = ?,
+                updated_at = ?
+            WHERE world_id = ? AND entity_id = ?
+            """,
+            (_dumps(new_state), revision_id, now, world_id, entity_id),
+        )
+        return True
 
     def _apply_t4_detach_memory_erasure(
         self,
@@ -4425,33 +4572,72 @@ class SimEngineDB:
                     granted_ids.append(mem_id)
         return granted_by_entity
 
-    def _get_t3_cutoff_context(
-        self, conn: sqlite3.Connection, session: dict[str, Any]
-    ) -> tuple[str | None, int | None]:
+    def _get_t3_cutoff_map(
+        self, conn: sqlite3.Connection, world_id: str, session: dict[str, Any]
+    ) -> dict[str, int]:
+        """Return `{entity_id: cutoff_seq_no}` for active and detached T3-implanted entities."""
+        rev_by_entity: dict[str, str] = {}
+        ent_rows = conn.execute(
+            """
+            SELECT entity_id, state_json
+            FROM entities
+            WHERE world_id = ? AND status != 'pruned_by_rollback'
+            """,
+            (world_id,),
+        ).fetchall()
+        for row in ent_rows:
+            st = _loads(row["state_json"], {})
+            if isinstance(st, dict) and (
+                st.get("t3_implanted") is True or st.get("possession_mode") == "T3"
+            ):
+                cutoff_rev = st.get("t3_implanted_meta_cutoff_revision") or st.get(
+                    "implanted_meta_cutoff_revision"
+                )
+                if isinstance(cutoff_rev, str) and cutoff_rev.strip():
+                    rev_by_entity[str(row["entity_id"])] = cutoff_rev.strip()
+
         if (
             session["mode"] == "possessing"
             and session["possession_mode"] == "T3"
             and session["host_entity_id"]
             and session["implanted_meta_cutoff_revision"]
         ):
-            c_row = conn.execute(
-                "SELECT seq_no FROM revisions WHERE revision_id = ?",
-                (session["implanted_meta_cutoff_revision"],),
-            ).fetchone()
-            if c_row is not None:
-                return str(session["host_entity_id"]), int(c_row["seq_no"])
-        return None, None
+            rev_by_entity[str(session["host_entity_id"])] = str(
+                session["implanted_meta_cutoff_revision"]
+            )
+
+        if not rev_by_entity:
+            return {}
+
+        unique_revs = sorted(set(rev_by_entity.values()))
+        ph = ",".join("?" for _ in unique_revs)
+        seq_rows = conn.execute(
+            f"SELECT revision_id, seq_no FROM revisions WHERE world_id = ? AND revision_id IN ({ph})",
+            (world_id, *unique_revs),
+        ).fetchall()
+        seq_by_rev = {str(r["revision_id"]): int(r["seq_no"]) for r in seq_rows}
+
+        cutoff_map: dict[str, int] = {}
+        for eid, rev_id in rev_by_entity.items():
+            if rev_id in seq_by_rev:
+                cutoff_map[eid] = seq_by_rev[rev_id]
+        return cutoff_map
 
     @staticmethod
     def _is_t3_hidden_meta_memory(
         row: dict[str, Any],
         *,
-        t3_host_id: str | None,
-        t3_cutoff_seq: int | None,
+        t3_cutoff_by_entity: dict[str, int] | None = None,
+        t3_host_id: str | None = None,
+        t3_cutoff_seq: int | None = None,
     ) -> bool:
-        if t3_host_id is None or t3_cutoff_seq is None:
-            return False
-        if row["owner_entity_id"] != t3_host_id:
+        owner_id = str(row["owner_entity_id"])
+        cutoff_seq: int | None = None
+        if t3_cutoff_by_entity is not None:
+            cutoff_seq = t3_cutoff_by_entity.get(owner_id)
+        elif t3_host_id is not None and t3_cutoff_seq is not None and owner_id == t3_host_id:
+            cutoff_seq = t3_cutoff_seq
+        if cutoff_seq is None:
             return False
         tags = _loads(row["tags_json"], [])
         src = str(row["source_basis"] or "").lower()
@@ -4461,7 +4647,420 @@ class SimEngineDB:
         if not is_meta:
             return False
         rev_seq = row.get("revision_seq_no")
-        return rev_seq is not None and int(rev_seq) > t3_cutoff_seq
+        return rev_seq is not None and int(rev_seq) > cutoff_seq
+
+    @staticmethod
+    def _is_core_memory(mem: dict[str, Any]) -> bool:
+        if mem.get("epistemic_status") == "refuted":
+            return False
+        tags = mem.get("tags") or []
+        if isinstance(tags, list):
+            for tag in tags:
+                if str(tag).strip().lower() in CORE_MEMORY_TAGS:
+                    return True
+        src = str(mem.get("source_basis") or "").strip().lower()
+        return bool(src and src.startswith(CORE_MEMORY_SOURCE_PREFIXES))
+
+    @classmethod
+    def _select_entity_memories_window(
+        cls,
+        memories: list[dict[str, Any]],
+        limit: int | None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Select up to `limit` memories preserving foundational/core, newest, and confirmed records."""
+        total = len(memories)
+        if limit is None or total <= limit:
+            return memories, 0
+        if limit <= 0:
+            return [], total
+        if limit == 1:
+            return [memories[-1]], total - 1
+
+        selected: set[int] = set()
+
+        # 1. Pin core/foundational memories (confirmed prioritized, earliest origin first)
+        core_indices = [i for i, m in enumerate(memories) if cls._is_core_memory(m)]
+        core_indices.sort(
+            key=lambda i: (memories[i].get("epistemic_status") != "confirmed", i)
+        )
+        core_cap = max(1, limit // 2)
+        for idx in core_indices[:core_cap]:
+            selected.add(idx)
+
+        remaining_slots = limit - len(selected)
+        if remaining_slots > 0:
+            pool = [i for i in range(total) if i not in selected]
+            # 2. Guarantee recency window so immediate preceding turns are always visible
+            recent_cap = min(len(pool), (remaining_slots + 1) // 2)
+            for idx in pool[-recent_cap:]:
+                selected.add(idx)
+
+            # 3. Fill remaining slots prioritizing confirmed > inferred > unverified > unknown > refuted (newest first)
+            slots_left = limit - len(selected)
+            if slots_left > 0:
+                pool2 = [i for i in pool if i not in selected]
+                pool2.sort(
+                    key=lambda i: (
+                        EPISTEMIC_RETENTION_RANK.get(
+                            str(memories[i].get("epistemic_status") or ""), 1
+                        ),
+                        i,
+                    ),
+                    reverse=True,
+                )
+                for idx in pool2[:slots_left]:
+                    selected.add(idx)
+
+        ordered = [memories[i] for i in sorted(selected)]
+        return ordered, total - len(ordered)
+
+    @staticmethod
+    def _is_linear_time_ontology(ontology: Any) -> bool:
+        """Return True only when the world ontology uses standard linear time."""
+        if not isinstance(ontology, dict) or not ontology:
+            return True
+        if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
+            return False
+        tm = ontology.get("time_model")
+        if isinstance(tm, str) and tm.strip().lower() not in {
+            "linear",
+            "standard",
+            "classical",
+            "",
+        }:
+            return False
+        if isinstance(tm, (dict, list)) and tm:
+            return False
+        serialized = json.dumps(ontology, ensure_ascii=False).lower()
+        for kw in (
+            "nonlinear",
+            "non-linear",
+            "non_linear",
+            "phi tuyến",
+            "time_loop",
+            "timeloop",
+            "vòng lặp",
+            "branching_time",
+            "timeless",
+            "no_time",
+            "phi thời gian",
+            "personal_time",
+            "thời gian cá nhân",
+            "retrocausal",
+            "acausal",
+            "multiple_presents",
+            "nhiều hiện tại",
+        ):
+            if kw in serialized:
+                return False
+        return True
+
+    @staticmethod
+    def _extract_world_time(obj: Any, *, allow_last_seen: bool = False) -> Any:
+        if not isinstance(obj, dict):
+            return None
+        keys = (
+            ("world_time", "in_world_time", "last_seen_world_time", "current_time")
+            if allow_last_seen
+            else ("world_time", "in_world_time", "current_time")
+        )
+        for key in keys:
+            val = obj.get(key)
+            if val is not None and val != "":
+                return val
+        return None
+
+    @staticmethod
+    def _format_num(val: float) -> int | float:
+        return int(val) if float(val).is_integer() else round(float(val), 4)
+
+    @classmethod
+    def _compute_linear_time_delta(
+        cls, prev_time: Any, cur_time: Any
+    ) -> dict[str, Any] | None:
+        """Compute strict positive delta only when both linear time markers are explicit and compatible."""
+        if prev_time is None or cur_time is None:
+            return None
+        if isinstance(prev_time, bool) or isinstance(cur_time, bool):
+            return None
+
+        # 1. Structured numeric clock: {"value": <num>, "unit": "<str>"}
+        if isinstance(prev_time, dict) and isinstance(cur_time, dict):
+            p_val = prev_time.get("value")
+            c_val = cur_time.get("value")
+            p_unit = prev_time.get("unit")
+            c_unit = cur_time.get("unit")
+            if (
+                isinstance(p_val, (int, float))
+                and not isinstance(p_val, bool)
+                and isinstance(c_val, (int, float))
+                and not isinstance(c_val, bool)
+                and isinstance(p_unit, str)
+                and isinstance(c_unit, str)
+                and p_unit.strip()
+                and p_unit.strip().lower() == c_unit.strip().lower()
+                and float(c_val) > float(p_val)
+            ):
+                return {
+                    "value": cls._format_num(float(c_val) - float(p_val)),
+                    "unit": c_unit.strip(),
+                }
+            return None
+
+        # 2. Pure numeric ticks/units
+        if isinstance(prev_time, (int, float)) and isinstance(cur_time, (int, float)):
+            if float(cur_time) > float(prev_time):
+                return {
+                    "value": cls._format_num(float(cur_time) - float(prev_time)),
+                    "unit": "units",
+                }
+            return None
+
+        # 3. String markers: ISO date, ISO datetime, or prefixed numeric ("Ngày 1" -> "Ngày 4", "Day 2" -> "Day 5")
+        if isinstance(prev_time, str) and isinstance(cur_time, str):
+            p_str = prev_time.strip()
+            c_str = cur_time.strip()
+            if not p_str or not c_str or p_str == c_str:
+                return None
+
+            if _ISO_DATE_ONLY_RE.match(p_str) and _ISO_DATE_ONLY_RE.match(c_str):
+                try:
+                    d_prev = date.fromisoformat(p_str)
+                    d_cur = date.fromisoformat(c_str)
+                    diff_days = (d_cur - d_prev).days
+                    if diff_days > 0:
+                        return {"value": diff_days, "unit": "days"}
+                    return None
+                except ValueError:
+                    return None
+
+            if ("-" in p_str and "-" in c_str) and (
+                "T" in p_str or ":" in p_str or "T" in c_str or ":" in c_str
+            ):
+                try:
+                    dt_prev = datetime.fromisoformat(p_str.replace("Z", "+00:00"))
+                    dt_cur = datetime.fromisoformat(c_str.replace("Z", "+00:00"))
+                    if (dt_prev.tzinfo is None) != (dt_cur.tzinfo is None):
+                        return None
+                    total_sec = (dt_cur - dt_prev).total_seconds()
+                    if total_sec <= 0:
+                        return None
+                    if total_sec >= 86400 and total_sec % 86400 == 0:
+                        return {"value": int(total_sec // 86400), "unit": "days"}
+                    if total_sec >= 3600:
+                        return {
+                            "value": cls._format_num(round(total_sec / 3600.0, 2)),
+                            "unit": "hours",
+                        }
+                    if total_sec >= 60:
+                        return {
+                            "value": cls._format_num(round(total_sec / 60.0, 2)),
+                            "unit": "minutes",
+                        }
+                    return {"value": cls._format_num(total_sec), "unit": "seconds"}
+                except ValueError:
+                    pass
+
+            m_prev = _PREFIXED_NUM_TIME_RE.match(p_str)
+            m_cur = _PREFIXED_NUM_TIME_RE.match(c_str)
+            if m_prev and m_cur:
+                p_label, p_num = m_prev.group(1).strip(), float(m_prev.group(2))
+                c_label, c_num = m_cur.group(1).strip(), float(m_cur.group(2))
+                if p_label.lower() == c_label.lower() and c_num > p_num:
+                    return {
+                        "value": cls._format_num(c_num - p_num),
+                        "unit": c_label,
+                    }
+
+        return None
+
+    def _build_scene_continuity(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world: dict[str, Any],
+        entities: list[dict[str, Any]],
+        active_threads: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Build concise, strictly neutral continuity data for active entities and locations."""
+        world_id = world["world_id"]
+        ontology = _loads(world["ontology_schema_json"], {})
+        world_meta = _loads(world["metadata_json"], {})
+        time_model_linear = self._is_linear_time_ontology(ontology)
+        current_world_time = self._extract_world_time(world_meta)
+
+        head_rev = world["active_head_revision_id"]
+        head_seq = 0
+        if head_rev:
+            h_row = conn.execute(
+                "SELECT seq_no FROM revisions WHERE world_id = ? AND revision_id = ?",
+                (world_id, head_rev),
+            ).fetchone()
+            if h_row is not None:
+                head_seq = int(h_row["seq_no"])
+
+        selected_ids = [e["entity_id"] for e in entities]
+        selected_set = set(selected_ids)
+        active_locations = sorted(
+            {e["location_ref"] for e in entities if e.get("location_ref")}
+        )
+        location_set = set(active_locations)
+
+        # Latest active-branch event per selected entity & per active location
+        last_evt_by_entity: dict[str, dict[str, Any]] = {}
+        last_evt_by_loc: dict[str, dict[str, Any]] = {}
+        if selected_set or location_set:
+            ev_rows = conn.execute(
+                """
+                SELECT e.summary, e.details_json, e.actor_entity_ids_json, e.location_ref,
+                       r.seq_no AS revision_seq_no
+                FROM sim_events e
+                JOIN revisions r ON r.revision_id = e.revision_id
+                WHERE e.world_id = ? AND r.status = 'active'
+                ORDER BY r.seq_no DESC, e.created_at DESC
+                """,
+                (world_id,),
+            ).fetchall()
+            for row in ev_rows:
+                if len(last_evt_by_entity) == len(selected_set) and len(
+                    last_evt_by_loc
+                ) == len(location_set):
+                    break
+                seq = int(row["revision_seq_no"])
+                details = _loads(row["details_json"], {})
+                ev_wt = self._extract_world_time(details)
+                summary = str(row["summary"] or "").strip()
+                if len(summary) > 120:
+                    summary = summary[:117] + "..."
+                info = {"seq_no": seq, "summary": summary, "world_time": ev_wt}
+
+                actors = _loads(row["actor_entity_ids_json"], [])
+                if isinstance(actors, list):
+                    for aid in actors:
+                        aid_s = str(aid)
+                        if aid_s in selected_set and aid_s not in last_evt_by_entity:
+                            last_evt_by_entity[aid_s] = info
+
+                loc = str(row["location_ref"] or "")
+                if loc in location_set and loc not in last_evt_by_loc:
+                    last_evt_by_loc[loc] = info
+
+        # Active revision seq_no for entities.updated_at_revision
+        ent_updated_seq: dict[str, int] = {}
+        upd_revs = sorted(
+            {
+                str(e["updated_at_revision"])
+                for e in entities
+                if e.get("updated_at_revision")
+            }
+        )
+        if upd_revs:
+            ph = ",".join("?" for _ in upd_revs)
+            rev_rows = conn.execute(
+                f"""
+                SELECT revision_id, seq_no
+                FROM revisions
+                WHERE world_id = ? AND status = 'active' AND revision_id IN ({ph})
+                """,
+                (world_id, *upd_revs),
+            ).fetchall()
+            seq_by_rev = {str(r["revision_id"]): int(r["seq_no"]) for r in rev_rows}
+            for e in entities:
+                rev_id = str(e.get("updated_at_revision") or "")
+                if rev_id in seq_by_rev:
+                    ent_updated_seq[e["entity_id"]] = seq_by_rev[rev_id]
+
+        # Active threads linked to each selected entity
+        threads_by_entity: dict[str, list[str]] = {}
+        for th in active_threads:
+            rel_ids = th.get("related_entity_ids") or []
+            if isinstance(rel_ids, list):
+                for eid in rel_ids:
+                    eid_s = str(eid)
+                    if eid_s in selected_set:
+                        threads_by_entity.setdefault(eid_s, []).append(th["thread_id"])
+
+        entities_out: dict[str, dict[str, Any]] = {}
+        for e in entities:
+            eid = e["entity_id"]
+            ev_info = last_evt_by_entity.get(eid)
+            upd_seq = ent_updated_seq.get(eid)
+            if ev_info is not None and upd_seq is not None:
+                last_seq = max(ev_info["seq_no"], upd_seq)
+            elif ev_info is not None:
+                last_seq = ev_info["seq_no"]
+            else:
+                last_seq = upd_seq
+
+            revs_elapsed = (
+                max(0, head_seq - last_seq) if last_seq is not None and head_seq > 0 else 0
+            )
+            last_wt = (
+                ev_info["world_time"]
+                if ev_info is not None and ev_info.get("world_time") is not None
+                else self._extract_world_time(e.get("state"), allow_last_seen=True)
+            )
+            elapsed_wt = (
+                self._compute_linear_time_delta(last_wt, current_world_time)
+                if time_model_linear
+                else None
+            )
+            rel_threads = threads_by_entity.get(eid, [])
+
+            # Keep payload compact: emit only when there is a genuine gap, time delta, or active thread
+            if revs_elapsed < 2 and elapsed_wt is None and not rel_threads:
+                continue
+
+            entry: dict[str, Any] = {
+                "last_seen_seq": last_seq,
+                "revisions_elapsed": revs_elapsed,
+            }
+            if last_wt is not None:
+                entry["last_seen_world_time"] = last_wt
+            if elapsed_wt is not None:
+                entry["elapsed_world_time"] = elapsed_wt
+            if ev_info is not None and ev_info.get("summary"):
+                entry["last_event_summary"] = ev_info["summary"]
+            if rel_threads:
+                entry["related_thread_ids"] = rel_threads
+            entities_out[eid] = entry
+
+        locations_out: dict[str, dict[str, Any]] = {}
+        for loc in active_locations:
+            ev_info = last_evt_by_loc.get(loc)
+            if ev_info is None:
+                continue
+            last_seq = ev_info["seq_no"]
+            revs_elapsed = max(0, head_seq - last_seq) if head_seq > 0 else 0
+            last_wt = ev_info.get("world_time")
+            elapsed_wt = (
+                self._compute_linear_time_delta(last_wt, current_world_time)
+                if time_model_linear
+                else None
+            )
+            if revs_elapsed < 2 and elapsed_wt is None:
+                continue
+            loc_entry: dict[str, Any] = {
+                "last_seen_seq": last_seq,
+                "revisions_elapsed": revs_elapsed,
+            }
+            if last_wt is not None:
+                loc_entry["last_seen_world_time"] = last_wt
+            if elapsed_wt is not None:
+                loc_entry["elapsed_world_time"] = elapsed_wt
+            if ev_info.get("summary"):
+                loc_entry["last_event_summary"] = ev_info["summary"]
+            locations_out[loc] = loc_entry
+
+        continuity: dict[str, Any] = {
+            "head_seq_no": head_seq,
+            "time_model_linear": time_model_linear,
+            "entities": entities_out,
+            "locations": locations_out,
+        }
+        if current_world_time is not None:
+            continuity["current_world_time"] = current_world_time
+        return continuity
 
     def load_turn_context(
         self,
@@ -4470,6 +5069,7 @@ class SimEngineDB:
         active_entity_ids: list[str] | None = None,
         recent_events_limit: int = 20,
         include_inactive_rules: bool = False,
+        memories_per_entity_limit: int | None = DEFAULT_MEMORIES_PER_ENTITY_LIMIT,
     ) -> dict[str, Any]:
         if active_entity_ids is not None:
             if not isinstance(active_entity_ids, list) or not all(
@@ -4477,6 +5077,17 @@ class SimEngineDB:
             ):
                 raise ValidationError(
                     "active_entity_ids must be a list of entity_id strings."
+                )
+        if memories_per_entity_limit is not None:
+            if isinstance(memories_per_entity_limit, bool) or not isinstance(
+                memories_per_entity_limit, int
+            ):
+                raise ValidationError(
+                    "memories_per_entity_limit must be an integer >= 0."
+                )
+            if memories_per_entity_limit < 0:
+                raise ValidationError(
+                    "memories_per_entity_limit must be >= 0."
                 )
         with self._open_db(conversation_id, must_exist=True) as conn:
             world = self._get_world_row(conn, conversation_id)
@@ -4512,11 +5123,12 @@ class SimEngineDB:
             entities = [self._format_entity(dict(r)) for r in ent_rows]
             selected_entity_ids = [e["entity_id"] for e in entities]
 
-            # Cutoff seq_no for T3 host meta-memory isolation
-            t3_host_id, t3_cutoff_seq = self._get_t3_cutoff_context(conn, session)
+            # Cutoff seq_no map for active AND detached T3 hosts
+            t3_cutoff_by_entity = self._get_t3_cutoff_map(conn, world_id, session)
 
             # Strict per-owner memory loading on active branch ONLY
             memories_by_entity: dict[str, list[dict[str, Any]]] = {}
+            memories_truncated_counts: dict[str, int] = {}
             paradox_memories_by_entity: dict[str, list[dict[str, Any]]] = {}
             t4_erased_counts: dict[str, int] = {}
 
@@ -4551,11 +5163,16 @@ class SimEngineDB:
                     md = dict(mr)
                     # Enforce T3 meta-memory freeze beyond implanted_meta_cutoff_revision
                     if self._is_t3_hidden_meta_memory(
-                        md, t3_host_id=t3_host_id, t3_cutoff_seq=t3_cutoff_seq
+                        md, t3_cutoff_by_entity=t3_cutoff_by_entity
                     ):
                         continue
                     filtered_mems.append(self._format_memory(md))
-                memories_by_entity[eid] = filtered_mems
+                windowed_mems, omitted_count = self._select_entity_memories_window(
+                    filtered_mems, memories_per_entity_limit
+                )
+                memories_by_entity[eid] = windowed_mems
+                if omitted_count > 0:
+                    memories_truncated_counts[eid] = omitted_count
 
                 # 2. Paradox memories ONLY if eid is explicitly present in paradox_visible_to_json
                 p_list: list[dict[str, Any]] = []
@@ -4695,6 +5312,14 @@ class SimEngineDB:
             ).fetchall()
             recent_events = [self._format_event(dict(r)) for r in reversed(event_rows)]
 
+            # Build compact, strictly neutral scene continuity hints
+            scene_continuity = self._build_scene_continuity(
+                conn,
+                world=world,
+                entities=entities,
+                active_threads=active_threads,
+            )
+
             # Build automatic active_rule_alerts
             active_rule_alerts = self._build_active_rule_alerts(
                 world=world,
@@ -4705,6 +5330,8 @@ class SimEngineDB:
                 permissions=permissions,
                 paradox_memories_by_entity=paradox_memories_by_entity,
                 t4_erased_counts=t4_erased_counts,
+                memories_truncated_counts=memories_truncated_counts,
+                memories_per_entity_limit=memories_per_entity_limit,
             )
 
             return {
@@ -4716,12 +5343,14 @@ class SimEngineDB:
                 "world_rules": rules,
                 "entities": entities,
                 "memories_by_entity": memories_by_entity,
+                "memories_truncated_counts": memories_truncated_counts,
                 "paradox_memories_by_entity": paradox_memories_by_entity,
                 "items_and_resources": items,
                 "relationships": relationships,
                 "permissions": permissions,
                 "recent_events": recent_events,
                 "active_threads": active_threads,
+                "scene_continuity": scene_continuity,
                 "active_rule_alerts": active_rule_alerts,
             }
 
@@ -4736,19 +5365,41 @@ class SimEngineDB:
         permissions: list[dict[str, Any]],
         paradox_memories_by_entity: dict[str, list[dict[str, Any]]],
         t4_erased_counts: dict[str, int],
+        memories_truncated_counts: dict[str, int] | None = None,
+        memories_per_entity_limit: int | None = None,
     ) -> list[dict[str, Any]]:
         alerts: list[dict[str, Any]] = []
 
-        # 1. T3 alert
-        t3_entities = [
-            e["entity_id"]
-            for e in entities
-            if isinstance(e.get("state"), dict)
-            and (e["state"].get("possession_mode") == "T3" or e["state"].get("t3_implanted") is True)
-        ]
+        # 1. T3 alert (both active T3 possession and detached T3-implanted entities)
+        t3_entities: list[str] = []
+        t3_cutoffs_by_entity: dict[str, str] = {}
+        for e in entities:
+            st = e.get("state")
+            if isinstance(st, dict) and (
+                st.get("possession_mode") == "T3" or st.get("t3_implanted") is True
+            ):
+                eid = e["entity_id"]
+                t3_entities.append(eid)
+                c_rev = st.get("t3_implanted_meta_cutoff_revision") or st.get(
+                    "implanted_meta_cutoff_revision"
+                )
+                if isinstance(c_rev, str) and c_rev.strip():
+                    t3_cutoffs_by_entity[eid] = c_rev.strip()
+        if (
+            session["mode"] == "possessing"
+            and session["possession_mode"] == "T3"
+            and session.get("host_entity_id")
+            and session.get("implanted_meta_cutoff_revision")
+        ):
+            t3_cutoffs_by_entity[str(session["host_entity_id"])] = str(
+                session["implanted_meta_cutoff_revision"]
+            )
         if (
             session["mode"] == "possessing" and session["possession_mode"] == "T3"
         ) or t3_entities:
+            primary_cutoff = session.get("implanted_meta_cutoff_revision") or (
+                next(iter(t3_cutoffs_by_entity.values()), None)
+            )
             alerts.append(
                 {
                     "code": "T3_HOST_ACTIVE",
@@ -4760,9 +5411,8 @@ class SimEngineDB:
                     ),
                     "refs": {
                         "host_entity_id": session.get("host_entity_id"),
-                        "implanted_meta_cutoff_revision": session.get(
-                            "implanted_meta_cutoff_revision"
-                        ),
+                        "implanted_meta_cutoff_revision": primary_cutoff,
+                        "implanted_meta_cutoff_by_entity": t3_cutoffs_by_entity,
                         "flagged_entity_ids": t3_entities,
                     },
                 }
@@ -4896,6 +5546,24 @@ class SimEngineDB:
                 }
             )
 
+        # 7. Memory window truncation notice (only when older non-core records were omitted)
+        if memories_truncated_counts:
+            alerts.append(
+                {
+                    "code": "MEMORIES_WINDOWED",
+                    "severity": "info",
+                    "message": (
+                        "Older non-core memories were omitted by memories_per_entity_limit "
+                        "(core/foundational and newest memories are retained); call "
+                        "search_world_records(owner_entity_id=...) if deeper recall is needed."
+                    ),
+                    "refs": {
+                        "omitted_counts_by_entity": memories_truncated_counts,
+                        "memories_per_entity_limit": memories_per_entity_limit,
+                    },
+                }
+            )
+
         return alerts
 
     @staticmethod
@@ -4961,7 +5629,7 @@ class SimEngineDB:
             world = self._get_world_row(conn, conversation_id)
             world_id = world["world_id"]
             session = self._get_session_row(conn, world_id)
-            t3_host_id, t3_cutoff_seq = self._get_t3_cutoff_context(conn, session)
+            t3_cutoff_by_entity = self._get_t3_cutoff_map(conn, world_id, session)
 
             memories_out: list[dict[str, Any]] = []
             events_out: list[dict[str, Any]] = []
@@ -4974,8 +5642,7 @@ class SimEngineDB:
                     query=query,
                     owner_entity_id=owner_entity_id,
                     limit=lim,
-                    t3_host_id=t3_host_id,
-                    t3_cutoff_seq=t3_cutoff_seq,
+                    t3_cutoff_by_entity=t3_cutoff_by_entity,
                 )
                 if include_paradox and owner_entity_id:
                     paradox_out = self._search_paradox_memories(
@@ -5012,6 +5679,7 @@ class SimEngineDB:
         query: str,
         owner_entity_id: str | None,
         limit: int,
+        t3_cutoff_by_entity: dict[str, int] | None = None,
         t3_host_id: str | None = None,
         t3_cutoff_seq: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -5059,7 +5727,10 @@ class SimEngineDB:
         for r in rows:
             rd = dict(r)
             if self._is_t3_hidden_meta_memory(
-                rd, t3_host_id=t3_host_id, t3_cutoff_seq=t3_cutoff_seq
+                rd,
+                t3_cutoff_by_entity=t3_cutoff_by_entity,
+                t3_host_id=t3_host_id,
+                t3_cutoff_seq=t3_cutoff_seq,
             ):
                 continue
             results.append(self._format_memory(rd))

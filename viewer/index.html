@@ -3501,7 +3501,12 @@
         const locDesc = resolveLocationDesc(e.location_ref);
 
         // State attributes (filter out redundant internal T3/possession flags in normal mode)
-        const hiddenInNormal = new Set(["possession_mode", "t3_implanted", "location_name"]);
+        const hiddenInNormal = new Set([
+          "possession_mode",
+          "t3_implanted",
+          "t3_implanted_meta_cutoff_revision",
+          "location_name",
+        ]);
         const stateEntries =
           e.state && typeof e.state === "object"
             ? Object.entries(e.state).filter(
