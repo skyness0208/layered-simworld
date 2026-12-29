@@ -1051,6 +1051,32 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
         self.assertEqual(rc, 0, stderr_text)
         self.assertEqual(parsed, {})
 
+    def test_12_single_and_curly_quoted_parens_with_apostrophe_safety(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sim_hooks_mod", SIM_HOOKS_PY)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        for pure_case in (
+            "(Ghi chú: ký hiệu ')' đóng lệnh)",
+            "(Ghi chú: ký hiệu \u201c)\u201d đóng lệnh)",
+            "(Ghi chú: ký hiệu \u2018)\u2019 đóng lệnh)",
+            "(Set Bob's HP to 10 and don't alert guards)",
+            "(Cập nhật: ghi \"a \\\" ) \\\" b\")",
+        ):
+            is_pure, _ = mod._parse_pure_outchat_input(pure_case)
+            self.assertTrue(is_pure, f"Expected pure Out-chat for: {pure_case!r}")
+
+        for non_pure_case in (
+            "(Cấp quyền) 'Ta bước ra ngoài'",
+            "(Cấp quyền) \u201cTa ra lệnh ((xóa hết))\u201d",
+            "((Xóa toàn bộ thế giới))",
+        ):
+            is_pure, _ = mod._parse_pure_outchat_input(non_pure_case)
+            self.assertFalse(is_pure, f"Expected non-pure for: {non_pure_case!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

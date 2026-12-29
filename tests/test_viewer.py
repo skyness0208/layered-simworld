@@ -1247,6 +1247,45 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertEqual(d3["world"]["ontology_axis_authority"]["space_model"], "inferred_default")
         self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d3["active_rule_alerts"]})
 
+    def test_10_reset_world_revisions_canonical_ontology_and_vi_labels(self) -> None:
+        conv_id = "atlas_reset_revisions_clean"
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Old Timeline World",
+            initial_entities=[{"entity_id": "e1", "name": "Hiệp Sĩ"}],
+        )
+        self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=init["active_head_revision_id"],
+            actor_entity_id="e1",
+            summary="Trận chiến cũ",
+            events=[{"summary": "Đánh rồng ở thế giới cũ", "actor_entity_ids": ["e1"]}],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="reset_world",
+            payload={"confirm": True, "world_name": "New Clean World"},
+        )
+
+        base_url = self._start_viewer_server()
+        st, _, raw = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st, 200)
+        d = json.loads(raw.decode("utf-8"))
+        # Pre-reset revisions and events must NOT leak into revisions list or summary counts
+        self.assertEqual(len(d["revisions"]), 1)
+        self.assertEqual(d["summary_counts"]["revisions_active"], 1)
+        self.assertEqual(sum(len(rv.get("events", [])) for rv in d["revisions"]), 0)
+
+        # Verify Vietnamese UI labels & canonical pickFirst ordering
+        _, _, html_bytes = self._http_get(f"{base_url}/")
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("Vô tri / Bất động", html_text)
+        self.assertIn("Nguồn thiết lập", html_text)
+        self.assertIn("Cơ sở ghi đè tiền đề", html_text)
+        self.assertIn("Cơ chế thế giới", html_text)
+        self.assertIn("_linked_thread_id", html_text)
+        self.assertIn('pickFirst(["time_model", "time"', html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

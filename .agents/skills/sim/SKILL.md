@@ -60,13 +60,13 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
    - **Mục 7.3:** `T1` khóa meta; `T2` mang `t2_observer_memories` xuyên xác;
      **khóa cứng T3** (gọi lệnh nằm trong `"..."`/hành động, giữ `is_host_blind_spot`);
      thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý.
-   - **Mục 10–13:** Cô lập ký ức; soát `items_and_resources` trước khi dùng/đưa
-     đồ (cấm bịa đồ; đồ mới khai `acquisition_basis` + `acquisition_reason`).
-     Trục/luật `inferred_defaults` (Mục 11–12) được quyền năng tự nhiên phù hợp
-     thế giới thay đổi bằng `world_mechanism_basis`; trục `locked_outchat` &
-     luật/tiền đề/ký ức `T3` từ `[Out-chat]` chỉ quyền `[Out-chat]` mới
-     (`sim_reality_edit_granted`) vượt được khi có `premise_override_basis` /
-     `alteration_reason` (cảnh báo nếu chưa chốt miễn trừ).
+   - **Mục 10–13 & 15:** Cô lập ký ức (đọc/cướp tạo bản ghi mới + `source_basis`);
+     soát `items_and_resources` trước khi dùng/đưa đồ — **tự suy luận năng lực
+     thực tế của nhân vật** trước khi tạo/sửa đồ (bắt buộc `acquisition_basis` +
+     `acquisition_reason`) hoặc sửa trục/luật `inferred_defaults` bằng
+     `world_mechanism_basis` (cấm chiều/bịa). Trục `locked_outchat` & luật/tiền
+     đề/ký ức `T3` chỉ quyền `[Out-chat]` (`sim_reality_edit_granted`) vượt được
+     với `premise_override_basis` / `alteration_reason`.
    - **Mục 19–20, Mục 22–23:** Không nhảy cóc; tẩy ký ức dùng `erased: true`
      (biến mất thường giữ ký ức người khác); rà 10 điểm Mục 23.
 3. **Commit:** `commit_sim_turn` (đúng `expected_parent_revision`; đẩy `world_time`)

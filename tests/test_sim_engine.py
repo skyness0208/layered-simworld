@@ -4606,6 +4606,390 @@ class SimEngineTestSuite(unittest.TestCase):
             "branching_time",
         )
 
+    def test_27_erased_memory_owner_lock_premise_threads_continuity_and_item_basis(
+        self,
+    ) -> None:
+        conv_id = str(uuid.uuid4())
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Comprehensive Invariant Realm",
+            ontology_schema={
+                "time": "tuyến tính",
+                "locked_axes": ["time_model"],
+            },
+            initial_entities=[
+                {"entity_id": "e1", "name": "Alice", "location_ref": "village"},
+                {"entity_id": "e2", "name": "Bob", "location_ref": "village"},
+                {
+                    "entity_id": "v1",
+                    "name": "Hollow Puppet",
+                    "location_ref": "village",
+                    "state": {"is_empty_vessel": True},
+                },
+            ],
+            initial_items=[
+                {
+                    "item_id": "i_brk",
+                    "name": "Kiếm Gãy",
+                    "owner_or_holder": "e1",
+                    "location_ref": "village",
+                    "operational_state": "broken",
+                },
+                {
+                    "item_id": "i_ring",
+                    "name": "Nhẫn Của Bob",
+                    "owner_or_holder": "e2",
+                    "operational_state": "operational",
+                },
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # 1. Erased memory cannot be un-erased/edited in Sim-chat without sim_reality_edit_granted;
+        #    owner_entity_id cannot be reassigned directly in Sim-chat (§10).
+        r_m = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={"memory_id": "m_sec", "owner_entity_id": "e1", "content": "Bí mật A"},
+            expected_parent_revision=head,
+        )
+        r_m2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={"memory_id": "m_wiped", "owner_entity_id": "e1", "content": "Ký ức bị xóa"},
+            expected_parent_revision=r_m["revision_id"],
+        )
+        r_delm = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_memory",
+            payload={"memory_id": "m_wiped"},
+            expected_parent_revision=r_m2["revision_id"],
+        )
+        head = r_delm["revision_id"]
+
+        with self.assertRaises(PermissionDeniedError) as cm_un:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                memory_updates=[{"memory_id": "m_wiped", "erased": False}],
+            )
+        self.assertEqual(cm_un.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+
+        with self.assertRaises(PermissionDeniedError) as cm_own:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e2",
+                memory_updates=[{"memory_id": "m_sec", "owner_entity_id": "e2"}],
+            )
+        self.assertEqual(cm_own.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+
+        # Natural mind-stealing works properly by creating a memory on e2 + erasing e1's memory!
+        c_steal = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e2",
+            world_time="Ngày 1",
+            memories=[
+                {
+                    "memory_id": "m_stolen_copy",
+                    "owner_entity_id": "e2",
+                    "content": "Bí mật A",
+                    "source_basis": "Đánh cắp ký ức từ Alice",
+                }
+            ],
+            memory_updates=[
+                {"memory_id": "m_sec", "erased": True, "alteration_reason": "Bị Bob rút ký ức"}
+            ],
+            events=[
+                {
+                    "summary": "Alice ở làng ngày 1",
+                    "actor_entity_ids": ["e1"],
+                    "location_ref": "village",
+                }
+            ],
+        )
+        head = c_steal["revision_id"]
+
+        # 2. Auto-stamped world_time on events makes scene_continuity compute elapsed_world_time!
+        c_d5 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e2",
+            world_time="Ngày 5",
+            events=[{"summary": "Bob ở lâu đài", "actor_entity_ids": ["e2"], "location_ref": "castle"}],
+        )
+        head = c_d5["revision_id"]
+        ctx_cont = self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e1"])
+        e1_cont = ctx_cont["scene_continuity"]["entities"]["e1"]
+        self.assertEqual(e1_cont["last_seen_world_time"], "Ngày 1")
+        self.assertEqual(e1_cont["elapsed_world_time"], {"value": 4, "unit": "Ngày"})
+
+        # Single-key dict world_time shorthand ({"day": 1} -> {"day": 6}) also works
+        self.assertEqual(
+            self.db._compute_linear_time_delta({"day": 1}, {"day": 6}),
+            {"value": 5, "unit": "day"},
+        )
+
+        # 3. set_outchat_premise(create_thread=True) auto-closes companion thread on revoke/supersede
+        r_p1 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_id": "p_fate",
+                "rule_key": "fate_ab",
+                "title": "A và B định mệnh",
+                "content": "A chắc chắn gặp lại B",
+                "create_thread": True,
+            },
+            expected_parent_revision=head,
+        )
+        # Re-calling set_outchat_premise(create_thread=True) on same rule_key must NOT duplicate active threads
+        r_p2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_key": "fate_ab",
+                "title": "A và B định mệnh v2",
+                "content": "A chắc chắn cưới B",
+                "create_thread": True,
+            },
+            expected_parent_revision=r_p1["revision_id"],
+        )
+        ctx_p2 = self.db.load_turn_context(conversation_id=conv_id)
+        p_threads = [t for t in ctx_p2["active_threads"] if t["thread_kind"] == "outchat_premise"]
+        self.assertEqual(len(p_threads), 1)
+        self.assertEqual(p_threads[0]["title"], "A và B định mệnh v2")
+
+        # Revoking the premise rule auto-closes its companion thread & clears OUTCHAT_PREMISE_ACTIVE
+        r_rev = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="revoke_rule",
+            payload={"rule_key": "fate_ab"},
+            expected_parent_revision=r_p2["revision_id"],
+        )
+        head = r_rev["revision_id"]
+        ctx_after_rev = self.db.load_turn_context(conversation_id=conv_id)
+        self.assertEqual(
+            [t for t in ctx_after_rev["active_threads"] if t["thread_kind"] == "outchat_premise"],
+            [],
+        )
+        self.assertNotIn(
+            "OUTCHAT_PREMISE_ACTIVE",
+            {a["code"] for a in ctx_after_rev["active_rule_alerts"]},
+        )
+
+        # 4. Same-turn T2 memory_updates (edit + erase) + memories (add) must stay consistent
+        r_t2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e1", "possession_mode": "T2"},
+            expected_parent_revision=head,
+        )
+        c_t2a = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=r_t2["revision_id"],
+            actor_entity_id="e1",
+            memories=[
+                {"memory_id": "m_t2_edit", "owner_entity_id": "e1", "content": "Bản gốc"},
+                {"memory_id": "m_t2_del", "owner_entity_id": "e1", "content": "Sắp bị xóa"},
+            ],
+        )
+        c_t2b = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=c_t2a["revision_id"],
+            actor_entity_id="e1",
+            memory_updates=[
+                {"memory_id": "m_t2_edit", "content": "Bản đã sửa"},
+                {"memory_id": "m_t2_del", "erased": True, "alteration_reason": "Quên"},
+            ],
+            memories=[{"memory_id": "m_t2_new", "owner_entity_id": "e1", "content": "Ký ức mới"}],
+        )
+        head = c_t2b["revision_id"]
+        t2_log = self.db.load_turn_context(conversation_id=conv_id)["user_session_state"][
+            "session_meta"
+        ]["t2_observer_memories"]
+        self.assertEqual(
+            [(m["memory_id"], m["content"]) for m in t2_log],
+            [("m_t2_edit", "Bản đã sửa"), ("m_t2_new", "Ký ức mới")],
+        )
+
+        # 5. Out-chat unlocking locked_axes via inferred_defaults + canonical alias deduplication
+        r_unlk = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={"ontology_patch": {"inferred_defaults": ["time_model"]}},
+            expected_parent_revision=head,
+        )
+        head = r_unlk["revision_id"]
+        ctx_unlk = self.db.load_turn_context(conversation_id=conv_id)
+        self.assertEqual(ctx_unlk["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertEqual(ctx_unlk["world"]["ontology_schema"].get("locked_axes", []), [])
+
+        # Missing world_mechanism_basis on open axis returns capability reminder + rulebook_ref
+        with self.assertRaises(PermissionDeniedError) as cm_mech:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                ontology_patch={"time_model": "branching_time"},
+            )
+        self.assertEqual(cm_mech.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L313-L370")
+
+        # Valid world_mechanism_basis updates time_model AND removes stale 'time' alias key!
+        c_ont = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e1",
+            world_mechanism_basis="Đại năng phân tách dòng thời gian",
+            ontology_patch={"time_model": "branching_time"},
+        )
+        head = c_ont["revision_id"]
+        ont_now = self.db.load_turn_context(conversation_id=conv_id)["world"]["ontology_schema"]
+        self.assertEqual(ont_now["time_model"], "branching_time")
+        self.assertNotIn("time", ont_now)
+
+        # 6. Re-possessing collapsed T4 empty vessel restores status='active'
+        r_v_t4 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "v1", "possession_mode": "T4"},
+            expected_parent_revision=head,
+        )
+        r_v_det = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "admin"},
+            expected_parent_revision=r_v_t4["revision_id"],
+        )
+        v1_det = next(
+            e
+            for e in self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["v1"])["entities"]
+            if e["entity_id"] == "v1"
+        )
+        self.assertEqual(v1_det["status"], "inanimate")
+
+        r_v_re = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "v1", "possession_mode": "T4"},
+            expected_parent_revision=r_v_det["revision_id"],
+        )
+        head = r_v_re["revision_id"]
+        v1_re = next(
+            e
+            for e in self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["v1"])["entities"]
+            if e["entity_id"] == "v1"
+        )
+        self.assertEqual(v1_re["status"], "active")
+
+        # 7. delete_entity preserves held item at deleted holder's last location & clears dead holder
+        r_del_e2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_entity",
+            payload={"entity_id": "e2"},
+            expected_parent_revision=head,
+        )
+        head = r_del_e2["revision_id"]
+        ring_after = next(
+            i
+            for i in self.db.load_turn_context(conversation_id=conv_id)["items_and_resources"]
+            if i["item_id"] == "i_ring"
+        )
+        self.assertIsNone(ring_after["owner_or_holder"])
+        self.assertEqual(ring_after["location_ref"], "village")
+
+        # 8. Multi-node circular parent_identity_id cycle rejected
+        r_p_link = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="edit_entity",
+            payload={"entity_id": "v1", "parent_identity_id": "e1"},
+            expected_parent_revision=head,
+        )
+        head = r_p_link["revision_id"]
+        with self.assertRaises(ValidationError):
+            self.db.apply_outchat_command(
+                conversation_id=conv_id,
+                command_type="edit_entity",
+                payload={"entity_id": "e1", "parent_identity_id": "v1"},
+                expected_parent_revision=head,
+            )
+
+        # 9. Sim-chat item creation & broken->operational restoration require BOTH basis & reason
+        with self.assertRaises(ValidationError) as cm_new:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                item_updates=[{"name": "Nguyên Anh Đan", "owner_or_holder": "e1"}],
+            )
+        self.assertEqual(cm_new.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+        self.assertIn("capabilities", cm_new.exception.message.lower())
+
+        with self.assertRaises(ValidationError) as cm_no_reason:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                item_updates=[
+                    {
+                        "name": "Nguyên Anh Đan",
+                        "owner_or_holder": "e1",
+                        "acquisition_basis": "crafted_or_manifested",
+                    }
+                ],
+            )
+        self.assertEqual(cm_no_reason.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                item_updates=[
+                    {
+                        "name": "Dead Prop",
+                        "operational_state": "deleted",
+                        "acquisition_basis": "neutral_minor_detail",
+                        "acquisition_reason": "test",
+                    }
+                ],
+            )
+
+        with self.assertRaises(ValidationError) as cm_rep:
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e1",
+                item_updates=[{"item_id": "i_brk", "operational_state": "operational"}],
+            )
+        self.assertEqual(cm_rep.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+
+        # Valid basis + reason succeeds cleanly for both creation and restoration!
+        c_ok_items = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e1",
+            item_updates=[
+                {
+                    "item_id": "i_dan",
+                    "name": "Nguyên Anh Đan",
+                    "owner_or_holder": "e1",
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Tu sĩ Độ Kiếp vận linh lực ngưng tụ đan dược",
+                },
+                {
+                    "item_id": "i_brk",
+                    "operational_state": "operational",
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Thợ rèn rèn nối lại lưỡi kiếm gãy",
+                },
+            ],
+        )
+        self.assertIn("i_dan", c_ok_items["applied"]["items"])
+        self.assertIn("i_brk", c_ok_items["applied"]["items"])
+
 
 if __name__ == "__main__":
     unittest.main()

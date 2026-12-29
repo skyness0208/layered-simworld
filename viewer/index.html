@@ -1790,6 +1790,7 @@
         deceased: { label: "Đã qua đời", cls: "badge-crimson" },
         destroyed: { label: "Đã bị phá hủy", cls: "badge-crimson" },
         missing: { label: "Mất tích", cls: "badge-ochre" },
+        inanimate: { label: "Vô tri / Bất động", cls: "" },
         pruned_by_rollback: { label: "Thuộc nhánh đã hoàn tác", cls: "badge-crimson" },
       };
 
@@ -1905,12 +1906,17 @@
         notes: "Ghi chú",
         description: "Mô tả",
         domain: "Lĩnh vực",
+        origin: "Nguồn thiết lập",
+        _premise_override_basis: "Cơ sở ghi đè tiền đề",
+        _world_mechanism_basis: "Cơ chế thế giới",
       };
 
       const STATE_VAL_VI = {
         high: "Cao",
         medium: "Trung bình",
         low: "Thấp",
+        inferred_default: "Mặc định suy luận (mở)",
+        locked_outchat: "Khóa Quản trị",
         locked: "Đang khóa",
         unlocked: "Đã mở khóa",
         open: "Đang mở",
@@ -2198,31 +2204,31 @@
           {
             title: "Không gian",
             axisKey: "space_model",
-            raw: pickFirst(["space", "space_model", "spatial", "spatial_model"]),
+            raw: pickFirst(["space_model", "space", "spatial_model", "spatial"]),
             fallback: "Không gian mặc định",
           },
           {
             title: "Thời gian",
             axisKey: "time_model",
-            raw: pickFirst(["time", "time_model", "temporal", "temporal_model"]),
+            raw: pickFirst(["time_model", "time", "temporal_model", "temporal"]),
             fallback: "Thời gian mặc định",
           },
           {
             title: "Nhân quả",
             axisKey: "causality_model",
-            raw: pickFirst(["causality", "causality_model", "causal", "causal_model"]),
+            raw: pickFirst(["causality_model", "causality", "causal_model", "causal"]),
             fallback: "Nhân quả mặc định",
           },
           {
             title: "Ký ức & Nhận thức",
             axisKey: "memory_model",
-            raw: pickFirst(["memory", "memory_model", "cognition", "perception"]),
+            raw: pickFirst(["memory_model", "memory", "cognition", "perception"]),
             fallback: "Ký ức riêng từng cá thể",
           },
           {
             title: "Bản sắc",
             axisKey: "identity_model",
-            raw: pickFirst(["identity", "identity_model", "self", "self_model"]),
+            raw: pickFirst(["identity_model", "identity", "self_model", "self"]),
             fallback: "Bản sắc cá thể thống nhất",
           },
         ];
@@ -3121,9 +3127,15 @@
             ? `<span class="badge">Đã thay thế bởi bản mới</span>`
             : `<span class="badge badge-crimson">Đã thu hồi</span>`;
 
+        const visibleScope =
+          r.scope && typeof r.scope === "object"
+            ? Object.fromEntries(
+                Object.entries(r.scope).filter(([k]) => k !== "_linked_thread_id")
+              )
+            : {};
         const scopeText =
-          r.scope && Object.keys(r.scope).length
-            ? `<span>Phạm vi: <strong>${esc(viAttrValue(r.scope))}</strong></span>`
+          Object.keys(visibleScope).length
+            ? `<span>Phạm vi: <strong>${esc(viAttrValue(visibleScope))}</strong></span>`
             : "";
         const grantorText = r.granted_by_entity_name
           ? `<span>Được sửa trong diễn biến bởi: <strong>${esc(r.granted_by_entity_name)}</strong></span>`

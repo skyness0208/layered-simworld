@@ -979,6 +979,26 @@ def _normalize_ontology_axis(key: str) -> str:
     return _ONTOLOGY_AXIS_ALIASES.get(k, k)
 
 
+def _merge_ontology_preserving_canonical(
+    base_ont: dict[str, Any], patch_ont: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge patch_ont into base_ont while dropping stale alias keys for the same canonical axis."""
+    merged = dict(base_ont)
+    for k, v in patch_ont.items():
+        if k not in _ONTOLOGY_META_KEYS and k not in _ONTOLOGY_CONTROL_KEYS:
+            canon = _normalize_ontology_axis(k)
+            for old_k in list(merged.keys()):
+                if (
+                    old_k != k
+                    and old_k not in _ONTOLOGY_META_KEYS
+                    and old_k not in _ONTOLOGY_CONTROL_KEYS
+                    and _normalize_ontology_axis(old_k) == canon
+                ):
+                    del merged[old_k]
+        merged[k] = v
+    return merged
+
+
 def _get_ontology_axis_authority(ontology: Any) -> dict[str, str]:
     """Classify each ontology axis as `'locked_outchat'` or `'inferred_default'` (§6/§11).
 
@@ -1612,6 +1632,25 @@ class SimEngineDB:
         Preserves other entities' memories, relationships, and physical items left
         behind so AI decides normal disappearance vs ontological erasure.
         """
+        # 0. Preserve physical items left behind at the deleted entity's last location
+        #    and clear the dangling holder reference (if AI intends ontological erasure of
+        #    held items too, it calls delete_item in the same command/batch).
+        del_ent_row = conn.execute(
+            "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+            (world_id, entity_id),
+        ).fetchone()
+        last_loc = str(del_ent_row["location_ref"] or "") if del_ent_row is not None else ""
+        conn.execute(
+            """
+            UPDATE items_and_resources
+            SET location_ref = CASE WHEN TRIM(COALESCE(location_ref, '')) = '' THEN ? ELSE location_ref END,
+                owner_or_holder = NULL,
+                updated_at_revision = ?,
+                updated_at = ?
+            WHERE world_id = ? AND owner_or_holder = ? AND operational_state != 'deleted'
+            """,
+            (last_loc, revision_id, now, world_id, entity_id),
+        )
         # 1. Revoke active permissions held by the deleted entity
         conn.execute(
             """
@@ -1693,6 +1732,29 @@ class SimEngineDB:
                 entity_id=str(parent_identity_id),
                 role="parent_identity_id",
             )
+            # Prevent N-node circular identity lineage (e.g. e1 -> e2 -> e1)
+            curr_anc: str | None = str(parent_identity_id)
+            visited_anc: set[str] = {str(entity_id)}
+            while curr_anc is not None:
+                if curr_anc in visited_anc:
+                    raise ValidationError(
+                        f"Setting parent_identity_id='{parent_identity_id}' on entity '{entity_id}' "
+                        "would create a circular identity lineage.",
+                        details={
+                            "entity_id": entity_id,
+                            "parent_identity_id": parent_identity_id,
+                        },
+                    )
+                visited_anc.add(curr_anc)
+                anc_row = conn.execute(
+                    "SELECT parent_identity_id FROM entities WHERE world_id = ? AND entity_id = ?",
+                    (world_id, curr_anc),
+                ).fetchone()
+                curr_anc = (
+                    str(anc_row["parent_identity_id"])
+                    if (anc_row is not None and anc_row["parent_identity_id"])
+                    else None
+                )
 
         existing = conn.execute(
             "SELECT * FROM entities WHERE world_id = ? AND entity_id = ?",
@@ -1882,6 +1944,74 @@ class SimEngineDB:
             self._rebuild_active_fts(conn, world_id)
         return entity_id
 
+    def _close_or_sync_linked_premise_thread(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        rule_row: sqlite3.Row | dict[str, Any],
+        revision_id: str,
+        now: str,
+        sync_title: str | None = None,
+        sync_content: str | None = None,
+    ) -> str | None:
+        """Close (prune) or sync any companion outchat_premise thread linked to rule_row."""
+        if rule_row["rule_kind"] != "outchat_premise":
+            return None
+        r_scope = _loads(rule_row["scope_json"], {})
+        linked_tid = (
+            str(r_scope.get("_linked_thread_id") or "").strip()
+            if isinstance(r_scope, dict)
+            else ""
+        )
+        target_tids: list[str] = []
+        if linked_tid:
+            row = conn.execute(
+                "SELECT thread_id FROM active_threads WHERE world_id = ? AND thread_id = ? AND status = 'active'",
+                (world_id, linked_tid),
+            ).fetchone()
+            if row is not None:
+                target_tids.append(str(row["thread_id"]))
+        if not target_tids:
+            # Backward compatibility for legacy DBs where set_outchat_premise(create_thread=True)
+            # did not record _linked_thread_id on scope_json.
+            legacy_rows = conn.execute(
+                """
+                SELECT thread_id FROM active_threads
+                WHERE world_id = ? AND thread_kind = 'outchat_premise'
+                  AND status = 'active' AND created_at_revision = ? AND title = ?
+                """,
+                (world_id, rule_row["created_at_revision"], rule_row["title"]),
+            ).fetchall()
+            target_tids = [str(r["thread_id"]) for r in legacy_rows]
+        if not target_tids:
+            return None
+        for tid in target_tids:
+            if sync_title is not None or sync_content is not None:
+                conn.execute(
+                    """
+                    UPDATE active_threads
+                    SET title = COALESCE(?, title),
+                        description = COALESCE(?, description),
+                        updated_at_revision = ?,
+                        updated_at = ?
+                    WHERE world_id = ? AND thread_id = ?
+                    """,
+                    (sync_title, sync_content, revision_id, now, world_id, tid),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE active_threads
+                    SET status = 'pruned',
+                        updated_at_revision = ?,
+                        updated_at = ?
+                    WHERE world_id = ? AND thread_id = ?
+                    """,
+                    (revision_id, now, world_id, tid),
+                )
+        return target_tids[0]
+
     def _upsert_rule(
         self,
         conn: sqlite3.Connection,
@@ -1905,7 +2035,13 @@ class SimEngineDB:
             rule_id = data.get("rule_id")
             rule_key = data.get("rule_key")
             if rule_id:
-                res = conn.execute(
+                target_row = conn.execute(
+                    "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
+                    (world_id, rule_id),
+                ).fetchone()
+                if target_row is None:
+                    raise NotFoundError(f"Rule '{rule_id}' not found for revocation.")
+                conn.execute(
                     """
                     UPDATE world_rules
                     SET status = 'revoked', updated_at_revision = ?, updated_at = ?,
@@ -1914,13 +2050,18 @@ class SimEngineDB:
                     """,
                     (revision_id, now, granted_by_permission_id, world_id, rule_id),
                 )
-                if res.rowcount == 0:
-                    raise NotFoundError(f"Rule '{rule_id}' not found for revocation.")
-                return rule_id
+                self._close_or_sync_linked_premise_thread(
+                    conn,
+                    world_id=world_id,
+                    rule_row=target_row,
+                    revision_id=revision_id,
+                    now=now,
+                )
+                return str(rule_id)
             if rule_key:
                 row = conn.execute(
                     """
-                    SELECT rule_id FROM world_rules
+                    SELECT * FROM world_rules
                     WHERE world_id = ? AND rule_key = ? AND status = 'active'
                     ORDER BY rule_version DESC LIMIT 1
                     """,
@@ -1944,6 +2085,13 @@ class SimEngineDB:
                         world_id,
                         row["rule_id"],
                     ),
+                )
+                self._close_or_sync_linked_premise_thread(
+                    conn,
+                    world_id=world_id,
+                    rule_row=row,
+                    revision_id=revision_id,
+                    now=now,
                 )
                 return str(row["rule_id"])
             raise ValidationError("Rule revocation requires 'rule_id' or 'rule_key'.")
@@ -2040,6 +2188,37 @@ class SimEngineDB:
         )
         if not isinstance(scope_obj_final, dict):
             scope_obj_final = {}
+        if prev_row is not None and prev_row["rule_kind"] == "outchat_premise":
+            prev_sc_existing = _loads(prev_row["scope_json"], {})
+            prev_linked = (
+                str(prev_sc_existing.get("_linked_thread_id") or "").strip()
+                if isinstance(prev_sc_existing, dict)
+                else ""
+            )
+            incoming_linked = str(scope_obj_final.get("_linked_thread_id") or "").strip()
+            replacing_with_new_thread = bool(incoming_linked and incoming_linked != prev_linked)
+            if rule_kind == "outchat_premise" and status == "active" and not replacing_with_new_thread:
+                synced_tid = self._close_or_sync_linked_premise_thread(
+                    conn,
+                    world_id=world_id,
+                    rule_row=prev_row,
+                    revision_id=revision_id,
+                    now=now,
+                    sync_title=str(title),
+                    sync_content=str(content),
+                )
+                if synced_tid:
+                    scope_obj_final["_linked_thread_id"] = synced_tid
+            else:
+                self._close_or_sync_linked_premise_thread(
+                    conn,
+                    world_id=world_id,
+                    rule_row=prev_row,
+                    revision_id=revision_id,
+                    now=now,
+                )
+                if not replacing_with_new_thread:
+                    scope_obj_final.pop("_linked_thread_id", None)
         if data.get("premise_override_basis"):
             scope_obj_final["_premise_override_basis"] = str(data["premise_override_basis"]).strip()
         if data.get("world_mechanism_basis"):
@@ -2339,10 +2518,14 @@ class SimEngineDB:
                 raise PermissionDeniedError(
                     "Rejected: acquisition_basis='outchat_premise' claimed in Sim-chat, "
                     "but no active Out-chat premise exists in this world.",
-                    details={"acquisition_basis": acq_basis_str},
+                    details={
+                        "acquisition_basis": acq_basis_str,
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    },
                 )
         else:
             acq_basis_str = None
+        acq_reason_clean = str(acq_reason or "").strip()
 
         item_id = data.get("item_id") or _new_id("item")
         existing = conn.execute(
@@ -2356,6 +2539,30 @@ class SimEngineDB:
             op_state = _normalize_operational_state(
                 data.get("operational_state"), default="operational", context=context
             )
+            if from_sim and op_state == "deleted":
+                raise ValidationError(
+                    f"Sim-chat cannot create a brand-new item '{name}' already in operational_state='deleted'.",
+                    details={
+                        "item_id": item_id,
+                        "operational_state": op_state,
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    },
+                )
+            if from_sim and (not acq_basis_str or not acq_reason_clean):
+                raise ValidationError(
+                    f"Creating new item '{name}' in Sim-chat requires BOTH 'acquisition_basis' "
+                    f"(one of {sorted(VALID_ACQUISITION_BASES)}) AND non-empty 'acquisition_reason'. "
+                    "Self-check before retrying: infer from the character's actual capabilities, realm/tier, "
+                    "current state, and world laws whether they can genuinely obtain or manifest this item "
+                    "(do NOT indulge the user or invent unowned items; if implausible, do not create it "
+                    "and narrate failure / empty inventory instead).",
+                    details={
+                        "item_id": item_id,
+                        "name": str(name),
+                        "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    },
+                )
             props = (
                 dict(data["properties"])
                 if data.get("properties") is not None
@@ -2363,10 +2570,10 @@ class SimEngineDB:
             )
             if not isinstance(props, dict):
                 props = {}
-            if acq_basis_str or acq_reason:
+            if acq_basis_str or acq_reason_clean:
                 props["_acquisition"] = {
                     "basis": acq_basis_str or ("sim_unspecified" if from_sim else "outchat"),
-                    "reason": str(acq_reason or ""),
+                    "reason": acq_reason_clean,
                     "revision_id": revision_id,
                 }
             conn.execute(
@@ -2412,7 +2619,11 @@ class SimEngineDB:
         if from_sim and cur["operational_state"] == "deleted":
             raise InvalidItemError(
                 f"Cannot update deleted item '{item_id}' in Sim-chat.",
-                details={"item_id": item_id, "reason": "deleted"},
+                details={
+                    "item_id": item_id,
+                    "reason": "deleted",
+                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                },
             )
         op_state = (
             _normalize_operational_state(
@@ -2423,6 +2634,28 @@ class SimEngineDB:
             if "operational_state" in data and data.get("operational_state") is not None
             else cur["operational_state"]
         )
+        if (
+            from_sim
+            and cur["operational_state"] in ("broken", "depleted", "disabled")
+            and op_state in ("operational", "damaged")
+            and (not acq_basis_str or not acq_reason_clean)
+        ):
+            raise ValidationError(
+                f"Restoring item '{item_id}' ({cur['name']}) from '{cur['operational_state']}' to "
+                f"'{op_state}' in Sim-chat requires BOTH 'acquisition_basis' "
+                f"(one of {sorted(VALID_ACQUISITION_BASES)}) AND non-empty 'acquisition_reason'. "
+                "Self-check before retrying: infer from the character's actual capabilities, available "
+                "tools/resources, and world laws whether this restoration is genuinely plausible "
+                "(do NOT indulge the user or silently un-break/refill items without cause).",
+                details={
+                    "item_id": item_id,
+                    "name": cur["name"],
+                    "previous_operational_state": cur["operational_state"],
+                    "requested_operational_state": op_state,
+                    "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
+                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                },
+            )
         props = (
             dict(data["properties"])
             if data.get("properties") is not None
@@ -2430,10 +2663,10 @@ class SimEngineDB:
         )
         if not isinstance(props, dict):
             props = {}
-        if acq_basis_str or acq_reason:
+        if acq_basis_str or acq_reason_clean:
             props["_acquisition"] = {
                 "basis": acq_basis_str or ("sim_unspecified" if from_sim else "outchat"),
-                "reason": str(acq_reason or ""),
+                "reason": acq_reason_clean,
                 "revision_id": revision_id,
             }
         conn.execute(
@@ -2499,13 +2732,21 @@ class SimEngineDB:
         if row is None:
             raise InvalidItemError(
                 f"Cannot use/consume item '{item_id}': item does not exist.",
-                details={"item_id": item_id, "reason": "not_found"},
+                details={
+                    "item_id": item_id,
+                    "reason": "not_found",
+                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                },
             )
         cur = dict(row)
         if cur["operational_state"] == "deleted":
             raise InvalidItemError(
                 f"Cannot use/consume item '{item_id}' ({cur['name']}): item was deleted.",
-                details={"item_id": item_id, "reason": "deleted"},
+                details={
+                    "item_id": item_id,
+                    "reason": "deleted",
+                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                },
             )
         raw_qty = (
             usage["consume_quantity"]
@@ -2536,6 +2777,7 @@ class SimEngineDB:
                         "name": cur["name"],
                         "operational_state": cur["operational_state"],
                         "reason": "not_operational",
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                     },
                 )
         new_qty = float(cur["quantity"]) - consume_qty
@@ -2548,6 +2790,7 @@ class SimEngineDB:
                     "available_quantity": cur["quantity"],
                     "consume_quantity": consume_qty,
                     "reason": "insufficient_quantity",
+                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                 },
             )
         new_qty = max(0.0, new_qty)
@@ -2806,6 +3049,20 @@ class SimEngineDB:
             paradox_list = _loads(cur["paradox_visible_to_json"], [])
 
         if not allow_system_visibility:
+            if owner_entity_id != cur["owner_entity_id"]:
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot directly reassign owner_entity_id of existing memory '{memory_id}' "
+                    f"from '{cur['owner_entity_id']}' to '{owner_entity_id}'. Per §10 knowledge isolation, "
+                    "to share, read, or steal knowledge in Sim-chat, create a new memory on the recipient "
+                    "with an appropriate 'source_basis' (and if memory was stolen/wiped from the original "
+                    "holder, mark the original record with erased=true + alteration_reason).",
+                    details={
+                        "memory_id": memory_id,
+                        "current_owner_entity_id": cur["owner_entity_id"],
+                        "requested_owner_entity_id": owner_entity_id,
+                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                    },
+                )
             if cur["visibility_status"] != "active":
                 raise PermissionDeniedError(
                     f"Sim-chat cannot edit memory '{memory_id}' with system visibility_status "
@@ -2813,8 +3070,43 @@ class SimEngineDB:
                     details={
                         "memory_id": memory_id,
                         "visibility_status": cur["visibility_status"],
+                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
                     },
                 )
+            if _is_erased_memory(cur_tags):
+                erased_perm_id = data.get("permission_id") or turn_permission_id
+                if not erased_perm_id:
+                    raise PermissionDeniedError(
+                        f"Rejected: Memory '{memory_id}' was already erased and cannot be edited or "
+                        "restored in Sim-chat without an active Out-chat-granted 'sim_reality_edit_granted' "
+                        "permission covering memory/mind/reality (plus 'alteration_reason'), or a direct "
+                        "Out-chat command.",
+                        details={
+                            "memory_id": memory_id,
+                            "owner_entity_id": cur["owner_entity_id"],
+                            "erased": True,
+                            "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        },
+                    )
+                self._validate_sim_rule_permission(
+                    conn,
+                    world_id=world_id,
+                    rule_update=data,
+                    turn_permission_id=turn_permission_id,
+                    turn_actor_entity_id=turn_actor_entity_id,
+                    for_memory=True,
+                )
+                if not alteration_reason:
+                    raise PermissionDeniedError(
+                        f"Rejected: Restoring or editing erased memory '{memory_id}' in Sim-chat "
+                        "requires passing 'alteration_reason' explaining how the Out-chat-granted power restores it.",
+                        details={
+                            "memory_id": memory_id,
+                            "owner_entity_id": cur["owner_entity_id"],
+                            "erased": True,
+                            "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        },
+                    )
             if visibility_status != cur["visibility_status"]:
                 raise PermissionDeniedError(
                     f"Sim-chat cannot change memory visibility_status to '{visibility_status}'."
@@ -4082,7 +4374,7 @@ class SimEngineDB:
                 for ru in rule_list:
                     ru_perm_id = ru.get("permission_id") or permission_id
                     ru_mech_basis = _opt_str(ru, "world_mechanism_basis", "").strip() or turn_mech_basis
-                    if not ru_perm_id and ru_mech_basis:
+                    if not ru_perm_id:
                         existing_r = self._lookup_existing_target_rule(
                             conn, world_id=world_id, rule_update=ru
                         )
@@ -4096,14 +4388,27 @@ class SimEngineDB:
                             if ru.get("priority_tier") is not None
                             else 50
                         )
-                        if (
+                        is_open_inferred_rule = (
                             existing_r is not None
                             and existing_r.get("rule_kind") != "outchat_premise"
                             and isinstance(ex_scope, dict)
                             and ex_scope.get("origin") == "inferred_default"
                             and ru.get("rule_kind") != "outchat_premise"
                             and req_prio > 10
-                        ):
+                        )
+                        if is_open_inferred_rule:
+                            if not ru_mech_basis:
+                                raise PermissionDeniedError(
+                                    "Modifying an inferred-default rule in Sim-chat requires "
+                                    "'world_mechanism_basis' (or an active 'sim_reality_edit_granted' "
+                                    "permission_id). Self-check: infer from the character's actual "
+                                    "capabilities, realm/tier, and world laws whether they can genuinely "
+                                    "alter this open rule (do NOT indulge the user).",
+                                    details={
+                                        "rule_id": existing_r.get("rule_id"),
+                                        "rulebook_ref": "luat_nen_goc.txt#L313-L370",
+                                    },
+                                )
                             ru_copy = dict(ru)
                             ru_copy["world_mechanism_basis"] = ru_mech_basis
                             validated_rule_perms.append((ru_copy, None))
@@ -4160,8 +4465,14 @@ class SimEngineDB:
                             raise PermissionDeniedError(
                                 "Modifying inferred-default ontology axis(es) in Sim-chat requires "
                                 "'world_mechanism_basis' explaining the established in-world mechanism "
-                                "(§11-§12), or an active 'sim_reality_edit_granted' permission_id.",
-                                details={"ontology_keys": sorted(clean_ont_patch.keys())},
+                                "(§11-§12), or an active 'sim_reality_edit_granted' permission_id. "
+                                "Self-check: infer from the character's actual capabilities, realm/tier, "
+                                "and world laws whether they can genuinely alter these open axes "
+                                "(do NOT indulge the user).",
+                                details={
+                                    "ontology_keys": sorted(clean_ont_patch.keys()),
+                                    "rulebook_ref": "luat_nen_goc.txt#L313-L370",
+                                },
                             )
                         ont_used_mechanism = True
                         ont_mech_basis_used = ont_mech_basis
@@ -4274,7 +4585,7 @@ class SimEngineDB:
                     if not isinstance(cur_ont, dict):
                         cur_ont = {}
                     if clean_ont_patch:
-                        new_ont = {**cur_ont, **clean_ont_patch}
+                        new_ont = _merge_ontology_preserving_canonical(cur_ont, clean_ont_patch)
                         if ont_used_mechanism:
                             # Keep axes modified via natural world mechanism marked as inferred_defaults
                             # (never silently escalate an unlocked axis into an Out-chat lock).
@@ -4472,7 +4783,8 @@ class SimEngineDB:
                         if str(m.get("owner_entity_id") or "") == t2_host
                     ]
                     if t2_new:
-                        smeta = _loads(session["session_meta_json"], {})
+                        fresh_sess = self._get_session_row(conn, world_id)
+                        smeta = _loads(fresh_sess["session_meta_json"], {})
                         if not isinstance(smeta, dict):
                             smeta = {}
                         t2_log = smeta.get("t2_observer_memories")
@@ -4489,17 +4801,48 @@ class SimEngineDB:
                             (_dumps(smeta), new_rev_id, now, world_id),
                         )
 
-                applied_events = [
-                    self._insert_event(
-                        conn,
-                        world_id=world_id,
-                        revision_id=new_rev_id,
-                        data=ev,
-                        now=now,
-                        context="events",
+                # Resolve effective in-world clock so events automatically carry world_time
+                # for neutral scene_continuity delta calculations on linear-time worlds.
+                cur_w_meta_for_ev = _loads(world["metadata_json"], {})
+                if not isinstance(cur_w_meta_for_ev, dict):
+                    cur_w_meta_for_ev = {}
+                if world_metadata_patch:
+                    cur_w_meta_for_ev = {**cur_w_meta_for_ev, **world_metadata_patch}
+                if world_time is not None:
+                    cur_w_meta_for_ev["world_time"] = world_time
+                effective_turn_wt = self._extract_world_time(cur_w_meta_for_ev)
+
+                applied_events = []
+                for ev in event_list:
+                    ev_to_save = ev
+                    if effective_turn_wt is not None:
+                        existing_det = (
+                            dict(ev["details"])
+                            if isinstance(ev.get("details"), dict)
+                            else (
+                                _loads(ev.get("details_json"), {})
+                                if ev.get("details_json") is not None
+                                else {}
+                            )
+                        )
+                        if (
+                            isinstance(existing_det, dict)
+                            and self._extract_world_time(existing_det) is None
+                        ):
+                            existing_det["world_time"] = effective_turn_wt
+                            ev_to_save = dict(ev)
+                            ev_to_save["details"] = existing_det
+                            ev_to_save.pop("details_json", None)
+                    applied_events.append(
+                        self._insert_event(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=ev_to_save,
+                            now=now,
+                            context="events",
+                        )
                     )
-                    for ev in event_list
-                ]
                 applied_threads = [
                     self._upsert_thread(
                         conn,
@@ -4786,8 +5129,24 @@ class SimEngineDB:
             if payload.get("create_thread"):
                 thread_priority = _opt_int(payload, "priority", 10, context=ctx)
                 for primary in rule_list:
+                    linked_thr_id = _new_id("thr")
+                    pr_scope = (
+                        dict(primary["scope"])
+                        if isinstance(primary.get("scope"), dict)
+                        else (
+                            _loads(primary.get("scope_json"), {})
+                            if primary.get("scope_json") is not None
+                            else {}
+                        )
+                    )
+                    if not isinstance(pr_scope, dict):
+                        pr_scope = {}
+                    pr_scope["_linked_thread_id"] = linked_thr_id
+                    primary["scope"] = pr_scope
+                    primary.pop("scope_json", None)
                     thr_list.append(
                         {
+                            "thread_id": linked_thr_id,
                             "thread_kind": "outchat_premise",
                             "title": _opt_str(primary, "title", "Out-chat Premise"),
                             "description": _opt_str(primary, "content", ""),
@@ -5264,19 +5623,26 @@ class SimEngineDB:
                         if world_update_payload.get("replace_ontology") is True:
                             new_ont = dict(world_update_payload["ontology_schema"])
                         else:
-                            new_ont = {**cur_ont, **world_update_payload["ontology_schema"]}
+                            new_ont = _merge_ontology_preserving_canonical(
+                                cur_ont, world_update_payload["ontology_schema"]
+                            )
                     else:
                         new_ont = dict(cur_ont)
                     if world_update_payload.get("ontology_patch") is not None:
-                        new_ont = {**new_ont, **world_update_payload["ontology_patch"]}
-                    # When Out-chat explicitly sets a concrete axis value (without placing it in
-                    # inferred_defaults in this call), promote it out of inferred_defaults per §5/§11.
+                        new_ont = _merge_ontology_preserving_canonical(
+                            new_ont, world_update_payload["ontology_patch"]
+                        )
+                    # Out-chat precedence (§5/§11):
+                    # 1) Explicitly placing axes in inferred_defaults unlocks them from locked_axes
+                    #    (unless re-locked in the same call); explicitly locking removes from inferred_defaults.
+                    # 2) Setting a concrete axis value (without placing it in inferred_defaults in this call)
+                    #    promotes it out of inferred_defaults.
                     explicit_ont_sources: dict[str, Any] = {}
                     if isinstance(world_update_payload.get("ontology_schema"), dict):
                         explicit_ont_sources.update(world_update_payload["ontology_schema"])
                     if isinstance(world_update_payload.get("ontology_patch"), dict):
                         explicit_ont_sources.update(world_update_payload["ontology_patch"])
-                    if explicit_ont_sources and isinstance(new_ont.get("inferred_defaults"), list):
+                    if explicit_ont_sources:
                         explicit_inf = {
                             _normalize_ontology_axis(x)
                             for x in (
@@ -5286,20 +5652,44 @@ class SimEngineDB:
                             )
                             if isinstance(x, str)
                         }
-                        promoted_axes = {
-                            _normalize_ontology_axis(k)
-                            for k, v in explicit_ont_sources.items()
-                            if k not in _ONTOLOGY_META_KEYS
-                            and k not in _ONTOLOGY_CONTROL_KEYS
-                            and not (isinstance(v, str) and v.strip().lower() in ("", "minimal_default"))
-                            and _normalize_ontology_axis(k) not in explicit_inf
+                        explicit_locked = {
+                            _normalize_ontology_axis(x)
+                            for x in (
+                                explicit_ont_sources.get("locked_axes")
+                                if isinstance(explicit_ont_sources.get("locked_axes"), list)
+                                else []
+                            )
+                            if isinstance(x, str)
                         }
-                        if promoted_axes:
+                        unlock_axes = explicit_inf - explicit_locked
+                        if unlock_axes and isinstance(new_ont.get("locked_axes"), list):
+                            new_ont["locked_axes"] = [
+                                x
+                                for x in new_ont["locked_axes"]
+                                if not (isinstance(x, str) and _normalize_ontology_axis(x) in unlock_axes)
+                            ]
+                        relock_axes = explicit_locked - explicit_inf
+                        if relock_axes and isinstance(new_ont.get("inferred_defaults"), list):
                             new_ont["inferred_defaults"] = [
                                 x
                                 for x in new_ont["inferred_defaults"]
-                                if not (isinstance(x, str) and _normalize_ontology_axis(x) in promoted_axes)
+                                if not (isinstance(x, str) and _normalize_ontology_axis(x) in relock_axes)
                             ]
+                        if isinstance(new_ont.get("inferred_defaults"), list):
+                            promoted_axes = {
+                                _normalize_ontology_axis(k)
+                                for k, v in explicit_ont_sources.items()
+                                if k not in _ONTOLOGY_META_KEYS
+                                and k not in _ONTOLOGY_CONTROL_KEYS
+                                and not (isinstance(v, str) and v.strip().lower() in ("", "minimal_default"))
+                                and _normalize_ontology_axis(k) not in explicit_inf
+                            }
+                            if promoted_axes:
+                                new_ont["inferred_defaults"] = [
+                                    x
+                                    for x in new_ont["inferred_defaults"]
+                                    if not (isinstance(x, str) and _normalize_ontology_axis(x) in promoted_axes)
+                                ]
 
                     cur_meta = _loads(world["metadata_json"], {})
                     if not isinstance(cur_meta, dict):
@@ -5613,6 +6003,20 @@ class SimEngineDB:
                         and prev_session["possession_mode"] == new_pmode
                     )
                     if new_mode == "possessing":
+                        # Reactivate a collapsed empty vessel (status='inanimate' after T4 detach)
+                        # when the user re-possesses it.
+                        repossess_row = conn.execute(
+                            "SELECT status, state_json FROM entities WHERE world_id = ? AND entity_id = ?",
+                            (world_id, str(new_host)),
+                        ).fetchone()
+                        if repossess_row is not None and repossess_row["status"] == "inanimate":
+                            rp_state = _loads(repossess_row["state_json"], {})
+                            if isinstance(rp_state, dict) and rp_state.get("is_empty_vessel") is True:
+                                conn.execute(
+                                    "UPDATE entities SET status = 'active', updated_at_revision = ?, updated_at = ? WHERE world_id = ? AND entity_id = ?",
+                                    (new_rev_id, now, world_id, str(new_host)),
+                                )
+                                applied["reactivated_empty_vessel"] = str(new_host)
                         linked_at_rev = (
                             prev_session["linked_at_revision"]
                             if same_possession
@@ -6919,6 +7323,25 @@ class SimEngineDB:
                     "value": cls._format_num(float(c_val) - float(p_val)),
                     "unit": c_unit.strip(),
                 }
+            # Single-key numeric clock shorthand: {"day": 1} -> {"day": 5}
+            if len(prev_time) == 1 and len(cur_time) == 1:
+                ((pk, pv),) = prev_time.items()
+                ((ck, cv),) = cur_time.items()
+                if (
+                    isinstance(pk, str)
+                    and isinstance(ck, str)
+                    and pk.strip()
+                    and pk.strip().lower() == ck.strip().lower()
+                    and isinstance(pv, (int, float))
+                    and not isinstance(pv, bool)
+                    and isinstance(cv, (int, float))
+                    and not isinstance(cv, bool)
+                    and float(cv) > float(pv)
+                ):
+                    return {
+                        "value": cls._format_num(float(cv) - float(pv)),
+                        "unit": ck.strip(),
+                    }
             return None
 
         # 2. Pure numeric ticks/units

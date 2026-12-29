@@ -254,11 +254,11 @@ def _item_schema(
         "acquisition_basis": {
             "type": "string",
             "enum": sorted(VALID_ACQUISITION_BASES),
-            "description": "Origin basis when creating/restoring an item in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise' (verified active).",
+            "description": "REQUIRED when creating a new item or restoring a broken/depleted/disabled item in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/restoring, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L414-L482).",
         },
         "acquisition_reason": {
             "type": "string",
-            "description": "Concise justification explaining how this item legitimately came into existence or was restored.",
+            "description": "REQUIRED (non-empty) alongside acquisition_basis when creating/restoring an item in Sim-chat: concise justification grounded in the character's real capabilities, state, or prior events (if implausible, do not create the item — narrate failure/empty inventory instead).",
         },
     }
     if allow_operation:
@@ -861,7 +861,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "world_mechanism_basis": {
                     "type": "string",
-                    "description": "Optional in-world mechanism justification (§11-§12) allowing natural Sim-chat powers to evolve AI-inferred default ontology axes ('inferred_defaults'/'minimal_default') or 'inferred_default' rules without altering Out-chat locked axes/rules.",
+                    "description": "Optional in-world mechanism justification (§11-§12) allowing natural Sim-chat powers to evolve AI-inferred open ontology axes ('inferred_defaults'/'minimal_default') or 'inferred_default' rules without altering Out-chat locked axes/rules. Self-check from the character's real capabilities/realm and world laws whether they can genuinely alter this axis/rule (do NOT indulge the user; see luat_nen_goc.txt#L313-L370).",
                 },
                 "executes_outchat_command": {
                     "type": "boolean",
@@ -893,7 +893,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "item_updates": {
                     "type": "array",
                     "items": _item_schema(allow_operation=True),
-                    "description": "Items to create/update (operation='upsert'; include acquisition_basis + acquisition_reason when creating new items in Sim-chat) or use/consume.",
+                    "description": "Items to create/update (operation='upsert'; creating a new item or restoring a broken/depleted/disabled item in Sim-chat REQUIRES both acquisition_basis + acquisition_reason after checking character capabilities per luat_nen_goc.txt#L414-L482) or use/consume.",
                 },
                 "item_usages": {
                     "type": "array",
@@ -908,12 +908,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "memories": {
                     "type": "array",
                     "items": _memory_schema(),
-                    "description": "New per-owner memories/knowledge gained this turn (each requires 'owner_entity_id' and 'content').",
+                    "description": "New per-owner memories/knowledge gained this turn (each requires 'owner_entity_id' and 'content'). Record ONLY knowledge this entity plausibly gained via direct experience, hearing, inference, or real mind-reading/memory-stealing powers (§10, luat_nen_goc.txt#L280-L310 — never leak another entity's secret).",
                 },
                 "memory_updates": {
                     "type": "array",
                     "items": _memory_update_schema(),
-                    "description": "Existing memories to edit or mark epistemic_status='refuted' (syncs FTS5; cannot alter system visibility_status).",
+                    "description": "Existing memories to edit, refute, or erase (erased=true + alteration_reason). Syncs FTS5 & T2 logs; Sim-chat cannot reassign owner_entity_id (create a new memory on the recipient instead), alter system visibility_status, or restore already-erased/T3-implanted memories without Out-chat-granted sim_reality_edit_granted permission.",
                 },
                 "relationships": {
                     "type": "array",

@@ -250,24 +250,41 @@ def _strip_emoticons_safely(s: str) -> str:
     return _EMOTICON_RE.sub(_repl, s)
 
 
+def _quote_close_for(ch: str, prev_ch: str) -> str | None:
+    if ch == '"':
+        return '"'
+    if ch == "\u201c":  # “
+        return "\u201d"  # ”
+    if ch == "\u2018":  # ‘
+        return "\u2019"  # ’
+    if ch == "'" and not prev_ch.isalnum():
+        return "'"
+    return None
+
+
 def _is_balanced_single_group(s: str) -> bool:
     if not (s.startswith("(") and s.endswith(")")):
         return False
     depth = 0
-    in_quote = False
+    quote_close: str | None = None
     escaped = False
+    prev_ch = ""
     for idx, ch in enumerate(s):
         if escaped:
             escaped = False
+            prev_ch = ch
             continue
-        if in_quote:
-            if ch == "\\":
+        if quote_close is not None:
+            if ch == "\\" and quote_close in ('"', "'"):
                 escaped = True
-            elif ch == '"':
-                in_quote = False
+            elif ch == quote_close:
+                quote_close = None
+            prev_ch = ch
             continue
-        if ch == '"':
-            in_quote = True
+        qclose = _quote_close_for(ch, prev_ch)
+        if qclose is not None:
+            quote_close = qclose
+            prev_ch = ch
             continue
         if ch == "(":
             depth += 1
@@ -277,7 +294,8 @@ def _is_balanced_single_group(s: str) -> bool:
                 return False
             if depth == 0 and idx != len(s) - 1:
                 return False
-    return depth == 0 and not in_quote
+        prev_ch = ch
+    return depth == 0 and quote_close is None
 
 
 def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
@@ -286,10 +304,11 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
     Returns `True` ONLY when the entire user message (optionally prefixed with
     `/sim `) consists strictly of one or more balanced parenthesized `(...)`
     blocks separated only by whitespace (tolerating emoticons like `:)` and
-    quoted strings `"..."` inside parentheses, while excluding bare double-wrapped
-    `((...))` T3 host syntax). Any Sim-chat narration, dialogue, internal thought
-    `/.../`, or mixed `[Out-chat] + [Sim-chat]` text returns `(False, False)` so
-    the Stop hook keeps enforcing `commit_sim_turn`.
+    quoted strings `"..."`, `'...'`, `“...”`, `‘...’` inside parentheses, while
+    excluding bare double-wrapped `((...))` T3 host syntax). Any Sim-chat
+    narration, dialogue, internal thought `/.../`, or mixed `[Out-chat] +
+    [Sim-chat]` text returns `(False, False)` so the Stop hook keeps enforcing
+    `commit_sim_turn`.
     """
     s = text.strip()
     if not s:
@@ -318,22 +337,27 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
 
     depth = 0
     blocks = 0
-    in_quote = False
+    quote_close: str | None = None
     escaped = False
+    prev_ch = ""
     for ch in cleaned:
         if escaped:
             escaped = False
+            prev_ch = ch
             continue
-        if in_quote:
-            if ch == "\\":
+        if quote_close is not None:
+            if ch == "\\" and quote_close in ('"', "'"):
                 escaped = True
-            elif ch == '"':
-                in_quote = False
+            elif ch == quote_close:
+                quote_close = None
+            prev_ch = ch
             continue
-        if ch == '"':
+        qclose = _quote_close_for(ch, prev_ch)
+        if qclose is not None:
             if depth == 0:
                 return False, False
-            in_quote = True
+            quote_close = qclose
+            prev_ch = ch
             continue
         if ch == "(":
             if depth == 0:
@@ -345,7 +369,8 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
                 return False, False
         elif depth == 0 and not ch.isspace():
             return False, False
-    return (depth == 0 and blocks > 0 and not in_quote), has_sim_prefix
+        prev_ch = ch
+    return (depth == 0 and blocks > 0 and quote_close is None), has_sim_prefix
 
 
 def handle_session_start(event: dict[str, Any]) -> dict[str, Any]:

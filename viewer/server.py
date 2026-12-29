@@ -1138,12 +1138,13 @@ def load_world_snapshot(
                     "cause_source": ed["cause_source"],
                     "created_at": ed["created_at"],
                 }
-                events_by_rev.setdefault(ed["revision_id"], []).append(formatted_evt)
                 ev_seq = ed["revision_seq_no"]
-                if ed["revision_status"] == "active" and (
-                    reset_floor_seq <= 0
-                    or (ev_seq is not None and int(ev_seq) >= reset_floor_seq)
+                if reset_floor_seq > 0 and (
+                    ev_seq is None or int(ev_seq) < reset_floor_seq
                 ):
+                    continue
+                events_by_rev.setdefault(ed["revision_id"], []).append(formatted_evt)
+                if ed["revision_status"] == "active":
                     active_events.append(formatted_evt)
 
             # 6. Permissions (loaded before rules so rule amendments can resolve holder name)
@@ -1582,10 +1583,13 @@ def load_world_snapshot(
                     entities.append(enriched)
 
             # 11. Build formatted revision list with branch tree metadata
+            #     (exclude pre-reset_world revisions so Timeline & Quick Search stay clean after reset)
             revisions: list[dict[str, Any]] = []
             branches_seen: set[str] = set()
             for r in rev_rows:
                 rd = dict(r)
+                if reset_floor_seq > 0 and int(rd["seq_no"]) < reset_floor_seq:
+                    continue
                 rid = rd["revision_id"]
                 payload_meta = _safe_json_loads(rd["payload_json"], {})
                 command_type = (
