@@ -254,7 +254,21 @@ def _is_balanced_single_group(s: str) -> bool:
     if not (s.startswith("(") and s.endswith(")")):
         return False
     depth = 0
+    in_quote = False
+    escaped = False
     for idx, ch in enumerate(s):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == '"':
+            in_quote = True
+            continue
         if ch == "(":
             depth += 1
         elif ch == ")":
@@ -263,7 +277,7 @@ def _is_balanced_single_group(s: str) -> bool:
                 return False
             if depth == 0 and idx != len(s) - 1:
                 return False
-    return depth == 0
+    return depth == 0 and not in_quote
 
 
 def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
@@ -271,11 +285,11 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
 
     Returns `True` ONLY when the entire user message (optionally prefixed with
     `/sim `) consists strictly of one or more balanced parenthesized `(...)`
-    blocks separated only by whitespace (tolerating emoticons like `:)` inside
-    parentheses, while excluding bare double-wrapped `((...))` T3 host syntax).
-    Any Sim-chat narration, dialogue, internal thought `/.../`, or mixed
-    `[Out-chat] + [Sim-chat]` text returns `(False, False)` so the Stop hook
-    keeps enforcing `commit_sim_turn`.
+    blocks separated only by whitespace (tolerating emoticons like `:)` and
+    quoted strings `"..."` inside parentheses, while excluding bare double-wrapped
+    `((...))` T3 host syntax). Any Sim-chat narration, dialogue, internal thought
+    `/.../`, or mixed `[Out-chat] + [Sim-chat]` text returns `(False, False)` so
+    the Stop hook keeps enforcing `commit_sim_turn`.
     """
     s = text.strip()
     if not s:
@@ -304,7 +318,23 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
 
     depth = 0
     blocks = 0
+    in_quote = False
+    escaped = False
     for ch in cleaned:
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == '"':
+            if depth == 0:
+                return False, False
+            in_quote = True
+            continue
         if ch == "(":
             if depth == 0:
                 blocks += 1
@@ -315,7 +345,7 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
                 return False, False
         elif depth == 0 and not ch.isspace():
             return False, False
-    return (depth == 0 and blocks > 0), has_sim_prefix
+    return (depth == 0 and blocks > 0 and not in_quote), has_sim_prefix
 
 
 def handle_session_start(event: dict[str, Any]) -> dict[str, Any]:
@@ -437,6 +467,9 @@ def handle_post_tool_use(event: dict[str, Any]) -> dict[str, Any]:
         if input_hash is not None:
             state["init_input_hash"] = input_hash
     elif sim_tool in WRITE_TOOLS:
+        # Auto-activate Stop guard when resuming an existing .db session without prior init_sim_session
+        state["sim_active"] = True
+        state.setdefault("initialized_at", now)
         state["last_write_tool"] = sim_tool
         if input_hash is not None:
             state["last_write_input_hash"] = input_hash

@@ -338,18 +338,36 @@ def _build_rule_alerts(
             }
         )
 
+    raw_t2_detached = list(sess_meta.get("t2_detached_host_entity_ids") or [])
     if sess_meta.get("last_t2_detached_host_entity_id"):
-        detached_t2_id = str(sess_meta["last_t2_detached_host_entity_id"])
-        detached_t2_name = entity_name_map.get(detached_t2_id, "vật chủ")
+        last_t2_id = str(sess_meta["last_t2_detached_host_entity_id"])
+        if last_t2_id not in raw_t2_detached:
+            raw_t2_detached.append(last_t2_id)
+    active_ent_ids = {e["entity_id"] for e in entities}
+    active_t2_detached = [
+        str(eid)
+        for eid in raw_t2_detached
+        if str(eid) in active_ent_ids
+        and not (
+            sess.get("mode") == "possessing"
+            and sess.get("possession_mode") == "T2"
+            and sess.get("host_entity_id") == str(eid)
+        )
+    ]
+    if active_t2_detached:
+        detached_t2_names = _join_names(active_t2_detached, entity_name_map)
         alerts.append(
             {
                 "code": "T2_HOST_DETACHED_AWARENESS",
                 "severity": "medium",
                 "title": "Vật chủ T2 nhận thức việc bị chiếm xác",
                 "message": (
-                    f"{detached_t2_name} nhận thức rõ ràng mình vừa bị một thực thể lạ chiếm xác điều khiển."
+                    f"{detached_t2_names} nhận thức rõ ràng mình vừa bị một thực thể lạ chiếm xác điều khiển."
                 ),
-                "refs": {"host_entity_id": detached_t2_id},
+                "refs": {
+                    "host_entity_id": active_t2_detached[-1],
+                    "host_entity_ids": active_t2_detached,
+                },
             }
         )
 
@@ -417,7 +435,10 @@ def _build_rule_alerts(
 
     t4_erased_counts: dict[str, int] = {}
     for mem in all_memories:
-        if mem["visibility_status"] == "erased_by_T4_detach":
+        if (
+            mem["visibility_status"] == "erased_by_T4_detach"
+            and mem["owner_entity_id"] in active_ent_ids
+        ):
             eid = mem["owner_entity_id"]
             t4_erased_counts[eid] = t4_erased_counts.get(eid, 0) + 1
     if t4_erased_counts:
@@ -483,7 +504,8 @@ def _build_rule_alerts(
     for mem in all_memories:
         if mem["is_paradox"]:
             for viewer_id in mem["paradox_visible_to"]:
-                paradox_holders.setdefault(viewer_id, []).append(mem["memory_id"])
+                if viewer_id in active_ent_ids:
+                    paradox_holders.setdefault(viewer_id, []).append(mem["memory_id"])
     if paradox_holders:
         holder_names = _join_names(list(paradox_holders.keys()), entity_name_map)
         alerts.append(
@@ -510,10 +532,15 @@ def _build_rule_alerts(
         }
         for p in active_permissions
         if p["effective_layer"] == "sim_reality_edit_granted"
+        and (
+            p["holder_entity_id"] == "__observer__"
+            or p["holder_entity_id"] in active_ent_ids
+        )
     ]
     if reality_perms:
+        perm_name_map = {**entity_name_map, "__observer__": "Quan sát viên"}
         holder_names = _join_names(
-            [p["holder_entity_id"] for p in reality_perms], entity_name_map
+            [p["holder_entity_id"] for p in reality_perms], perm_name_map
         )
         alerts.append(
             {
@@ -838,7 +865,19 @@ def load_world_snapshot(
                 summary["is_selected"] = summary["world_id"] == selected_world_id
                 worlds_in_session.append(summary)
 
-            world_meta = _safe_json_loads(w["metadata_json"], {})
+            raw_world_meta = _safe_json_loads(w["metadata_json"], {})
+            if not isinstance(raw_world_meta, dict):
+                raw_world_meta = {}
+            reset_floor_seq = (
+                int(raw_world_meta["_reset_floor_seq"])
+                if isinstance(raw_world_meta.get("_reset_floor_seq"), int)
+                and not isinstance(raw_world_meta.get("_reset_floor_seq"), bool)
+                and raw_world_meta["_reset_floor_seq"] > 0
+                else 0
+            )
+            world_meta = {
+                k: v for k, v in raw_world_meta.items() if k != "_reset_floor_seq"
+            }
             world_info = {
                 "world_id": selected_world_id,
                 "conversation_id": w["conversation_id"],
@@ -1022,7 +1061,11 @@ def load_world_snapshot(
                     "created_at": ed["created_at"],
                 }
                 events_by_rev.setdefault(ed["revision_id"], []).append(formatted_evt)
-                if ed["revision_status"] == "active":
+                ev_seq = ed["revision_seq_no"]
+                if ed["revision_status"] == "active" and (
+                    reset_floor_seq <= 0
+                    or (ev_seq is not None and int(ev_seq) >= reset_floor_seq)
+                ):
                     active_events.append(formatted_evt)
 
             # 6. Permissions (loaded before rules so rule amendments can resolve holder name)
@@ -1256,6 +1299,13 @@ def load_world_snapshot(
             for r in mem_rows:
                 md = dict(r)
                 tags = _safe_json_loads(md["tags_json"], [])
+                rev_seq = md["revision_seq_no"]
+                if reset_floor_seq > 0 and (
+                    rev_seq is None or int(rev_seq) < reset_floor_seq
+                ):
+                    continue
+                if isinstance(tags, list) and any(str(t) == "__erased__" for t in tags):
+                    continue
                 paradox_to = _safe_json_loads(md["paradox_visible_to_json"], [])
                 vis = md["visibility_status"]
                 ep = md["epistemic_status"]
@@ -1265,7 +1315,6 @@ def load_world_snapshot(
                     status_tags.append("paradox")
                 display_status = "paradox" if is_paradox else vis
 
-                rev_seq = md["revision_seq_no"]
                 src_lower = str(md["source_basis"] or "").strip().lower()
                 is_meta = (
                     isinstance(tags, list)
@@ -1415,6 +1464,7 @@ def load_world_snapshot(
             # Enrich entities now that permissions/items/relationships/memories are ready
             entities: list[dict[str, Any]] = []
             pruned_entities: list[dict[str, Any]] = []
+            deleted_entities: list[dict[str, Any]] = []
             for ent in entities_raw:
                 eid = ent["entity_id"]
                 loc_ref = ent["location_ref"]
@@ -1448,6 +1498,8 @@ def load_world_snapshot(
                 }
                 if ent["status"] == "pruned_by_rollback":
                     pruned_entities.append(enriched)
+                elif ent["status"] == "deleted":
+                    deleted_entities.append(enriched)
                 else:
                     entities.append(enriched)
 
@@ -1547,6 +1599,7 @@ def load_world_snapshot(
                 "location_details_map": location_details_map,
                 "entities": entities,
                 "pruned_entities": pruned_entities,
+                "deleted_entities": deleted_entities,
                 "entity_name_map": entity_name_map,
                 "permissions": permissions,
                 "items_and_resources": items_and_resources,
@@ -1565,6 +1618,7 @@ def load_world_snapshot(
                     "worlds_in_session": len(worlds_in_session),
                     "entities": len(entities),
                     "pruned_entities": len(pruned_entities),
+                    "deleted_entities": len(deleted_entities),
                     "active_rules": len(active_rules),
                     "total_rules": len(world_rules),
                     "active_permissions": len(active_permissions),

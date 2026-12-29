@@ -2409,6 +2409,7 @@
         add_memory: "Nạp ký ức / kiến thức",
         edit_memory: "Chỉnh sửa ký ức",
         refute_memory: "Bác bỏ ký ức",
+        delete_memory: "Xóa ký ức",
         upsert_relationship: "Cập nhật quan hệ",
         edit_relationship: "Chỉnh sửa quan hệ",
         upsert_thread: "Cập nhật diễn biến ngầm",
@@ -3014,6 +3015,61 @@
               </div>`
             : "";
 
+        const obsPerms = ((state.worldData && state.worldData.permissions) || []).filter(
+          (p) => p && p.holder_entity_id === "__observer__" && p.status === "active"
+        );
+        const obsPermsHtml = obsPerms.length
+          ? `<div style="margin-top:10px;padding:9px 11px;border-radius:8px;background:rgba(104,76,139,0.08);border:1px solid rgba(104,76,139,0.22);font-size:12.5px;">
+              <div style="font-weight:700;margin-bottom:5px;color:var(--ink);">Quyền hạn của Quan sát viên (${obsPerms.length})</div>
+              ${obsPerms
+                .map((p) => {
+                  const layerLbl =
+                    p.effective_layer === "sim_reality_edit_granted"
+                      ? "Sửa luật trong diễn biến"
+                      : p.effective_layer === "outchat_admin"
+                      ? "Quản trị"
+                      : "Trong diễn biến";
+                  const condTxt = p.conditions ? ` • Điều kiện: ${esc(p.conditions)}` : "";
+                  const limTxt = p.limits ? ` • Giới hạn: ${esc(p.limits)}` : "";
+                  return `<div style="margin-top:4px;line-height:1.45;">
+                    <span class="badge badge-plum" style="font-size:10.5px;padding:1px 6px;">${esc(layerLbl)}</span>
+                    <strong>${esc(p.domain_scope || "*")}</strong> (phạm vi: ${esc(p.target_scope || "*")})${condTxt}${limTxt}
+                  </div>`;
+                })
+                .join("")}
+            </div>`
+          : "";
+
+        const t2Mems =
+          s.session_meta && Array.isArray(s.session_meta.t2_observer_memories)
+            ? s.session_meta.t2_observer_memories
+            : [];
+        const t2MemsHtml = t2Mems.length
+          ? `<details style="margin-top:10px;padding:8px 11px;border-radius:8px;background:rgba(176,118,46,0.08);border:1px solid rgba(176,118,46,0.24);font-size:12.5px;">
+              <summary style="cursor:pointer;font-weight:700;color:var(--ink);">Ký ức xuyên vật chủ T2 (${t2Mems.length})</summary>
+              <div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">
+                ${t2Mems
+                  .slice(-12)
+                  .reverse()
+                  .map((m) => {
+                    const hName =
+                      (state.worldData &&
+                        state.worldData.entity_name_map &&
+                        state.worldData.entity_name_map[m.host_entity_id]) ||
+                      "vật chủ";
+                    const epTag =
+                      m.epistemic_status && m.epistemic_status !== "confirmed"
+                        ? ` <span class="badge" style="font-size:10px;padding:0 5px;">${esc(viEpistemic(m.epistemic_status).label)}</span>`
+                        : "";
+                    return `<div style="line-height:1.42;border-left:2px solid rgba(176,118,46,0.45);padding-left:7px;">
+                      <strong>${esc(hName)}:</strong> ${esc(m.content || "")}${epTag}
+                    </div>`;
+                  })
+                  .join("")}
+              </div>
+            </details>`
+          : "";
+
         const techPart = state.techMode
           ? `<div class="tech-block">
               mode=<strong>${esc(s.mode || "—")}</strong> • possession_mode=<strong>${esc(s.possession_mode || "null")}</strong> • host_entity_id=<strong>${esc(s.host_entity_id || "null")}</strong><br/>
@@ -3037,6 +3093,8 @@
             }
             <div class="tier-strip" aria-label="Bốn tầng nhập thể T1 đến T4">${tiersHtml}</div>
             ${detachNote}
+            ${obsPermsHtml}
+            ${t2MemsHtml}
             ${techPart}
           </div>`;
       }

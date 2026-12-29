@@ -185,6 +185,10 @@ def _rule_schema(*, for_sim: bool = False, for_init: bool = False) -> dict[str, 
             "type": "string",
             "description": "Optional domain checked against permission.domain_scope.",
         }
+        props["premise_override_basis"] = {
+            "type": "string",
+            "description": "Required ONLY when an Out-chat-granted sim_reality_edit_granted permission lawfully overrides an older outchat_premise (or sets priority_tier<=10) per §5; explain why the permission covers it.",
+        }
     schema: dict[str, Any] = {
         "type": "object",
         "properties": props,
@@ -357,8 +361,16 @@ def _memory_update_schema() -> dict[str, Any]:
     schema = _memory_schema()
     schema["required"] = ["memory_id"]
     schema["properties"]["memory_id"]["description"] = (
-        "Existing memory_id to edit or mark refuted (required)."
+        "Existing memory_id to edit, mark refuted, or erase from mind/reality (required)."
     )
+    schema["properties"]["erased"] = {
+        "type": "boolean",
+        "description": "Set true to erase/hide this memory cleanly from mind/reality (e.g. mind-wipe or ontological erasure; rollback-safe, does not trigger fake T4 alerts).",
+    }
+    schema["properties"]["alteration_reason"] = {
+        "type": "string",
+        "description": "Required when editing/erasing a T3 implanted memory in Sim-chat: state the genuine in-world mind-alteration/erasure power/cause (do not auto-erase to smooth the plot per §7.3).",
+    }
     return schema
 
 
@@ -495,46 +507,60 @@ def _event_schema() -> dict[str, Any]:
     }
 
 
-def _thread_schema(*, require_title: bool = False) -> dict[str, Any]:
+def _thread_schema(*, require_title: bool = False, for_sim: bool = False) -> dict[str, Any]:
+    props: dict[str, Any] = {
+        "thread_id": {
+            "type": "string",
+            "description": "Thread ID (optional on create; required when updating an existing thread).",
+        },
+        "thread_kind": {
+            "type": "string",
+            "enum": sorted(VALID_THREAD_KINDS),
+            "description": "Thread kind: 'pending_consequence' (default), 'entity_plan', or 'outchat_premise'.",
+        },
+        "title": {
+            "type": "string",
+            "description": "Short thread title (required when creating a new thread).",
+        },
+        "description": {
+            "type": "string",
+            "description": "Detailed thread description.",
+        },
+        "related_entity_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Entity IDs linked to this thread.",
+        },
+        "priority": {
+            "type": "integer",
+            "description": "Thread priority (lower = higher priority; default 50).",
+        },
+        "due_trigger": {
+            "type": "string",
+            "description": "Condition or time trigger when this thread fires.",
+        },
+        "status": {
+            "type": "string",
+            "enum": sorted(VALID_THREAD_STATUSES),
+            "description": "Thread status: 'active' (default), 'resolved', or 'pruned'.",
+        },
+    }
+    if for_sim:
+        props["premise_override_basis"] = {
+            "type": "string",
+            "description": "Required ONLY when pruning an outchat_premise thread in Sim-chat under an Out-chat-granted sim_reality_edit_granted permission.",
+        }
+        props["permission_id"] = {
+            "type": "string",
+            "description": "Optional per-thread sim_reality_edit_granted permission_id when overriding an outchat_premise thread.",
+        }
+        props["actor_entity_id"] = {
+            "type": "string",
+            "description": "Optional actor entity_id exercising the permission.",
+        }
     schema: dict[str, Any] = {
         "type": "object",
-        "properties": {
-            "thread_id": {
-                "type": "string",
-                "description": "Thread ID (optional on create; required when updating an existing thread).",
-            },
-            "thread_kind": {
-                "type": "string",
-                "enum": sorted(VALID_THREAD_KINDS),
-                "description": "Thread kind: 'pending_consequence' (default), 'entity_plan', or 'outchat_premise'.",
-            },
-            "title": {
-                "type": "string",
-                "description": "Short thread title (required when creating a new thread).",
-            },
-            "description": {
-                "type": "string",
-                "description": "Detailed thread description.",
-            },
-            "related_entity_ids": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Entity IDs linked to this thread.",
-            },
-            "priority": {
-                "type": "integer",
-                "description": "Thread priority (lower = higher priority; default 50).",
-            },
-            "due_trigger": {
-                "type": "string",
-                "description": "Condition or time trigger when this thread fires.",
-            },
-            "status": {
-                "type": "string",
-                "enum": sorted(VALID_THREAD_STATUSES),
-                "description": "Thread status: 'active' (default), 'resolved', or 'pruned'.",
-            },
-        },
+        "properties": props,
     }
     if require_title:
         schema["required"] = ["title"]
@@ -563,7 +589,7 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "delete_item: {item_id}; "
             "upsert_relationship/edit_relationship: {relationship_id?, from_entity_id, to_entity_id, relation_type, strength?, details?, status?}; "
             "add_memory: {owner_entity_id, content, record_type?, epistemic_status?, source_basis?, tags?, memory_id?}; "
-            "edit_memory/refute_memory: {memory_id, content?, epistemic_status?, tags?, source_basis?}; "
+            "edit_memory/refute_memory/delete_memory: {memory_id, content?, epistemic_status?, erased?, tags?, source_basis?}; "
             "record_event: {summary, event_type?, details?, actor_entity_ids?, location_ref?, cause_source?}; "
             "upsert_thread/add_thread: {title, thread_id?, thread_kind?, description?, related_entity_ids?, priority?, due_trigger?, status?}; "
             "batch_update: any mix of world keys, session_state, and *_updates/permissions/relationships/memories/events arrays."
@@ -650,6 +676,8 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "tags": {"type": "array", "items": {"type": "string"}},
             "visibility_status": {"type": "string", "enum": sorted(VALID_MEMORY_VISIBILITIES)},
             "paradox_visible_to": {"type": "array", "items": {"type": "string"}},
+            "erased": {"type": "boolean"},
+            "alteration_reason": {"type": "string"},
             "event_id": {"type": "string"},
             "event_type": {"type": "string"},
             "summary": {"type": "string"},
@@ -883,13 +911,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "thread_updates": {
                     "type": "array",
-                    "items": _thread_schema(),
+                    "items": _thread_schema(for_sim=True),
                     "description": "Active threads to create (requires 'title') or update/resolve (requires 'thread_id' + fields).",
                 },
                 "rule_updates": {
                     "type": "array",
                     "items": _rule_schema(for_sim=True),
-                    "description": "World rule edits in Sim-chat (strictly requires active 'sim_reality_edit_granted' permission_id + matching actor_entity_id; cannot modify/revoke outchat_premise).",
+                    "description": "World rule edits in Sim-chat (strictly requires active 'sim_reality_edit_granted' permission_id + matching actor_entity_id; overriding an outchat_premise also requires premise_override_basis).",
                 },
                 "permission_updates": {
                     "type": "array",
@@ -927,7 +955,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "Rules: 'upsert_rule', 'set_rule', 'amend_rule', 'revoke_rule', 'set_outchat_premise'. "
                         "Permissions: 'grant_permission' (holder_entity_id or 'observer'), 'revoke_permission'. "
                         "Items: 'create_item', 'upsert_item', 'edit_item', 'delete_item'. "
-                        "Other: 'upsert_relationship', 'edit_relationship', 'add_memory', 'edit_memory', 'refute_memory', 'record_event', 'upsert_thread', 'add_thread', 'batch_update'."
+                        "Other: 'upsert_relationship', 'edit_relationship', 'add_memory', 'edit_memory', 'refute_memory', 'delete_memory', 'record_event', 'upsert_thread', 'add_thread', 'batch_update'."
                     ),
                 },
                 "payload": _outchat_payload_schema(),

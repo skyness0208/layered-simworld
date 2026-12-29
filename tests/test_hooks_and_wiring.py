@@ -987,6 +987,70 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
         self.assertEqual(rc, 0, stderr_text)
         self.assertEqual(parsed["decision"], "continue")
 
+    def test_11_quoted_parens_and_resumed_session_auto_activation(self) -> None:
+        # 1) Resumed session without prior init_sim_session (e.g. copied .db on new PC)
+        #    auto-activates sim_active on WRITE_TOOLS so Stop hook stays enforced!
+        resumed_conv = str(uuid.uuid4())
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": resumed_conv,
+                "lastUserInput": "Tôi bước qua cổng sắt",
+                "toolCall": {
+                    "id": "tc_resumed_commit",
+                    "name": "mcp_sim-db_commit_sim_turn",
+                    "args": {"conversation_id": resumed_conv},
+                },
+                "result": json.dumps({"revision_id": "rev_10"}),
+                "error": "",
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed, {})
+
+        # Subsequent Sim-chat turn without commit MUST trigger Stop continue
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": resumed_conv,
+                "lastUserInput": "Tôi đi tiếp vào sân trong",
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed["decision"], "continue")
+
+        # 2) Pure Out-chat containing unbalanced parens inside quoted strings "..." stays pure Out-chat
+        quoted_outchat = '(Ghi chú: ký hiệu ")" đánh dấu đóng lệnh quản trị)'
+        self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": resumed_conv,
+                "lastUserInput": quoted_outchat,
+                "toolCall": {
+                    "id": "tc_quoted_read",
+                    "name": "mcp_sim-db_load_turn_context",
+                    "args": {"conversation_id": resumed_conv},
+                },
+                "result": json.dumps({"active_head_revision_id": "rev_10"}),
+                "error": "",
+            }
+        )
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": resumed_conv,
+                "lastUserInput": quoted_outchat,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed, {})
+
 
 if __name__ == "__main__":
     unittest.main()

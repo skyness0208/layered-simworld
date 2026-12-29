@@ -1138,6 +1138,92 @@ class ViewerTestSuite(unittest.TestCase):
             )
         )
 
+    def test_09_deleted_entities_reset_floor_observer_and_t2_atlas(self) -> None:
+        conv_id = "atlas_clean_chain"
+        self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Old Atlas",
+            initial_mode="observer",
+            initial_entities=[
+                {"entity_id": "e1", "name": "Hồ Điệp"},
+                {"entity_id": "e2", "name": "Sương Mù"},
+            ],
+        )
+        # Observer reality-edit permission -> Vietnamese alert must say "Quan sát viên", NEVER "__observer__"
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_obs_edit",
+                "holder_entity_id": "observer",
+                "target_scope": "*",
+                "domain_scope": "thời gian",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        # T2 hop e1 -> e2 + erased memory
+        r_t2 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e1", "possession_mode": "T2"},
+        )
+        c1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=r_t2["revision_id"],
+            memories=[
+                {"memory_id": "m_keep", "owner_entity_id": "e1", "content": "Ký ức giữ lại"},
+                {"memory_id": "m_wipe", "owner_entity_id": "e1", "content": "Ký ức bị tẩy"},
+            ],
+            events=[{"summary": "Biến cố cũ trước khi reset", "actor_entity_ids": ["e1"]}],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_memory",
+            payload={"memory_id": "m_wipe"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e2", "possession_mode": "T2"},
+        )
+
+        base_url = self._start_viewer_server()
+        st, _, raw = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st, 200)
+        d1 = json.loads(raw.decode("utf-8"))
+        real_alert = next(
+            a for a in d1["active_rule_alerts"] if a["code"] == "SIM_REALITY_EDIT_PERMISSION_ACTIVE"
+        )
+        self.assertIn("Quan sát viên", real_alert["message"])
+        self.assertNotIn("__observer__", real_alert["message"])
+        self.assertEqual([m["memory_id"] for m in d1["memories_and_knowledge"]], ["m_keep"])
+        self.assertEqual(
+            [m["memory_id"] for m in d1["user_session_state"]["session_meta"]["t2_observer_memories"]],
+            ["m_keep"],
+        )
+
+        # Reset world -> active entities, events, memories, and ghost alerts must ALL be clean!
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="reset_world",
+            payload={"confirm": True, "world_name": "Fresh Atlas"},
+        )
+        st2, _, raw2 = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st2, 200)
+        d2 = json.loads(raw2.decode("utf-8"))
+        self.assertEqual(d2["entities"], [])
+        self.assertEqual(len(d2["deleted_entities"]), 2)
+        self.assertEqual(d2["recent_events"], [])
+        self.assertEqual(d2["memories_and_knowledge"], [])
+        self.assertEqual(d2["active_rule_alerts"], [])
+        self.assertNotIn("_reset_floor_seq", d2["world"]["metadata"])
+
+        # Verify UI template includes Observer permissions & T2 cross-host memories sections
+        _, _, html_bytes = self._http_get(f"{base_url}/")
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("Quyền hạn của Quan sát viên", html_text)
+        self.assertIn("Ký ức xuyên vật chủ T2", html_text)
+
 
 if __name__ == "__main__":
     unittest.main()

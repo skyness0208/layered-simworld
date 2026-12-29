@@ -3928,6 +3928,366 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertIn("ent_b", {e["entity_id"] for e in ctx_rb_all["entities"]})
         self.assertEqual(len(ctx_rb_all["items_and_resources"]), 1)
 
+    # ------------------------------------------------------------------
+    # Scenario 24: Chained multi-hop invariants & flexible §5/§7.3 authority
+    # ------------------------------------------------------------------
+    def test_24_chained_invariants_and_flexible_authority(self) -> None:
+        # 1. Chained Rollback (+ paradox_grants) -> Forward Commit -> Rollback #2 preserves paradox!
+        c1 = "conv_24_paradox_chain"
+        init1 = self.db.init_sim_session(
+            conversation_id=c1,
+            world_name="Paradox Chain",
+            initial_entities=[
+                {"entity_id": "e1", "name": "Alice"},
+                {"entity_id": "e2", "name": "Bob"},
+            ],
+        )
+        h0 = init1["active_head_revision_id"]
+        t1 = self.db.commit_sim_turn(
+            conversation_id=c1,
+            expected_parent_revision=h0,
+            memories=[{"memory_id": "m_px1", "owner_entity_id": "e1", "content": "Cánh cửa bí mật"}],
+        )
+        self.db.rollback_to_revision(
+            conversation_id=c1,
+            target_revision_id=h0,
+            paradox_grants=[{"entity_id": "e1", "scope": "own_memories"}],
+        )
+        t2 = self.db.commit_sim_turn(
+            conversation_id=c1,
+            expected_parent_revision=h0,
+            memories=[{"memory_id": "m_b2", "owner_entity_id": "e2", "content": "B đi dạo"}],
+        )
+        self.db.commit_sim_turn(
+            conversation_id=c1,
+            expected_parent_revision=t2["revision_id"],
+            memories=[{"memory_id": "m_b3", "owner_entity_id": "e2", "content": "B vấp ngã"}],
+        )
+        self.db.rollback_to_revision(conversation_id=c1, target_revision_id=t2["revision_id"])
+        ctx_px2 = self.db.load_turn_context(conversation_id=c1)
+        self.assertEqual(
+            [m["memory_id"] for m in ctx_px2["paradox_memories_by_entity"]["e1"]],
+            ["m_px1"],
+        )
+
+        # 2. Flexible §5 outchat_premise override + privilege escalation & ontology all(...) + Observer perm
+        c2 = "conv_24_authority_chain"
+        self.db.init_sim_session(
+            conversation_id=c2,
+            world_name="Authority World",
+            initial_mode="observer",
+            initial_entities=[
+                {"entity_id": "e_mage", "name": "Pháp Sư"},
+                {"entity_id": "e_fate", "name": "Kẻ Bẻ Nhân Quả"},
+            ],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c2,
+            command_type="upsert_rule",
+            payload={"rule_id": "r_core", "rule_key": "law_core", "rule_kind": "world_law", "content": "Không có phép thuật"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c2,
+            command_type="upsert_rule",
+            payload={"rule_id": "r_minor", "rule_key": "law_minor", "rule_kind": "world_law", "content": "Trời quang"},
+        )
+        # Out-chat premise overriding same rule_key gets tier 10 (NOT inherited 100!)
+        r_prem = self.db.apply_outchat_command(
+            conversation_id=c2,
+            command_type="set_outchat_premise",
+            payload={"rule_key": "law_core", "content": "A và B chắc chắn đến với nhau", "create_thread": True},
+        )
+        ctx_p = self.db.load_turn_context(conversation_id=c2)
+        prem_rule = next(r for r in ctx_p["world_rules"] if r["rule_key"] == "law_core")
+        self.assertEqual(prem_rule["priority_tier"], 10)
+        prem_thr_id = ctx_p["active_threads"][0]["thread_id"]
+
+        # Privilege escalation via supersedes_rule_id blocked
+        self.db.apply_outchat_command(
+            conversation_id=c2,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_minor_time",
+                "holder_entity_id": "e_mage",
+                "target_scope": "law_minor,ontology",
+                "domain_scope": "time",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        head2 = self.db.load_turn_context(conversation_id=c2)["active_head_revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c2,
+                expected_parent_revision=head2,
+                actor_entity_id="e_mage",
+                permission_id="p_minor_time",
+                rule_updates=[{"rule_key": "law_minor", "supersedes_rule_id": prem_rule["rule_id"], "domain": "time", "content": "Lách luật"}],
+            )
+        # ontology_patch must match ALL keys against domain_scope
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c2,
+                expected_parent_revision=head2,
+                actor_entity_id="e_mage",
+                permission_id="p_minor_time",
+                ontology_patch={"time_model": "loop", "space_model": "non_euclidean"},
+            )
+        # priority_tier <= 10 without premise_override_basis blocked
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c2,
+                expected_parent_revision=head2,
+                actor_entity_id="e_mage",
+                permission_id="p_minor_time",
+                rule_updates=[{"rule_key": "law_minor", "rule_kind": "amendment", "priority_tier": 1, "domain": "time", "content": "Nhảy cóc"}],
+            )
+
+        # Grant fate-bender & Observer reality-edit permissions -> flexible §5 override with premise_override_basis SUCCEEDS!
+        self.db.apply_outchat_command(
+            conversation_id=c2,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_fate",
+                "holder_entity_id": "e_fate",
+                "target_scope": "*",
+                "domain_scope": "*",
+                "conditions": "Được Out-chat cấp quyền bẻ gãy mọi nhân quả kể cả định mệnh",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        p_obs = self.db.apply_outchat_command(
+            conversation_id=c2,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_obs_real",
+                "holder_entity_id": "observer",
+                "target_scope": "*",
+                "domain_scope": "reality",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+        )
+        head2 = p_obs["revision_id"]
+        # Without premise_override_basis still reminds/blocks
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c2,
+                expected_parent_revision=head2,
+                actor_entity_id="e_fate",
+                permission_id="p_fate",
+                rule_updates=[{"rule_key": "law_core", "rule_kind": "amendment", "content": "Bẻ định mệnh"}],
+            )
+        # With explicit premise_override_basis -> SUCCEEDS cleanly (for rule AND premise thread)!
+        ov = self.db.commit_sim_turn(
+            conversation_id=c2,
+            expected_parent_revision=head2,
+            actor_entity_id="e_fate",
+            permission_id="p_fate",
+            rule_updates=[
+                {
+                    "rule_key": "law_core",
+                    "rule_kind": "amendment",
+                    "priority_tier": 5,
+                    "content": "Định mệnh giữa A và B đã bị bẻ gãy",
+                    "premise_override_basis": "Quyền p_fate do Out-chat cấp sau tiền đề cho phép bẻ gãy định mệnh",
+                }
+            ],
+            thread_updates=[
+                {
+                    "thread_id": prem_thr_id,
+                    "status": "pruned",
+                    "premise_override_basis": "Quyền p_fate đã hủy sợi dây định mệnh",
+                }
+            ],
+        )
+        head2 = ov["revision_id"]
+        # Observer permission works natively in Sim-chat when mode='observer'
+        obs_c = self.db.commit_sim_turn(
+            conversation_id=c2,
+            expected_parent_revision=head2,
+            permission_id="p_obs_real",
+            rule_updates=[{"rule_key": "obs_law", "rule_kind": "amendment", "domain": "thực tại", "content": "Phép thuật hồi sinh"}],
+        )
+        self.assertIn("obs_law", {r["rule_key"] for r in self.db.load_turn_context(conversation_id=c2)["world_rules"]})
+
+        # 3. T3 memory_updates guardrails (post-cutoff unmasking blocked; t3_implanted flexible with alteration_reason) + T3->T1
+        c3 = "conv_24_t3_t1_t2"
+        self.db.init_sim_session(
+            conversation_id=c3,
+            world_name="Mind Chain",
+            initial_entities=[
+                {"entity_id": "e1", "name": "A", "location_ref": "loc_a"},
+                {"entity_id": "e2", "name": "B", "location_ref": "loc_b"},
+                {"entity_id": "e3", "name": "C", "location_ref": "loc_a"},
+            ],
+            initial_items=[{"item_id": "it_b", "name": "Kiếm B", "owner_or_holder": "e2"}],
+        )
+        # Remote access note detects holder e2's location_ref even when item.location_ref is empty
+        h3 = self.db.load_turn_context(conversation_id=c3)["active_head_revision_id"]
+        ru_item = self.db.commit_sim_turn(
+            conversation_id=c3,
+            expected_parent_revision=h3,
+            actor_entity_id="e1",
+            item_usages=[{"item_id": "it_b", "consume_quantity": 0, "access_basis": "Triệu hồi từ xa"}],
+        )
+        self.assertIn("remote_access_note", ru_item["applied"]["item_usages"][0])
+        h3 = ru_item["revision_id"]
+
+        # Self-cycle parent_identity_id blocked
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=c3,
+                expected_parent_revision=h3,
+                entity_updates=[{"entity_id": "e1", "parent_identity_id": "e1"}],
+            )
+
+        # T3 implant + post-cutoff meta memory
+        self.db.apply_outchat_command(
+            conversation_id=c3,
+            command_type="start_possession",
+            payload={
+                "host_entity_id": "e1",
+                "possession_mode": "T3",
+                "implanted_memories": [{"memory_id": "m_imp", "content": "Nhớ hệ thống quản trị"}],
+            },
+        )
+        m_post = self.db.apply_outchat_command(
+            conversation_id=c3,
+            command_type="add_memory",
+            payload={"memory_id": "m_post", "owner_entity_id": "e1", "content": "Mật lệnh sau cutoff", "tags": ["meta"], "source_basis": "outchat_meta"},
+        )
+        h3 = m_post["revision_id"]
+        # Unmasking post-cutoff meta memory is HARD BLOCKED
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=c3,
+                expected_parent_revision=h3,
+                actor_entity_id="e1",
+                memory_updates=[{"memory_id": "m_post", "tags": [], "source_basis": "direct_experience"}],
+            )
+        # Auto-wiping t3_implanted without alteration_reason is BLOCKED
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=c3,
+                expected_parent_revision=h3,
+                actor_entity_id="e1",
+                memory_updates=[{"memory_id": "m_imp", "erased": True}],
+            )
+        # T3 -> detach -> T1 on SAME host preserves pre-cutoff t3_implanted in host's own mind!
+        self.db.apply_outchat_command(conversation_id=c3, command_type="detach_possession", payload={"return_mode": "observer"})
+        t1_re = self.db.apply_outchat_command(conversation_id=c3, command_type="start_possession", payload={"host_entity_id": "e1", "possession_mode": "T1"})
+        h3 = t1_re["revision_id"]
+        ctx_t1 = self.db.load_turn_context(conversation_id=c3)
+        self.assertIn("m_imp", [m["memory_id"] for m in ctx_t1["memories_by_entity"]["e1"]])
+        self.assertNotIn("m_post", [m["memory_id"] for m in ctx_t1["memories_by_entity"]["e1"]])
+
+        # Genuine in-world mind-wipe power erasing t3_implanted WITH alteration_reason SUCCEEDS & hides from FTS/load (rollback-safe!)
+        h3_before_erase = h3
+        er = self.db.commit_sim_turn(
+            conversation_id=c3,
+            expected_parent_revision=h3,
+            actor_entity_id="e2",
+            memory_updates=[{"memory_id": "m_imp", "erased": True, "alteration_reason": "B thi triển thuật Tẩy Tâm"}],
+        )
+        h3 = er["revision_id"]
+        self.assertNotIn("m_imp", [m["memory_id"] for m in self.db.load_turn_context(conversation_id=c3)["memories_by_entity"]["e1"]])
+        self.assertEqual(self.db.search_world_records(conversation_id=c3, query="hệ thống quản trị")["memories"], [])
+        # Rollback before mind-wipe cleanly restores m_imp & FTS!
+        self.db.rollback_to_revision(conversation_id=c3, target_revision_id=h3_before_erase)
+        self.assertIn("m_imp", [m["memory_id"] for m in self.db.load_turn_context(conversation_id=c3)["memories_by_entity"]["e1"]])
+
+        # T2 hop A -> B -> C keeps BOTH A and B in T2_HOST_DETACHED_AWARENESS + syncs edit/erase into t2_observer_memories
+        r_t2a = self.db.apply_outchat_command(conversation_id=c3, command_type="start_possession", payload={"host_entity_id": "e1", "possession_mode": "T2"})
+        c_t2a = self.db.commit_sim_turn(
+            conversation_id=c3,
+            expected_parent_revision=r_t2a["revision_id"],
+            memories=[{"memory_id": "m_t2_sync", "owner_entity_id": "e1", "content": "Bản gốc T2"}],
+        )
+        self.db.apply_outchat_command(conversation_id=c3, command_type="refute_memory", payload={"memory_id": "m_t2_sync", "content": "Ảo ảnh thôi"})
+        self.db.apply_outchat_command(conversation_id=c3, command_type="start_possession", payload={"host_entity_id": "e2", "possession_mode": "T2"})
+        self.db.apply_outchat_command(conversation_id=c3, command_type="start_possession", payload={"host_entity_id": "e3", "possession_mode": "T2"})
+        ctx_t2c = self.db.load_turn_context(conversation_id=c3)
+        t2_aware = next(a for a in ctx_t2c["active_rule_alerts"] if a["code"] == "T2_HOST_DETACHED_AWARENESS")
+        self.assertEqual(set(t2_aware["refs"]["host_entity_ids"]), {"e1", "e2"})
+        self.assertEqual(ctx_t2c["t2_observer_memories"][0]["epistemic_status"], "refuted")
+        self.assertEqual(ctx_t2c["t2_observer_memories"][0]["content"], "Ảo ảnh thôi")
+        # Out-chat delete_memory removes from t2_observer_memories too
+        self.db.apply_outchat_command(conversation_id=c3, command_type="delete_memory", payload={"memory_id": "m_t2_sync"})
+        self.assertNotIn("t2_observer_memories", self.db.load_turn_context(conversation_id=c3))
+
+        # 4. Entity deletion cleanup (preserves others' memories!) + reset_world floor isolation + reversible rollback
+        c4 = "conv_24_delete_and_reset"
+        self.db.init_sim_session(
+            conversation_id=c4,
+            world_name="Old World",
+            initial_entities=[{"entity_id": "e_gone", "name": "Kẻ Sắp Mất"}, {"entity_id": "e_stay", "name": "Người Ở Lại"}],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c4,
+            command_type="grant_permission",
+            payload={"permission_id": "p_gone", "holder_entity_id": "e_gone", "target_scope": "*", "domain_scope": "*", "effective_layer": "sim_reality_edit_granted"},
+        )
+        r_t4 = self.db.apply_outchat_command(conversation_id=c4, command_type="start_possession", payload={"host_entity_id": "e_gone", "possession_mode": "T4"})
+        c_turn = self.db.commit_sim_turn(
+            conversation_id=c4,
+            expected_parent_revision=r_t4["revision_id"],
+            memories=[
+                {"memory_id": "m_gone_self", "owner_entity_id": "e_gone", "content": "Ký ức riêng Kẻ Sắp Mất"},
+                {"memory_id": "m_stay_remembers", "owner_entity_id": "e_stay", "content": "Người Ở Lại vẫn nhớ Kẻ Sắp Mất"},
+            ],
+            events=[{"summary": "Rồng cổ đại đốt thành phố", "actor_entity_ids": ["e_gone"]}],
+        )
+        # Deleting active host via Sim-chat detaches session, revokes its perms, removes ONLY its own FTS memories, KEEPS e_stay's memory!
+        del_sim = self.db.commit_sim_turn(
+            conversation_id=c4,
+            expected_parent_revision=c_turn["revision_id"],
+            entity_updates=[{"entity_id": "e_gone", "status": "deleted"}],
+        )
+        ctx_d = self.db.load_turn_context(conversation_id=c4)
+        self.assertEqual(ctx_d["user_session_state"]["mode"], "observer")
+        self.assertIsNone(ctx_d["user_session_state"]["host_entity_id"])
+        self.assertEqual(ctx_d["permissions"], [])
+        self.assertEqual(self.db.search_world_records(conversation_id=c4, query="Ký ức riêng")["memories"], [])
+        self.assertEqual(
+            [m["memory_id"] for m in self.db.search_world_records(conversation_id=c4, query="Người Ở Lại vẫn nhớ")["memories"]],
+            ["m_stay_remembers"],
+        )
+        # Sim-chat cannot edit T4-erased memory OR casually revive deleted entity
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c4,
+                expected_parent_revision=del_sim["revision_id"],
+                memory_updates=[{"memory_id": "m_gone_self", "content": "Tamper"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c4,
+                expected_parent_revision=del_sim["revision_id"],
+                entity_updates=[{"entity_id": "e_gone", "status": "active"}],
+            )
+        # paradox_grants to deleted entity blocked
+        with self.assertRaises(NotFoundError):
+            self.db.rollback_to_revision(
+                conversation_id=c4,
+                target_revision_id=del_sim["revision_id"],
+                paradox_grants=[{"entity_id": "e_gone", "scope": "all_pruned"}],
+            )
+        # reset_world isolates events, FTS, and scene_continuity (and stays rollback-reversible!)
+        rev_before_rst = del_sim["revision_id"]
+        self.db.apply_outchat_command(
+            conversation_id=c4,
+            command_type="reset_world",
+            payload={"confirm": True, "world_name": "Fresh World"},
+        )
+        ctx_rst4 = self.db.load_turn_context(conversation_id=c4)
+        self.assertEqual(ctx_rst4["recent_events"], [])
+        self.assertNotIn("_reset_floor_seq", ctx_rst4["world"]["metadata"])
+        sr_rst4 = self.db.search_world_records(conversation_id=c4, query="Rồng cổ đại")
+        self.assertEqual(sr_rst4["events"], [])
+        self.assertEqual(sr_rst4["memories"], [])
+        # Rollback before reset_world restores old world & old events/FTS cleanly!
+        self.db.rollback_to_revision(conversation_id=c4, target_revision_id=rev_before_rst)
+        self.assertEqual(len(self.db.search_world_records(conversation_id=c4, query="Rồng cổ đại")["events"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
