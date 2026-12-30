@@ -5202,6 +5202,65 @@ class SimEngineTestSuite(unittest.TestCase):
             self.db._detect_nonstandard_ontology({"time_model": "Tuyến tính một chiều", "time_loop": True}),
         )
 
+        # Regression: Nested dict-shaped inferred_defaults / locked_axes (e.g. The Backrooms) MUST auto-hoist
+        # to canonical top-level axes + axis-name lists on BOTH write AND legacy DB read, preserving authority & alerts!
+        c_nest = "wave6_nested_ontology_hoist"
+        init_nest = self.db.init_sim_session(
+            conversation_id=c_nest,
+            world_name="The Backrooms",
+            ontology_schema={
+                "inferred_defaults": {
+                    "space": "Phi Euclid cục bộ (mê cung vàng lặp vô tận)",
+                    "time_model": "Tuyến tính theo cảm nhận cá nhân, không có ngày đêm",
+                    "causality_model": "Vật lý thông thường cục bộ, ngoại trừ noclip",
+                    "memory_model": "Cách ly theo từng chủ thể",
+                    "identity_model": "Một bản ngã ổn định trên mỗi sinh thể",
+                }
+            },
+            initial_entities=[{"entity_id": "e_wanderer", "name": "Lữ Khách"}],
+        )
+        ctx_nest = self.db.load_turn_context(conversation_id=c_nest)
+        ont_n = ctx_nest["world"]["ontology_schema"]
+        self.assertEqual(ont_n["space_model"], "Phi Euclid cục bộ (mê cung vàng lặp vô tận)")
+        self.assertEqual(ont_n["time_model"], "Tuyến tính theo cảm nhận cá nhân, không có ngày đêm")
+        self.assertIsInstance(ont_n["inferred_defaults"], list)
+        self.assertEqual(ctx_nest["ontology_axis_authority"]["space_model"], "inferred_default")
+        self.assertEqual(ctx_nest["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in ctx_nest["active_rule_alerts"]})
+        # Unlock/modify hoisted inferred_default axis via natural world_mechanism_basis succeeds!
+        c_nest_mod = self.db.commit_sim_turn(
+            conversation_id=c_nest,
+            expected_parent_revision=init_nest["active_head_revision_id"],
+            actor_entity_id="e_wanderer",
+            world_mechanism_basis="Cơ chế noclip bẻ gãy hành lang Level 0",
+            ontology_patch={"space_model": "Mê cung dịch chuyển động"},
+        )
+        self.assertTrue(c_nest_mod["revision_id"])
+        # Legacy DB with raw nested dict still stored on disk ALSO reads cleanly on load!
+        with self.db._open_db(c_nest, must_exist=True) as raw_conn:
+            raw_conn.execute(
+                "UPDATE worlds SET ontology_schema_json = ? WHERE conversation_id = ?",
+                (
+                    json.dumps(
+                        {
+                            "inferred_defaults": {
+                                "space_model": "Phi Euclid cục bộ",
+                                "time_model": "Không có ngày đêm",
+                            },
+                            "locked_axes": {"identity_model": "Đơn nhất khóa cứng"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    c_nest,
+                ),
+            )
+            raw_conn.commit()
+        ctx_leg = self.db.load_turn_context(conversation_id=c_nest)
+        self.assertEqual(ctx_leg["world"]["ontology_schema"]["space_model"], "Phi Euclid cục bộ")
+        self.assertEqual(ctx_leg["world"]["ontology_schema"]["identity_model"], "Đơn nhất khóa cứng")
+        self.assertEqual(ctx_leg["ontology_axis_authority"]["space_model"], "inferred_default")
+        self.assertEqual(ctx_leg["ontology_axis_authority"]["identity_model"], "locked_outchat")
+
         # Fix #1: Sim-chat cannot set status='deleted' or 'pruned_by_rollback' (especially T3 self-delete!)
         r_t3 = self.db.apply_outchat_command(
             conversation_id=conv_id,

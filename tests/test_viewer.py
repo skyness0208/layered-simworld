@@ -1326,6 +1326,45 @@ class ViewerTestSuite(unittest.TestCase):
         d_nl = json.loads(raw_nl.decode("utf-8"))
         self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_nl["active_rule_alerts"]})
 
+        # Legacy DB storing nested dict-shaped inferred_defaults/locked_axes (e.g. Backrooms) MUST still render
+        # all hoisted axes, correct inferred_default vs locked_outchat authority, and nonlinear alert in Atlas!
+        db_file = self.worlds_dir / f"{conv_id}.db"
+        conn_raw = sqlite3.connect(str(db_file))
+        try:
+            conn_raw.execute(
+                "UPDATE worlds SET ontology_schema_json = ? WHERE conversation_id = ?",
+                (
+                    json.dumps(
+                        {
+                            "inferred_defaults": {
+                                "space": "Phi Euclid cục bộ (mê cung vàng)",
+                                "time_model": "Tuyến tính cá nhân, không có ngày đêm",
+                            },
+                            "locked_axes": {"identity_model": "Một bản ngã ổn định"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    conv_id,
+                ),
+            )
+            conn_raw.commit()
+        finally:
+            conn_raw.close()
+        st_hoist, _, raw_hoist = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_hoist, 200)
+        d_hoist = json.loads(raw_hoist.decode("utf-8"))
+        self.assertEqual(
+            d_hoist["world"]["ontology_schema"]["space_model"],
+            "Phi Euclid cục bộ (mê cung vàng)",
+        )
+        self.assertEqual(
+            d_hoist["world"]["ontology_schema"]["identity_model"],
+            "Một bản ngã ổn định",
+        )
+        self.assertEqual(d_hoist["world"]["ontology_axis_authority"]["space_model"], "inferred_default")
+        self.assertEqual(d_hoist["world"]["ontology_axis_authority"]["identity_model"], "locked_outchat")
+        self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_hoist["active_rule_alerts"]})
+
         # Verify Vietnamese UI labels & canonical pickFirst ordering
         _, _, html_bytes = self._http_get(f"{base_url}/")
         html_text = html_bytes.decode("utf-8")

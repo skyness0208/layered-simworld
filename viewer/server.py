@@ -126,9 +126,101 @@ def open_readonly_db(
         conn.close()
 
 
+_ONTOLOGY_AXIS_ALIAS_MAP: dict[str, str] = {
+    "time": "time_model",
+    "temporal": "time_model",
+    "temporal_model": "time_model",
+    "space": "space_model",
+    "spatial": "space_model",
+    "spatial_model": "space_model",
+    "causality": "causality_model",
+    "causal": "causality_model",
+    "causal_model": "causality_model",
+    "identity": "identity_model",
+    "self": "identity_model",
+    "self_model": "identity_model",
+    "memory": "memory_model",
+}
+_ONTOLOGY_META_KEYS = frozenset(
+    {"locked_axes", "inferred_defaults", "note", "notes", "description"}
+)
+
+
+def _norm_ontology_axis(key: str) -> str:
+    k = str(key).strip().lower()
+    return _ONTOLOGY_AXIS_ALIAS_MAP.get(k, k)
+
+
+def _canonicalize_ontology_schema(ontology: Any) -> dict[str, Any]:
+    """Hoist nested dict-shaped `inferred_defaults`/`locked_axes` to top-level canonical axis keys
+    for backward compatibility with worlds created with nested ontology payloads.
+    """
+    if not isinstance(ontology, dict):
+        return {}
+    raw_inf = ontology.get("inferred_defaults")
+    raw_lck = ontology.get("locked_axes")
+    needs_hoist = (
+        isinstance(raw_inf, dict)
+        or isinstance(raw_lck, dict)
+        or (isinstance(raw_inf, list) and any(isinstance(x, dict) for x in raw_inf))
+        or (isinstance(raw_lck, list) and any(isinstance(x, dict) for x in raw_lck))
+    )
+    if not needs_hoist:
+        return dict(ontology)
+
+    out = dict(ontology)
+    existing_top = {
+        _norm_ontology_axis(k)
+        for k, v in out.items()
+        if k not in _ONTOLOGY_META_KEYS
+        and v is not None
+        and not (isinstance(v, str) and v.strip() == "")
+    }
+
+    def _extract_group(raw_val: Any) -> list[str]:
+        names: list[str] = []
+        seen: set[str] = set()
+        entries: list[Any] = [raw_val] if isinstance(raw_val, dict) else (list(raw_val) if isinstance(raw_val, list) else [])
+        for entry in entries:
+            if isinstance(entry, str) and entry.strip():
+                canon = _norm_ontology_axis(entry)
+                if canon not in seen:
+                    names.append(entry.strip())
+                    seen.add(canon)
+            elif isinstance(entry, dict):
+                for ak, av in entry.items():
+                    if not isinstance(ak, str) or not ak.strip() or ak in _ONTOLOGY_META_KEYS:
+                        continue
+                    canon = _norm_ontology_axis(ak)
+                    if canon not in seen:
+                        names.append(canon)
+                        seen.add(canon)
+                    if av is not None and not (isinstance(av, str) and av.strip() == ""):
+                        if canon not in existing_top:
+                            for old_k in list(out.keys()):
+                                if old_k != canon and old_k not in _ONTOLOGY_META_KEYS and _norm_ontology_axis(old_k) == canon:
+                                    del out[old_k]
+                            out[canon] = av
+        return names
+
+    if "inferred_defaults" in out:
+        out["inferred_defaults"] = _extract_group(raw_inf)
+    if "locked_axes" in out:
+        lck_names = _extract_group(raw_lck)
+        out["locked_axes"] = lck_names
+        if isinstance(out.get("inferred_defaults"), list):
+            lck_set = {_norm_ontology_axis(x) for x in lck_names if isinstance(x, str)}
+            out["inferred_defaults"] = [
+                x for x in out["inferred_defaults"]
+                if not (isinstance(x, str) and _norm_ontology_axis(x) in lck_set)
+            ]
+    return out
+
+
 def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
     if not isinstance(ontology, dict) or not ontology:
         return []
+    ontology = _canonicalize_ontology_schema(ontology)
     triggers: list[str] = []
     if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
         triggers.append("nonlinear=true")
@@ -1017,25 +1109,10 @@ def load_world_snapshot(
             world_meta = {
                 k: v for k, v in raw_world_meta.items() if k != "_reset_floor_seq"
             }
-            ont_schema_obj = _safe_json_loads(w["ontology_schema_json"], {})
-            if not isinstance(ont_schema_obj, dict):
-                ont_schema_obj = {}
-            _alias_map = {
-                "time": "time_model",
-                "temporal": "time_model",
-                "temporal_model": "time_model",
-                "space": "space_model",
-                "spatial": "space_model",
-                "spatial_model": "space_model",
-                "causality": "causality_model",
-                "causal": "causality_model",
-                "causal_model": "causality_model",
-                "identity": "identity_model",
-                "self": "identity_model",
-                "self_model": "identity_model",
-                "memory": "memory_model",
-            }
-            _norm_ax = lambda x: _alias_map.get(str(x).strip().lower(), str(x).strip().lower())
+            ont_schema_obj = _canonicalize_ontology_schema(
+                _safe_json_loads(w["ontology_schema_json"], {})
+            )
+            _norm_ax = _norm_ontology_axis
             _locked_norm = {
                 _norm_ax(x)
                 for x in (ont_schema_obj.get("locked_axes") if isinstance(ont_schema_obj.get("locked_axes"), list) else [])

@@ -740,7 +740,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "ontology_schema": {
                     "type": "object",
-                    "description": "Optional ontology JSON object describing space/time/causality/identity (canonical optional keys: space_model, time_model, causality_model, identity_model, nonlinear, locked_axes, inferred_defaults). Put user-locked axes in 'locked_axes' and AI-assumed minimal defaults in 'inferred_defaults' (§11).",
+                    "description": "Optional ontology JSON object: put axis values at top level (space_model, time_model, causality_model, memory_model, identity_model, nonlinear) and list axis names as arrays in 'locked_axes' (user-locked) or 'inferred_defaults' (AI minimal defaults, §11) — e.g. {'time_model': 'linear', 'space_model': '3D', 'locked_axes': ['time_model'], 'inferred_defaults': ['space_model']}. Do NOT nest axis values inside locked_axes/inferred_defaults.",
                 },
                 "initial_mode": {
                     "type": "string",

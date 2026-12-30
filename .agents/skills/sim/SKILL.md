@@ -14,9 +14,9 @@ do hook `PreToolUse` tự bơm (truyền `"auto"`).
 ## 1. Khởi tạo & Sau `/compact`
 
 1. **Lượt `/sim` đầu:** Đọc [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
-   (1 lần, 628 dòng). Gọi `init_sim_session` (`locked_axes`: trục khóa rõ;
-   `inferred_defaults`: trục AI giả định tối giản, Mục 11). Kèm `(...)` →
-   `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
+   (1 lần, 628 dòng). Gọi `init_sim_session` (mô tả trục đặt cấp ngoài; `locked_axes`
+   / `inferred_defaults` là **mảng tên trục** `["time_model",...]`, Mục 11). Kèm
+   `(...)` → `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
 2. **Sau `/compact`:** Dùng `SKILL.md` cho luật cố định. Gặp tình huống đặc thù
    / `rulebook_ref`, mở đúng đoạn `luat_nen_goc.txt` **1 lần** nếu chưa có trong
    ngữ cảnh (cấm đọc lặp):

@@ -1191,6 +1191,93 @@ def _normalize_ontology_axis(key: str) -> str:
     return _ONTOLOGY_AXIS_ALIASES.get(k, k)
 
 
+def _canonicalize_ontology_schema(ontology: Any) -> dict[str, Any]:
+    """Normalize ontology_schema so nested dict forms of `inferred_defaults` or `locked_axes`
+    (e.g. `{"inferred_defaults": {"space_model": "Phi Euclid", ...}}`) are cleanly hoisted to
+    top-level canonical axis keys and converted into canonical axis-name lists (`["space_model", ...]`).
+
+    - Already-canonical schemas (list-shaped `locked_axes`/`inferred_defaults`) pass through unchanged.
+    - Explicit non-empty top-level axis values are preserved (never overwritten by nested dicts).
+    - Explicit `locked_axes` always takes precedence over `inferred_defaults` (§6/§11).
+    """
+    if not isinstance(ontology, dict):
+        return {}
+    raw_inf = ontology.get("inferred_defaults")
+    raw_lck = ontology.get("locked_axes")
+    needs_hoist = (
+        isinstance(raw_inf, dict)
+        or isinstance(raw_lck, dict)
+        or (isinstance(raw_inf, list) and any(isinstance(x, dict) for x in raw_inf))
+        or (isinstance(raw_lck, list) and any(isinstance(x, dict) for x in raw_lck))
+    )
+    if not needs_hoist:
+        return dict(ontology)
+
+    out = dict(ontology)
+    existing_top_canons = {
+        _normalize_ontology_axis(k)
+        for k, v in out.items()
+        if k not in _ONTOLOGY_META_KEYS
+        and k not in _ONTOLOGY_CONTROL_KEYS
+        and v is not None
+        and not (isinstance(v, str) and v.strip() == "")
+    }
+
+    def _extract_group(raw_val: Any) -> list[str]:
+        names: list[str] = []
+        seen: set[str] = set()
+        if isinstance(raw_val, dict):
+            entries: list[Any] = [raw_val]
+        elif isinstance(raw_val, list):
+            entries = list(raw_val)
+        else:
+            return []
+        for entry in entries:
+            if isinstance(entry, str) and entry.strip():
+                canon = _normalize_ontology_axis(entry)
+                if canon not in seen:
+                    names.append(entry.strip())
+                    seen.add(canon)
+            elif isinstance(entry, dict):
+                for ak, av in entry.items():
+                    if not isinstance(ak, str) or not ak.strip():
+                        continue
+                    if ak in _ONTOLOGY_META_KEYS or ak in _ONTOLOGY_CONTROL_KEYS:
+                        continue
+                    canon = _normalize_ontology_axis(ak)
+                    if canon not in seen:
+                        names.append(canon)
+                        seen.add(canon)
+                    if av is not None and not (isinstance(av, str) and av.strip() == ""):
+                        if canon not in existing_top_canons:
+                            for old_k in list(out.keys()):
+                                if (
+                                    old_k != canon
+                                    and old_k not in _ONTOLOGY_META_KEYS
+                                    and old_k not in _ONTOLOGY_CONTROL_KEYS
+                                    and _normalize_ontology_axis(old_k) == canon
+                                ):
+                                    del out[old_k]
+                            out[canon] = av
+        return names
+
+    if "inferred_defaults" in out:
+        out["inferred_defaults"] = _extract_group(raw_inf)
+    if "locked_axes" in out:
+        lck_names = _extract_group(raw_lck)
+        out["locked_axes"] = lck_names
+        if isinstance(out.get("inferred_defaults"), list):
+            lck_set = {
+                _normalize_ontology_axis(x) for x in lck_names if isinstance(x, str)
+            }
+            out["inferred_defaults"] = [
+                x
+                for x in out["inferred_defaults"]
+                if not (isinstance(x, str) and _normalize_ontology_axis(x) in lck_set)
+            ]
+    return out
+
+
 def _merge_ontology_preserving_canonical(
     base_ont: dict[str, Any], patch_ont: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1220,6 +1307,7 @@ def _get_ontology_axis_authority(ontology: Any) -> dict[str, str]:
     """
     if not isinstance(ontology, dict):
         return {}
+    ontology = _canonicalize_ontology_schema(ontology)
     raw_locked = ontology.get("locked_axes")
     locked_norm = {
         _normalize_ontology_axis(x)
@@ -4766,6 +4854,7 @@ class SimEngineDB:
             now = _utc_now()
             world_id = _new_id("world")
             with self._transaction(conn):
+                norm_init_ont = _canonicalize_ontology_schema(ontology_schema or {})
                 conn.execute(
                     """
                     INSERT INTO worlds (
@@ -4780,7 +4869,7 @@ class SimEngineDB:
                         conversation_id,
                         str(world_name),
                         str(description),
-                        _dumps(ontology_schema or {}),
+                        _dumps(norm_init_ont),
                         int(snapshot_interval),
                         _dumps(metadata or {}),
                         now,
@@ -4881,7 +4970,7 @@ class SimEngineDB:
                     target_revision_id=None,
                     payload={
                         "world_name": world_name,
-                        "ontology_schema": ontology_schema or {},
+                        "ontology_schema": norm_init_ont,
                         "initial_mode": initial_mode,
                     },
                     result_summary=f"Initialized world '{world_name}' at revision '{root_rev_id}'.",
@@ -5155,9 +5244,9 @@ class SimEngineDB:
                         raise ValidationError(
                             "ontology_patch must contain at least one ontology axis key."
                         )
-                    cur_ont_check = _loads(world["ontology_schema_json"], {})
-                    if not isinstance(cur_ont_check, dict):
-                        cur_ont_check = {}
+                    cur_ont_check = _canonicalize_ontology_schema(
+                        _loads(world["ontology_schema_json"], {})
+                    )
                     if not ont_perm_id:
                         if any(k in ("locked_axes", "inferred_defaults") for k in clean_ont_patch):
                             raise PermissionDeniedError(
@@ -5304,9 +5393,9 @@ class SimEngineDB:
                         new_meta.update(world_metadata_patch)
                     if world_time is not None:
                         new_meta["world_time"] = world_time
-                    cur_ont = _loads(world["ontology_schema_json"], {})
-                    if not isinstance(cur_ont, dict):
-                        cur_ont = {}
+                    cur_ont = _canonicalize_ontology_schema(
+                        _loads(world["ontology_schema_json"], {})
+                    )
                     if clean_ont_patch:
                         new_ont = _merge_ontology_preserving_canonical(cur_ont, clean_ont_patch)
                         if ont_used_mechanism:
@@ -6292,7 +6381,9 @@ class SimEngineDB:
                 if reset_world_payload is not None:
                     new_name = _opt_str(reset_world_payload, "world_name", "Untitled World")
                     new_desc = _opt_str(reset_world_payload, "description", "")
-                    new_ont = reset_world_payload.get("ontology_schema") or {}
+                    new_ont = _canonicalize_ontology_schema(
+                        reset_world_payload.get("ontology_schema") or {}
+                    )
                     new_meta = dict(reset_world_payload.get("metadata") or {})
                     new_meta[INTERNAL_RESET_FLOOR_KEY] = int(new_seq)
                     conn.execute(
@@ -6340,21 +6431,31 @@ class SimEngineDB:
                     new_desc = _opt_str(
                         world_update_payload, "description", world["description"]
                     )
-                    cur_ont = _loads(world["ontology_schema_json"], {})
-                    if not isinstance(cur_ont, dict):
-                        cur_ont = {}
-                    if world_update_payload.get("ontology_schema") is not None:
+                    cur_ont = _canonicalize_ontology_schema(
+                        _loads(world["ontology_schema_json"], {})
+                    )
+                    in_ont_schema = (
+                        _canonicalize_ontology_schema(world_update_payload["ontology_schema"])
+                        if world_update_payload.get("ontology_schema") is not None
+                        else None
+                    )
+                    in_ont_patch = (
+                        _canonicalize_ontology_schema(world_update_payload["ontology_patch"])
+                        if world_update_payload.get("ontology_patch") is not None
+                        else None
+                    )
+                    if in_ont_schema is not None:
                         if world_update_payload.get("replace_ontology") is True:
-                            new_ont = dict(world_update_payload["ontology_schema"])
+                            new_ont = dict(in_ont_schema)
                         else:
                             new_ont = _merge_ontology_preserving_canonical(
-                                cur_ont, world_update_payload["ontology_schema"]
+                                cur_ont, in_ont_schema
                             )
                     else:
                         new_ont = dict(cur_ont)
-                    if world_update_payload.get("ontology_patch") is not None:
+                    if in_ont_patch is not None:
                         new_ont = _merge_ontology_preserving_canonical(
-                            new_ont, world_update_payload["ontology_patch"]
+                            new_ont, in_ont_patch
                         )
                     # Out-chat precedence (§5/§11):
                     # 1) Explicitly placing axes in inferred_defaults unlocks them from locked_axes
@@ -6362,10 +6463,10 @@ class SimEngineDB:
                     # 2) Setting a concrete axis value (without placing it in inferred_defaults in this call)
                     #    promotes it out of inferred_defaults.
                     explicit_ont_sources: dict[str, Any] = {}
-                    if isinstance(world_update_payload.get("ontology_schema"), dict):
-                        explicit_ont_sources.update(world_update_payload["ontology_schema"])
-                    if isinstance(world_update_payload.get("ontology_patch"), dict):
-                        explicit_ont_sources.update(world_update_payload["ontology_patch"])
+                    if isinstance(in_ont_schema, dict):
+                        explicit_ont_sources.update(in_ont_schema)
+                    if isinstance(in_ont_patch, dict):
+                        explicit_ont_sources.update(in_ont_patch)
                     if explicit_ont_sources:
                         explicit_inf = {
                             _normalize_ontology_axis(x)
@@ -8014,6 +8115,7 @@ class SimEngineDB:
         """Return True only when the world ontology uses standard linear time."""
         if not isinstance(ontology, dict) or not ontology:
             return True
+        ontology = _canonicalize_ontology_schema(ontology)
         if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
             return False
         tm = ontology.get("time_model")
@@ -9130,6 +9232,7 @@ class SimEngineDB:
     def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
         if not isinstance(ontology, dict) or not ontology:
             return []
+        ontology = _canonicalize_ontology_schema(ontology)
         triggers: list[str] = []
         if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
             triggers.append("nonlinear=true")
@@ -9558,7 +9661,9 @@ class SimEngineDB:
             "conversation_id": row["conversation_id"],
             "name": row["name"],
             "description": row["description"],
-            "ontology_schema": _loads(row["ontology_schema_json"], {}),
+            "ontology_schema": _canonicalize_ontology_schema(
+                _loads(row["ontology_schema_json"], {})
+            ),
             "active_head_revision_id": row["active_head_revision_id"],
             "active_branch_id": row["active_branch_id"],
             "snapshot_interval": row["snapshot_interval"],
