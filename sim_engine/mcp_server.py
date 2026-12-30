@@ -585,8 +585,8 @@ def _outchat_payload_schema() -> dict[str, Any]:
         "description": (
             "Command payload (unknown keys & empty no-ops rejected). "
             "start_possession: {host_entity_id, possession_mode?: T1..T4 (default T1), implanted_memories?: [...], session_meta?}; "
-            "detach_possession: {return_mode?: observer|admin, preserve_vessel_state?, session_meta?}; "
-            "set_session_state: {mode: admin|observer|possessing, host_entity_id?, possession_mode?, session_meta?}; "
+            "detach_possession: {return_mode?: observer|admin ('admin' = no in-world presence; Out-chat (...) always stays active in parallel), preserve_vessel_state?, session_meta?}; "
+            "set_session_state: {mode: admin|observer|possessing ('admin' = no in-world presence; Out-chat (...) always stays active in parallel across all modes), host_entity_id?, possession_mode?, session_meta?}; "
             "update_world: {world_name?, description?, ontology_schema?, ontology_patch?, metadata?, metadata_patch?, replace_ontology?, replace_metadata?}; "
             "set_world_ontology: {ontology_schema or ontology_patch, world_name?, description?, metadata?, replace_ontology?}; "
             "reset_world: {confirm: true, world_name?, description?, ontology_schema?, metadata?}; "
@@ -746,7 +746,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": sorted(VALID_INIT_SESSION_MODES),
                     "default": "admin",
-                    "description": "Initial session mode: 'admin' (default) or 'observer'. To enter possession, call apply_outchat_command(command_type='start_possession') after init.",
+                    "description": "Initial in-world presence: 'admin' (default: not yet attached to any in-world perspective; Out-chat (...) admin layer is ALWAYS active in parallel across every mode) or 'observer'. To enter possession, call apply_outchat_command(command_type='start_possession') after init.",
                 },
                 "snapshot_interval": {
                     "type": "integer",

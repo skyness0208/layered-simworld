@@ -1331,6 +1331,9 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertIn("Cơ chế thế giới", html_text)
         self.assertIn("_linked_thread_id", html_text)
         self.assertIn('pickFirst(["time_model", "time"', html_text)
+        self.assertIn("Quản trị (...) song hành", html_text)
+        self.assertIn("Chưa vào thế giới", html_text)
+        self.assertIn('set_session_state: "Đổi góc nhìn trong thế giới"', html_text)
 
 
 if __name__ == "__main__":

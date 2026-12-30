@@ -2408,7 +2408,7 @@
         init_sim_session: "Khởi tạo thế giới",
         start_possession: "Bắt đầu nhập thể",
         detach_possession: "Tách khỏi vật chủ",
-        set_session_state: "Đổi trạng thái của bạn",
+        set_session_state: "Đổi góc nhìn trong thế giới",
         grant_permission: "Cấp quyền hạn",
         revoke_permission: "Thu hồi quyền hạn",
         upsert_rule: "Thiết lập luật thế giới",
@@ -2988,15 +2988,15 @@
         const hostName = s.host_entity_name || "vật chủ";
 
         let cardCls = "mode-admin";
-        let modeBadge = `<span class="badge badge-plum">Tầng Quản trị</span>`;
-        let headline = "Bạn đang ở tầng Quản trị";
-        let desc = "Bạn đứng ngoài thế giới để thiết lập bối cảnh, luật nền, thực thể, quyền hạn hoặc hoàn tác diễn biến bằng lệnh (...).";
+        let modeBadge = `<span class="badge badge-plum">Chưa vào thế giới</span>`;
+        let headline = "Bạn chưa gắn vào góc nhìn trong thế giới";
+        let desc = "Tầng Quản trị (...) luôn hoạt động song song ở mọi trạng thái — bạn có thể thiết lập bối cảnh, luật nền, thực thể, quyền hạn, hoàn tác, hoặc vào góc nhìn Quan sát viên / Nhập thể bất cứ lúc nào.";
 
         if (mode === "observer") {
           cardCls = "mode-observer";
-          modeBadge = `<span class="badge badge-accent">Chế độ Quan sát</span>`;
-          headline = "Bạn đang quan sát thế giới";
-          desc = "Bạn hiện diện trong mô phỏng nhưng không gắn vào cơ thể cụ thể nào. Khả năng nhìn thấy và tác động phụ thuộc hoàn toàn vào quyền đã được thiết lập.";
+          modeBadge = `<span class="badge badge-accent">Quan sát viên</span>`;
+          headline = "Bạn đang ở góc nhìn Quan sát viên";
+          desc = "Bạn hiện diện trong mô phỏng nhưng không gắn vào cơ thể cụ thể nào. Khả năng nhìn thấy và tác động phụ thuộc hoàn toàn vào quyền đã được thiết lập (Tầng Quản trị (...) vẫn luôn hoạt động song song).";
         } else if (mode === "possessing") {
           const pInfo = POSSESSION_INFO[pmode] || POSSESSION_INFO.T1;
           cardCls = pmode === "T3" ? "mode-t3" : "mode-possessing";
@@ -3099,8 +3099,11 @@
         return `
           <div class="card state-card ${cardCls}" style="margin-bottom:0;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <div class="section-kicker" style="margin:0;">Trạng thái hiện tại của bạn</div>
-              ${modeBadge}
+              <div class="section-kicker" style="margin:0;">Góc nhìn trong thế giới</div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${modeBadge}
+                <span class="badge badge-plum" style="font-size:10.5px;">Quản trị (...) song hành</span>
+              </div>
             </div>
             <div class="state-headline">${esc(headline)}</div>
             <div class="state-desc">${mode === "possessing" ? desc : esc(desc)}</div>

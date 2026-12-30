@@ -1,10 +1,9 @@
 ---
 name: sim
 description: >-
-  Vận hành Hệ thống mô phỏng phân tầng ([Out-chat] / [Sim-chat]) qua MCP server
-  sim-db. CHỈ kích hoạt khi người dùng gõ `/sim` hoặc yêu cầu vận hành Hệ thống
-  mô phỏng phân tầng. KHÔNG kích hoạt cho lập trình, hỏi đáp kỹ thuật hay tác vụ
-  thông thường khác.
+  Vận hành Hệ thống mô phỏng phân tầng ([Out-chat]/[Sim-chat]) qua MCP sim-db.
+  CHỈ kích hoạt khi gõ `/sim` hoặc vận hành mô phỏng. KHÔNG kích hoạt cho tác
+  vụ khác.
 ---
 
 # Hệ thống Mô phỏng Phân tầng (`/sim`)
@@ -14,13 +13,13 @@ do hook `PreToolUse` tự bơm (truyền `"auto"`).
 
 ## 1. Khởi tạo & Sau `/compact`
 
-1. **Lượt `/sim` đầu:** Đọc nguyên văn [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
-   (1 lần, 628 dòng). Gọi `init_sim_session`. Trục người dùng **khóa rõ** đặt vào
-   `locked_axes`; trục chưa nói tới để AI giả định tối giản đặt vào `inferred_defaults`
-   (Mục 11). Kèm `(...)` → `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
-2. **Sau `/compact`:** Đọc `SKILL.md` cho luật cố định. Khi đụng tình huống đặc
-   thù / `rulebook_ref`, mở đúng đoạn dòng của `luat_nen_goc.txt` **1 lần** nếu
-   chưa có trong ngữ cảnh (cấm đọc lặp):
+1. **Lượt `/sim` đầu:** Đọc [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
+   (1 lần, 628 dòng). Gọi `init_sim_session` (`locked_axes`: trục khóa rõ;
+   `inferred_defaults`: trục AI giả định tối giản, Mục 11). Kèm `(...)` →
+   `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
+2. **Sau `/compact`:** Dùng `SKILL.md` cho luật cố định. Gặp tình huống đặc thù
+   / `rulebook_ref`, mở đúng đoạn `luat_nen_goc.txt` **1 lần** nếu chưa có trong
+   ngữ cảnh (cấm đọc lặp):
    `M1-4:L1-125 | M5-7:L126-214 | M8-10:L215-312 | M11-14:L313-413 | M15-18:L414-482 | M19-24:L483-628`.
 
 ## 2. Chu trình mọi lượt sau `/sim`
@@ -32,6 +31,9 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
 
 ### `[Out-chat]` — Lệnh `(...)`
 
+- **Quản trị `(...)` luôn song hành** ở mọi trạng thái: `mode="admin"` chỉ là nhãn
+  nội bộ khi chưa vào góc nhìn `[Sim-chat]` nào (`observer`/`possessing` đi kèm song
+  song; cấm nói *"chuyển từ Quản trị sang..."* hay *"rời khỏi Quản trị"*).
 - Dùng đúng `command_type` của `apply_outchat_command`:
   `set_session_state`, `start_possession` (mặc định `T1`; `T3` kèm `implanted_memories`),
   `detach_possession`, `update_world`, `set_world_ontology`, `reset_world`,
@@ -61,13 +63,12 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
      **khóa cứng T3** (gọi lệnh nằm trong `"..."`/hành động, giữ `is_host_blind_spot`);
      thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý (vỏ rỗng gắn
      `state.is_empty_vessel: true` để tự sụp `inanimate` khi thoát).
-   - **Mục 10–13 & 15:** Cô lập ký ức (đọc/cướp tạo bản ghi mới + `source_basis`);
-     soát `items_and_resources` trước khi dùng/đưa đồ — **tự suy luận năng lực
-     thực tế của nhân vật** trước khi tạo/sửa đồ (bắt buộc `acquisition_basis` +
-     `acquisition_reason`) hoặc sửa trục/luật `inferred_defaults` bằng
-     `world_mechanism_basis` (cấm chiều/bịa). Trục `locked_outchat` & luật/tiền
-     đề/ký ức `T3` chỉ quyền `[Out-chat]` (`sim_reality_edit_granted`) vượt được
-     với `premise_override_basis` / `alteration_reason`.
+   - **Mục 10–15:** Cô lập ký ức (đọc/cướp = tạo mới + `source_basis`); soát
+     `items_and_resources` — **tự suy luận năng lực nhân vật** trước khi tạo/sửa
+     đồ (`acquisition_basis` + `acquisition_reason`) hoặc sửa `inferred_defaults`
+     (`world_mechanism_basis`, cấm chiều/bịa). Trục `locked_outchat`, luật/tiền
+     đề/ký ức `T3` chỉ `sim_reality_edit_granted` vượt được với
+     `premise_override_basis`/`alteration_reason`.
    - **Mục 19–20, Mục 22–23:** Không nhảy cóc; tẩy ký ức dùng `erased: true`
      (biến mất thường giữ ký ức người khác); rà 10 điểm Mục 23.
 3. **Commit:** `commit_sim_turn` (đúng `expected_parent_revision`; đẩy `world_time`)
