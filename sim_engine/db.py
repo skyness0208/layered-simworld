@@ -457,6 +457,7 @@ PERMISSION_KEYS = frozenset(
         "limits",
         "effective_layer",
         "status",
+        "can_unlock_outchat_locks",
     }
 )
 REVOKE_PERMISSION_KEYS = frozenset({"permission_id", "action"})
@@ -1130,8 +1131,8 @@ _NEGATION_PREFIX_RE = re.compile(
     r"|chua(?:\s+(?:co|ton\s+tai|bi))?"
     r"|no(?:\s+longer)?|not(?:\s+a)?|without|never|non-existent|neither|lacks|free\s+of"
     r"|(?:"
-    r"không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải|bị)"
-    r"|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai|bi)"
+    r"không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải(?:\s+là)?|bị|còn|tuân\s+theo)"
+    r"|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai(?:\s+la)?|bi|con|tuan\s+theo)"
     r"|chưa\s+có|chua\s+co|no|without|never|neither"
     r")\s+(?:"
     r"(?:dòng\s+)?thời\s+gian|(?:dong\s+)?thoi\s+gian|không\s+gian|khong\s+gian|nhân\s+quả|nhan\s+qua|bản\s+ngã|ban\s+nga|ký\s+ức|ky\s+uc|time|space|spatial|temporal|causal|causality|identity|memory"
@@ -2484,6 +2485,7 @@ class SimEngineDB:
         allowed_keys: frozenset[str] = RULE_KEYS,
         context: str = "rule_updates",
         from_sim: bool = False,
+        allow_unlock_outchat_locks: bool = False,
     ) -> str:
         _validate_dict_keys(data, allowed_keys, context=context)
         action = _opt_str(data, "action", "upsert").lower()
@@ -2608,6 +2610,26 @@ class SimEngineDB:
 
         rule_version = _opt_int(data, "rule_version", 1, context=context)
         supersedes_id = data.get("supersedes_rule_id")
+        if prev_row is not None and status in ("revoked", "superseded"):
+            # Avoid split-brain (old rule left 'active' alongside a dead duplicate row)
+            # when caller uses amend_rule/upsert_rule with status='revoked' or 'superseded'.
+            conn.execute(
+                """
+                UPDATE world_rules
+                SET status = ?, updated_at_revision = ?, updated_at = ?,
+                    granted_by_permission_id = COALESCE(?, granted_by_permission_id)
+                WHERE world_id = ? AND rule_id = ?
+                """,
+                (status, revision_id, now, granted_by_permission_id, world_id, prev_row["rule_id"]),
+            )
+            self._close_or_sync_linked_premise_thread(
+                conn,
+                world_id=world_id,
+                rule_row=prev_row,
+                revision_id=revision_id,
+                now=now,
+            )
+            return str(prev_row["rule_id"])
         if prev_row is not None and status == "active":
             if data.get("rule_version") is None:
                 rule_version = int(prev_row["rule_version"]) + 1
@@ -2710,19 +2732,37 @@ class SimEngineDB:
             req_origin = str(scope_obj_final["origin"]).strip() if has_req_origin else None
             if prev_row is not None:
                 if has_req_origin and req_origin != (prev_sc_origin or ""):
-                    raise PermissionDeniedError(
-                        f"Sim-chat cannot alter rule authority tag 'scope.origin' on '{rule_key}' "
-                        f"(existing origin={prev_sc_origin!r}, requested={req_origin!r}). "
-                        "Only Out-chat may lock or unlock a rule's authority tier "
-                        "(use action='revoke' with sim_reality_edit_granted if destroying a locked law).",
-                        details={
-                            "rule_key": rule_key,
-                            "existing_origin": prev_sc_origin,
-                            "requested_origin": req_origin,
-                            "rulebook_ref": "luat_nen_goc.txt#L126-L165",
-                        },
+                    is_unlock_downgrade = (
+                        allow_unlock_outchat_locks
+                        and (req_origin or "").lower() == "inferred_default"
+                        and (prev_sc_origin or "").lower() != "inferred_default"
                     )
-                if prev_sc_origin:
+                    if not is_unlock_downgrade:
+                        if (req_origin or "").lower() == "inferred_default" and (prev_sc_origin or "").lower() != "inferred_default":
+                            raise PermissionDeniedError(
+                                f"Sim-chat cannot downgrade Out-chat rule authority tag 'scope.origin' on '{rule_key}' "
+                                f"to 'inferred_default' unless Out-chat explicitly enabled 'can_unlock_outchat_locks=true' "
+                                "on this permission (by default Sim-chat may only amend rule content while preserving Out-chat locks).",
+                                details={
+                                    "rule_key": rule_key,
+                                    "existing_origin": prev_sc_origin,
+                                    "requested_origin": req_origin,
+                                    "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                },
+                            )
+                        raise PermissionDeniedError(
+                            f"Sim-chat cannot alter rule authority tag 'scope.origin' on '{rule_key}' "
+                            f"(existing origin={prev_sc_origin!r}, requested={req_origin!r}). "
+                            "Sim-chat can never assign 'locked_outchat'; only Out-chat controls authority locks.",
+                            details={
+                                "rule_key": rule_key,
+                                "existing_origin": prev_sc_origin,
+                                "requested_origin": req_origin,
+                                "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                            },
+                        )
+                    scope_obj_final["origin"] = "inferred_default"
+                elif prev_sc_origin:
                     scope_obj_final["origin"] = prev_sc_origin
                 else:
                     scope_obj_final.pop("origin", None)
@@ -2771,6 +2811,49 @@ class SimEngineDB:
         )
         return rule_id
 
+    def _set_permission_unlock_flag(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        world_id: str,
+        permission_id: str,
+        enabled: bool,
+        revision_id: str,
+        now: str,
+    ) -> None:
+        sess = self._get_session_row(conn, world_id)
+        smeta = _loads(sess["session_meta_json"], {})
+        if not isinstance(smeta, dict):
+            smeta = {}
+        raw_ids = smeta.get("_unlock_capable_permission_ids")
+        unlock_ids = (
+            [str(x) for x in raw_ids if isinstance(x, str) and x.strip()]
+            if isinstance(raw_ids, list)
+            else []
+        )
+        changed = False
+        if enabled:
+            if permission_id not in unlock_ids:
+                unlock_ids.append(permission_id)
+                changed = True
+        else:
+            if permission_id in unlock_ids:
+                unlock_ids = [x for x in unlock_ids if x != permission_id]
+                changed = True
+        if changed:
+            if unlock_ids:
+                smeta["_unlock_capable_permission_ids"] = unlock_ids
+            else:
+                smeta.pop("_unlock_capable_permission_ids", None)
+            conn.execute(
+                """
+                UPDATE user_session_state
+                SET session_meta_json = ?, updated_at_revision = ?, updated_at = ?
+                WHERE world_id = ?
+                """,
+                (_dumps(smeta), revision_id, now, world_id),
+            )
+
     def _upsert_permission(
         self,
         conn: sqlite3.Connection,
@@ -2817,6 +2900,15 @@ class SimEngineDB:
                 (new_status, revision_id, now, world_id, permission_id),
             )
             if res.rowcount > 0:
+                if not from_sim:
+                    self._set_permission_unlock_flag(
+                        conn,
+                        world_id=world_id,
+                        permission_id=str(permission_id),
+                        enabled=False,
+                        revision_id=revision_id,
+                        now=now,
+                    )
                 return str(permission_id)
             # Also check observer permissions stored in user_session_state.session_meta_json
             if not from_sim:
@@ -2829,12 +2921,30 @@ class SimEngineDB:
                             item["status"] = new_status
                             item["updated_at_revision"] = revision_id
                             item["updated_at"] = now
+                            raw_u = smeta.get("_unlock_capable_permission_ids")
+                            if isinstance(raw_u, list) and permission_id in raw_u:
+                                rem_u = [x for x in raw_u if x != permission_id]
+                                if rem_u:
+                                    smeta["_unlock_capable_permission_ids"] = rem_u
+                                else:
+                                    smeta.pop("_unlock_capable_permission_ids", None)
                             conn.execute(
                                 "UPDATE user_session_state SET session_meta_json = ?, updated_at_revision = ?, updated_at = ? WHERE world_id = ?",
                                 (_dumps(smeta), revision_id, now, world_id),
                             )
                             return str(permission_id)
             raise NotFoundError(f"Permission '{permission_id}' not found.")
+
+        raw_can_unlock = data.get("can_unlock_outchat_locks")
+        if raw_can_unlock is not None and not isinstance(raw_can_unlock, bool):
+            raise ValidationError(
+                f"{context} 'can_unlock_outchat_locks' must be a boolean (true/false)."
+            )
+        if from_sim and raw_can_unlock is not None:
+            raise PermissionDeniedError(
+                "Sim-chat cannot set or alter 'can_unlock_outchat_locks'; only Out-chat may authorize unlocking Out-chat locks.",
+                details={"rulebook_ref": "luat_nen_goc.txt#L126-L165"},
+            )
 
         permission_id = data.get("permission_id") or _new_id("perm")
         holder_entity_id = data.get("holder_entity_id")
@@ -2902,6 +3012,19 @@ class SimEngineDB:
             if not replaced:
                 obs_perms.append(record)
             smeta["observer_permissions"] = obs_perms
+            if raw_can_unlock is not None:
+                raw_u = smeta.get("_unlock_capable_permission_ids")
+                u_list = [str(x) for x in raw_u if isinstance(x, str) and x.strip()] if isinstance(raw_u, list) else []
+                if raw_can_unlock:
+                    if permission_id not in u_list:
+                        u_list.append(permission_id)
+                    smeta["_unlock_capable_permission_ids"] = u_list
+                else:
+                    u_list = [x for x in u_list if x != permission_id]
+                    if u_list:
+                        smeta["_unlock_capable_permission_ids"] = u_list
+                    else:
+                        smeta.pop("_unlock_capable_permission_ids", None)
             conn.execute(
                 """
                 UPDATE user_session_state
@@ -2996,6 +3119,15 @@ class SimEngineDB:
                     world_id,
                     permission_id,
                 ),
+            )
+        if not from_sim and raw_can_unlock is not None:
+            self._set_permission_unlock_flag(
+                conn,
+                world_id=world_id,
+                permission_id=permission_id,
+                enabled=bool(raw_can_unlock),
+                revision_id=revision_id,
+                now=now,
             )
         return permission_id
 
@@ -3839,12 +3971,11 @@ class SimEngineDB:
                 was_meta = _is_meta_memory(cur_tags, cur.get("source_basis"))
                 now_meta = _is_meta_memory(tags, source_basis)
                 if was_meta and mem_seq is not None and mem_seq > owner_cutoff:
-                    if not now_meta or owner_entity_id != cur["owner_entity_id"] or content != cur["content"]:
-                        raise T3GuardrailError(
-                            f"Rejected: Sim-chat cannot unmask or modify post-cutoff meta memory '{memory_id}' "
-                            "of a T3 host (strict blind-spot isolation per §7.3 [T3]).",
-                            details={"memory_id": memory_id, "owner_entity_id": cur["owner_entity_id"]},
-                        )
+                    raise T3GuardrailError(
+                        f"Rejected: Sim-chat cannot unmask, erase, refute, or modify post-cutoff meta memory '{memory_id}' "
+                        "of a T3 host (strict blind-spot isolation per §7.3 [T3]).",
+                        details={"memory_id": memory_id, "owner_entity_id": cur["owner_entity_id"]},
+                    )
             if _is_t3_implanted_memory(cur_tags, cur.get("source_basis")):
                 # T3 implanted memory is an Out-chat-level construct (§7.3 [T3]):
                 # natural Sim-chat powers CANNOT alter/erase it — requires an Out-chat-granted
@@ -4486,18 +4617,32 @@ class SimEngineDB:
         permission_id: str,
     ) -> tuple[dict[str, Any] | None, bool]:
         """Look up a permission in `permissions` table OR `session_meta_json['observer_permissions']`."""
+        sess = self._get_session_row(conn, world_id)
+        smeta = _loads(sess["session_meta_json"], {})
+        raw_unlock = (
+            smeta.get("_unlock_capable_permission_ids")
+            if isinstance(smeta, dict)
+            else None
+        )
+        unlock_set = (
+            {str(x) for x in raw_unlock if isinstance(x, str)}
+            if isinstance(raw_unlock, list)
+            else set()
+        )
         row = conn.execute(
             "SELECT * FROM permissions WHERE world_id = ? AND permission_id = ?",
             (world_id, permission_id),
         ).fetchone()
         if row is not None:
-            return dict(row), False
-        sess = self._get_session_row(conn, world_id)
-        smeta = _loads(sess["session_meta_json"], {})
+            rec = dict(row)
+            rec["can_unlock_outchat_locks"] = permission_id in unlock_set
+            return rec, False
         if isinstance(smeta, dict) and isinstance(smeta.get("observer_permissions"), list):
             for op in smeta["observer_permissions"]:
                 if isinstance(op, dict) and op.get("permission_id") == permission_id:
-                    return dict(op), True
+                    rec = dict(op)
+                    rec["can_unlock_outchat_locks"] = permission_id in unlock_set
+                    return rec, True
         return None, False
 
     def _validate_sim_rule_permission(
@@ -4709,9 +4854,131 @@ class SimEngineDB:
                             },
                         )
 
-        # Domain scope check (strict when restricted, with Vietnamese/English synonym support)
+        # Unconditional ontology authority-lock protection (applies EVEN to wildcard domain_scope="*"):
+        # Sim-chat NEVER adds new locks; removing/unlocking Out-chat locked axes requires
+        # Out-chat explicitly setting `can_unlock_outchat_locks=True` on this permission,
+        # and still respects `domain_scope` for restricted permissions.
         domain_scope = str(perm.get("domain_scope") or "").strip()
-        if domain_scope.lower() not in {"", "*", "all", "global", "tất cả", "toàn bộ"}:
+        is_wildcard_domain = domain_scope.lower() in {"", "*", "all", "global", "tất cả", "toàn bộ"}
+        can_unlock_locks = bool(perm.get("can_unlock_outchat_locks", False))
+        if for_ontology:
+            ont_keys_all = [k for k in rule_update.keys() if k not in _ONTOLOGY_CONTROL_KEYS]
+            if not ont_keys_all:
+                raise PermissionDeniedError(
+                    f"Permission '{perm_id}' cannot apply an empty ontology_patch.",
+                    details={"permission_id": perm_id},
+                )
+            touches_lock_meta = any(k in ("locked_axes", "inferred_defaults") for k in ont_keys_all)
+            if touches_lock_meta:
+                if not can_unlock_locks:
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' cannot modify 'locked_axes' or 'inferred_defaults' in Sim-chat "
+                        "(even with broad scope) unless Out-chat explicitly enabled 'can_unlock_outchat_locks=true' "
+                        "when granting this permission. Amend ontology axis values directly while keeping Out-chat locks intact.",
+                        details={
+                            "permission_id": perm_id,
+                            "ontology_keys": ont_keys_all,
+                            "can_unlock_outchat_locks": False,
+                            "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        },
+                    )
+                w_ont_row = conn.execute(
+                    "SELECT ontology_schema_json FROM worlds WHERE world_id = ?",
+                    (world_id,),
+                ).fetchone()
+                cur_ont_v = _canonicalize_ontology_schema(
+                    _loads(w_ont_row["ontology_schema_json"], {}) if w_ont_row else {}
+                )
+                prev_locked_norm = {
+                    _normalize_ontology_axis(x)
+                    for x in (cur_ont_v.get("locked_axes") or [])
+                    if isinstance(x, str) and x.strip()
+                }
+                prev_inf_norm = {
+                    _normalize_ontology_axis(x)
+                    for x in (cur_ont_v.get("inferred_defaults") or [])
+                    if isinstance(x, str) and x.strip()
+                }
+                if "locked_axes" in rule_update:
+                    req_lck = rule_update["locked_axes"]
+                    if not isinstance(req_lck, list) or not all(isinstance(x, str) for x in req_lck):
+                        raise ValidationError(
+                            "Sim-chat ontology_patch 'locked_axes' must be a list of axis name strings."
+                        )
+                    req_locked_norm = {
+                        _normalize_ontology_axis(x) for x in req_lck if x.strip()
+                    }
+                    added_locks = sorted(req_locked_norm - prev_locked_norm)
+                    if added_locks:
+                        raise PermissionDeniedError(
+                            f"Sim-chat cannot add new Out-chat locks {added_locks} to 'locked_axes' "
+                            "(can_unlock_outchat_locks only permits unlocking, never locking).",
+                            details={
+                                "permission_id": perm_id,
+                                "added_locked_axes": added_locks,
+                                "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                            },
+                        )
+                    removed_locks = sorted(prev_locked_norm - req_locked_norm)
+                    if not is_wildcard_domain and removed_locks:
+                        out_of_scope_rm = [
+                            ax
+                            for ax in removed_locks
+                            if not (
+                                _domains_match(ax.replace("_model", ""), domain_scope)
+                                or _domains_match("reality", domain_scope)
+                            )
+                        ]
+                        if out_of_scope_rm:
+                            raise PermissionDeniedError(
+                                f"Permission '{perm_id}' domain_scope='{domain_scope}' cannot unlock "
+                                f"out-of-scope locked axis(es) {out_of_scope_rm}.",
+                                details={
+                                    "permission_id": perm_id,
+                                    "domain_scope": domain_scope,
+                                    "out_of_scope_axes": out_of_scope_rm,
+                                },
+                            )
+                if "inferred_defaults" in rule_update:
+                    req_inf = rule_update["inferred_defaults"]
+                    if not isinstance(req_inf, list) or not all(isinstance(x, str) for x in req_inf):
+                        raise ValidationError(
+                            "Sim-chat ontology_patch 'inferred_defaults' must be a list of axis name strings."
+                        )
+                    if len(req_inf) == 0 and prev_inf_norm:
+                        raise PermissionDeniedError(
+                            "Sim-chat cannot clear 'inferred_defaults' to lock open axes.",
+                            details={
+                                "permission_id": perm_id,
+                                "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                            },
+                        )
+                    req_inf_norm = {
+                        _normalize_ontology_axis(x) for x in req_inf if x.strip()
+                    }
+                    newly_unlocked = sorted(req_inf_norm - prev_inf_norm)
+                    if not is_wildcard_domain and newly_unlocked:
+                        out_of_scope_ul = [
+                            ax
+                            for ax in newly_unlocked
+                            if not (
+                                _domains_match(ax.replace("_model", ""), domain_scope)
+                                or _domains_match("reality", domain_scope)
+                            )
+                        ]
+                        if out_of_scope_ul:
+                            raise PermissionDeniedError(
+                                f"Permission '{perm_id}' domain_scope='{domain_scope}' cannot unlock "
+                                f"out-of-scope axis(es) {out_of_scope_ul} via 'inferred_defaults'.",
+                                details={
+                                    "permission_id": perm_id,
+                                    "domain_scope": domain_scope,
+                                    "out_of_scope_axes": out_of_scope_ul,
+                                },
+                            )
+
+        # Domain scope check (strict when restricted, with Vietnamese/English synonym support)
+        if not is_wildcard_domain:
             scope_obj = rule_update.get("scope") if isinstance(rule_update.get("scope"), dict) else {}
             existing_scope = (
                 _loads(existing_target.get("scope_json"), {})
@@ -4724,8 +4991,7 @@ class SimEngineDB:
                 or (existing_scope.get("domain") if isinstance(existing_scope, dict) else None)
             )
             if for_ontology:
-                # ALWAYS verify EVERY non-control key in ontology_patch against domain_scope!
-                # Passing a matching 'domain' key MUST NOT bypass checking other axes or locked_axes/inferred_defaults.
+                # ALWAYS verify EVERY non-control axis key in ontology_patch against domain_scope!
                 if rule_domain and not (
                     _domains_match(str(rule_domain), domain_scope)
                     or _domains_match("reality", domain_scope)
@@ -4742,23 +5008,13 @@ class SimEngineDB:
                 ont_keys = [
                     k for k in rule_update.keys() if k not in _ONTOLOGY_CONTROL_KEYS
                 ]
-                if not ont_keys:
+                axis_keys = [k for k in ont_keys if k not in _ONTOLOGY_META_KEYS]
+                if not axis_keys and not touches_lock_meta:
                     raise PermissionDeniedError(
-                        f"Permission '{perm_id}' domain_scope='{domain_scope}' cannot apply an empty ontology_patch.",
+                        f"Permission '{perm_id}' domain_scope='{domain_scope}' cannot apply an empty/meta-only ontology_patch.",
                         details={"permission_id": perm_id, "domain_scope": domain_scope},
                     )
-                if any(k in ("locked_axes", "inferred_defaults") for k in ont_keys):
-                    raise PermissionDeniedError(
-                        f"Permission '{perm_id}' is restricted to domain_scope='{domain_scope}' and cannot "
-                        "modify global 'locked_axes' or 'inferred_defaults' authority lists.",
-                        details={
-                            "permission_id": perm_id,
-                            "domain_scope": domain_scope,
-                            "ontology_keys": ont_keys,
-                        },
-                    )
-                axis_keys = [k for k in ont_keys if k not in _ONTOLOGY_META_KEYS]
-                if not axis_keys or not all(
+                if axis_keys and not all(
                     _domains_match(
                         _normalize_ontology_axis(k).replace("_model", ""), domain_scope
                     )
@@ -4843,6 +5099,27 @@ class SimEngineDB:
                             "permission_id": perm_id,
                             "domain_scope": domain_scope,
                             "existing_domain": ex_domain,
+                        },
+                    )
+                # Mirror for_thread protection: untagged outchat_premise rules require reality/causality scope
+                if (
+                    existing_target is not None
+                    and existing_target.get("rule_kind") == "outchat_premise"
+                    and not ex_domain
+                    and not (
+                        _domains_match("reality", domain_scope)
+                        or _domains_match("causality", domain_scope)
+                    )
+                ):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' domain_scope='{domain_scope}' cannot revoke or override "
+                        f"untagged Out-chat premise '{existing_target.get('rule_key') or existing_target.get('rule_id')}' "
+                        "(requires reality/causality-level or wildcard domain_scope).",
+                        details={
+                            "permission_id": perm_id,
+                            "domain_scope": domain_scope,
+                            "rule_key": existing_target.get("rule_key"),
+                            "rule_kind": "outchat_premise",
                         },
                     )
 
@@ -5321,6 +5598,7 @@ class SimEngineDB:
                 clean_ont_patch: dict[str, Any] | None = None
                 ont_used_mechanism = False
                 ont_mech_basis_used = ""
+                ont_can_unlock = False
                 if ontology_patch:
                     ont_perm_id = ontology_patch.get("permission_id") or permission_id
                     ont_mech_basis = (
@@ -5373,7 +5651,7 @@ class SimEngineDB:
                         ont_used_mechanism = True
                         ont_mech_basis_used = ont_mech_basis
                     else:
-                        self._validate_sim_rule_permission(
+                        ont_perm = self._validate_sim_rule_permission(
                             conn,
                             world_id=world_id,
                             rule_update=ontology_patch,
@@ -5381,6 +5659,7 @@ class SimEngineDB:
                             turn_actor_entity_id=actor_entity_id,
                             for_ontology=True,
                         )
+                        ont_can_unlock = bool(ont_perm.get("can_unlock_outchat_locks", False))
 
                 # Guardrail 2b: Protect outchat_premise threads from creation in Sim-chat;
                 # pruning/overriding an outchat_premise thread requires active sim_reality_edit_granted
@@ -5487,6 +5766,12 @@ class SimEngineDB:
                         _loads(world["ontology_schema_json"], {})
                     )
                     if clean_ont_patch:
+                        prev_locked_for_sim = [
+                            x for x in (cur_ont.get("locked_axes") or []) if isinstance(x, str) and x.strip()
+                        ]
+                        prev_locked_norm_sim = {
+                            _normalize_ontology_axis(x) for x in prev_locked_for_sim
+                        }
                         new_ont = _merge_ontology_preserving_canonical(cur_ont, clean_ont_patch)
                         if ont_used_mechanism:
                             # Keep axes modified via natural world mechanism marked as inferred_defaults
@@ -5499,6 +5784,42 @@ class SimEngineDB:
                                     inf_list.append(ax)
                                     inf_norm.add(ax)
                             new_ont["inferred_defaults"] = inf_list
+                        elif ont_can_unlock:
+                            unlocked_set: set[str] = set()
+                            if "locked_axes" in clean_ont_patch and isinstance(clean_ont_patch["locked_axes"], list):
+                                req_lck_norm = {
+                                    _normalize_ontology_axis(x)
+                                    for x in clean_ont_patch["locked_axes"]
+                                    if isinstance(x, str) and x.strip()
+                                }
+                                unlocked_set |= (prev_locked_norm_sim - req_lck_norm)
+                                new_ont["locked_axes"] = [
+                                    x for x in prev_locked_for_sim
+                                    if _normalize_ontology_axis(x) in req_lck_norm
+                                ]
+                            if "inferred_defaults" in clean_ont_patch and isinstance(clean_ont_patch["inferred_defaults"], list):
+                                req_inf_norm = {
+                                    _normalize_ontology_axis(x)
+                                    for x in clean_ont_patch["inferred_defaults"]
+                                    if isinstance(x, str) and x.strip()
+                                }
+                                unlocked_set |= req_inf_norm
+                            if unlocked_set:
+                                if isinstance(new_ont.get("locked_axes"), list):
+                                    new_ont["locked_axes"] = [
+                                        x
+                                        for x in new_ont["locked_axes"]
+                                        if not (isinstance(x, str) and _normalize_ontology_axis(x) in unlocked_set)
+                                    ]
+                                inf_list = list(new_ont.get("inferred_defaults") or [])
+                                inf_norm = {
+                                    _normalize_ontology_axis(x) for x in inf_list if isinstance(x, str)
+                                }
+                                for ax in sorted(unlocked_set):
+                                    if ax not in inf_norm:
+                                        inf_list.append(ax)
+                                        inf_norm.add(ax)
+                                new_ont["inferred_defaults"] = inf_list
                     else:
                         new_ont = cur_ont
                     conn.execute(
@@ -5612,6 +5933,9 @@ class SimEngineDB:
                         allowed_keys=SIM_RULE_UPDATE_KEYS,
                         context="rule_updates",
                         from_sim=True,
+                        allow_unlock_outchat_locks=bool(
+                            perm is not None and perm.get("can_unlock_outchat_locks", False)
+                        ),
                     )
                     for ru, perm in validated_rule_perms
                 ]
@@ -7190,8 +7514,10 @@ class SimEngineDB:
                 continue
             t_scope = str(perm.get("target_scope") or "").strip().lower()
             d_scope = str(perm.get("domain_scope") or "").strip().lower()
+            can_unlock = bool(perm.get("can_unlock_outchat_locks", False))
             is_broad = (
-                t_scope in broad_targets
+                can_unlock
+                or t_scope in broad_targets
                 or d_scope in broad_domains
                 or any(_domains_match(sd, d_scope) for sd in sensitive_domains)
             )
@@ -7204,6 +7530,7 @@ class SimEngineDB:
                         "domain_scope": perm.get("domain_scope", "*"),
                         "conditions": perm.get("conditions", ""),
                         "limits": perm.get("limits", ""),
+                        "can_unlock_outchat_locks": can_unlock,
                     }
                 )
         if not flagged_perms:
@@ -8863,14 +9190,32 @@ class SimEngineDB:
                     """,
                     (world_id,),
                 ).fetchall()
-            permissions = [dict(r) for r in perm_rows]
             sess_meta = _loads(session["session_meta_json"], {})
+            raw_unlock_ids = (
+                sess_meta.get("_unlock_capable_permission_ids")
+                if isinstance(sess_meta, dict)
+                else None
+            )
+            unlock_perm_set = (
+                {str(x) for x in raw_unlock_ids if isinstance(x, str)}
+                if isinstance(raw_unlock_ids, list)
+                else set()
+            )
+            permissions = []
+            for r in perm_rows:
+                pd = dict(r)
+                pd["can_unlock_outchat_locks"] = pd["permission_id"] in unlock_perm_set
+                permissions.append(pd)
             if isinstance(sess_meta, dict):
                 obs_perms = sess_meta.get("observer_permissions")
                 if isinstance(obs_perms, list):
                     for op in obs_perms:
                         if isinstance(op, dict) and op.get("status", "active") == "active":
-                            permissions.append(dict(op))
+                            op_d = dict(op)
+                            op_d["can_unlock_outchat_locks"] = (
+                                str(op_d.get("permission_id") or "") in unlock_perm_set
+                            )
+                            permissions.append(op_d)
 
             # World rules ordered strictly per §5 (priority_tier ASC, rule_version DESC, newest first)
             if include_inactive_rules:
@@ -9272,6 +9617,7 @@ class SimEngineDB:
                 "domain_scope": p["domain_scope"],
                 "conditions": p.get("conditions", ""),
                 "limits": p.get("limits", ""),
+                "can_unlock_outchat_locks": bool(p.get("can_unlock_outchat_locks", False)),
                 "granted_at_revision": p.get("granted_at_revision", ""),
                 "granted_at_seq": seq_lookup.get(str(p.get("granted_at_revision") or "")),
             }

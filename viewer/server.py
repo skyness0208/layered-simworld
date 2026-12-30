@@ -225,8 +225,8 @@ _ONTOLOGY_NEGATION_PREFIX_RE = re.compile(
     r"|chua(?:\s+(?:co|ton\s+tai|bi))?"
     r"|no(?:\s+longer)?|not(?:\s+a)?|without|never|non-existent|neither|lacks|free\s+of"
     r"|(?:"
-    r"không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải|bị)"
-    r"|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai|bi)"
+    r"không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải(?:\s+là)?|bị|còn|tuân\s+theo)"
+    r"|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai(?:\s+la)?|bi|con|tuan\s+theo)"
     r"|chưa\s+có|chua\s+co|no|without|never|neither"
     r")\s+(?:"
     r"(?:dòng\s+)?thời\s+gian|(?:dong\s+)?thoi\s+gian|không\s+gian|khong\s+gian|nhân\s+quả|nhan\s+qua|bản\s+ngã|ban\s+nga|ký\s+ức|ky\s+uc|time|space|spatial|temporal|causal|causality|identity|memory"
@@ -1413,6 +1413,11 @@ def load_world_snapshot(
                 """,
                 (selected_world_id,),
             ).fetchall()
+            unlock_perm_ids: set[str] = set()
+            if user_session_state and isinstance(user_session_state.get("session_meta"), dict):
+                raw_u = user_session_state["session_meta"].get("_unlock_capable_permission_ids")
+                if isinstance(raw_u, list):
+                    unlock_perm_ids = {str(x) for x in raw_u if isinstance(x, str)}
             permissions: list[dict[str, Any]] = []
             perms_by_holder: dict[str, list[dict[str, Any]]] = {}
             perm_by_id: dict[str, dict[str, Any]] = {}
@@ -1430,6 +1435,7 @@ def load_world_snapshot(
                     "limits": pd["limits"],
                     "effective_layer": pd["effective_layer"],
                     "status": pd["status"],
+                    "can_unlock_outchat_locks": pd["permission_id"] in unlock_perm_ids,
                     "granted_at_revision": pd["granted_at_revision"],
                     "updated_at_revision": pd["updated_at_revision"],
                     "created_at": pd["created_at"],
@@ -1444,8 +1450,9 @@ def load_world_snapshot(
                     for op in obs_perms:
                         if not isinstance(op, dict):
                             continue
+                        obs_pid = str(op.get("permission_id") or "")
                         obs_item = {
-                            "permission_id": op.get("permission_id", ""),
+                            "permission_id": obs_pid,
                             "holder_entity_id": "__observer__",
                             "holder_entity_name": "Quan sát viên",
                             "target_scope": op.get("target_scope", "*"),
@@ -1454,6 +1461,7 @@ def load_world_snapshot(
                             "limits": op.get("limits", ""),
                             "effective_layer": op.get("effective_layer", "sim_only"),
                             "status": op.get("status", "active"),
+                            "can_unlock_outchat_locks": obs_pid in unlock_perm_ids,
                             "granted_at_revision": op.get("granted_at_revision", ""),
                             "updated_at_revision": op.get("updated_at_revision", ""),
                             "created_at": op.get("created_at", ""),

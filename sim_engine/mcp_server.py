@@ -595,7 +595,7 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "upsert_rule/set_rule/amend_rule: {rule_key?, rule_id?, rule_kind?, title?, content, priority_tier?, scope?, supersedes_rule_id?}; "
             "revoke_rule: {rule_id or rule_key}; "
             "set_outchat_premise: {rule_key?, title?, content, create_thread?, priority?}; "
-            "grant_permission: {holder_entity_id (or 'observer'), permission_id?, target_scope?, domain_scope?, conditions?, limits?, effective_layer?}; "
+            "grant_permission: {holder_entity_id (or 'observer'), permission_id?, target_scope?, domain_scope?, conditions?, limits?, effective_layer?, can_unlock_outchat_locks? (bool, default false; set true ONLY if this permission may permanently unlock Out-chat locked_axes/locked_outchat into inferred_defaults in Sim-chat)}; "
             "revoke_permission: {permission_id}; "
             "create_item/upsert_item/edit_item: {item_id?, name, item_kind?, owner_or_holder?, location_ref?, operational_state?, quantity?, access_conditions?, cost_or_depletion?, properties?}; "
             "delete_item: {item_id}; "
@@ -673,6 +673,10 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "conditions": {"type": "string"},
             "limits": {"type": "string"},
             "effective_layer": {"type": "string", "enum": sorted(VALID_PERMISSION_LAYERS)},
+            "can_unlock_outchat_locks": {
+                "type": "boolean",
+                "description": "Optional Out-chat-only flag (default false): set true ONLY when explicitly authorizing a sim_reality_edit_granted holder to unlock Out-chat locked_axes / downgrade locked_outchat rules to inferred_default in Sim-chat (within their domain_scope).",
+            },
             # Relationship / Memory / Event / Thread
             "relationship_id": {"type": "string"},
             "from_entity_id": {"type": "string"},

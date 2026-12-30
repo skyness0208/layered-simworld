@@ -550,13 +550,13 @@ def handle_stop(event: dict[str, Any]) -> dict[str, Any]:
     if stripped.lower() == "/sim" and state.get("init_input_hash") == current_hash:
         return {}
 
-    is_pure_outchat, has_sim_prefix = _parse_pure_outchat_input(stripped)
+    is_pure_outchat, _ = _parse_pure_outchat_input(stripped)
     if is_pure_outchat:
         if state.get("last_write_input_hash") == current_hash:
             return {}
         if state.get("last_read_input_hash") == current_hash:
             return {}
-        if has_sim_prefix and state.get("init_input_hash") == current_hash:
+        if state.get("init_input_hash") == current_hash:
             return {}
         return {
             "decision": "continue",

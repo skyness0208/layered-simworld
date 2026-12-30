@@ -1321,7 +1321,7 @@ class ViewerTestSuite(unittest.TestCase):
             payload={
                 "ontology_schema": {
                     "time_model": "Tuyến tính một chiều, không có vòng lặp hay đảo ngược",
-                    "space_model": "Không gian 3 chiều chuẩn, không phi Euclid",
+                    "space_model": "3 chiều chuẩn (không phải là không gian phi Euclid)",
                     "causality_model": "Nhân quả thông thường, không đảo ngược",
                     "nonlinear": False,
                 },
@@ -1332,6 +1332,19 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertEqual(st_neg, 200)
         d_neg = json.loads(raw_neg.decode("utf-8"))
         self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_neg["active_rule_alerts"]})
+
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {"causality_model": "Không còn nhân quả thông thường"},
+                "replace_ontology": True,
+            },
+        )
+        st_nocaus, _, raw_nocaus = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_nocaus, 200)
+        d_nocaus = json.loads(raw_nocaus.decode("utf-8"))
+        self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_nocaus["active_rule_alerts"]})
 
         self.db.apply_outchat_command(
             conversation_id=conv_id,

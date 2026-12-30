@@ -1078,6 +1078,40 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
             is_pure, _ = mod._parse_pure_outchat_input(non_pure_case)
             self.assertFalse(is_pure, f"Expected non-pure for: {non_pure_case!r}")
 
+        # Regression: Turn-2 pure Out-chat `(...)` (without repeating `/sim`) that invokes
+        # init_sim_session MUST NOT be falsely blocked by the Stop hook!
+        turn2_conv = "conv-turn2-pure-outchat-init"
+        turn2_input = "(Tạo thế giới kiếm hiệp)"
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": turn2_conv,
+                "lastUserInput": turn2_input,
+                "toolCall": {
+                    "id": "tc_init_t2",
+                    "name": "mcp_sim-db_init_sim_session",
+                    "args": {"conversation_id": turn2_conv},
+                },
+                "result": json.dumps({"world_id": "w_t2"}),
+                "error": "",
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed, {})
+
+        rc, _, stderr_text, parsed = self._run_hook_cmd(
+            {
+                "hookEventName": "Stop",
+                "conversationId": turn2_conv,
+                "lastUserInput": turn2_input,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+            }
+        )
+        self.assertEqual(rc, 0, stderr_text)
+        self.assertEqual(parsed, {})
+
 
 if __name__ == "__main__":
     unittest.main()

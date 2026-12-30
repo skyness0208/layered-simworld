@@ -6143,6 +6143,344 @@ class SimEngineTestSuite(unittest.TestCase):
                 ],
             )
 
+        # =====================================================================
+        # Round-4 Chained Hardening Verification (6 core fixes + can_unlock_outchat_locks)
+        # =====================================================================
+        c_r4 = "wave6_round4_hardening"
+        init_r4 = self.db.init_sim_session(
+            conversation_id=c_r4,
+            world_name="Round 4 Hardening World",
+            ontology_schema={
+                "time_model": "Tuyến tính một chiều, không có vòng lặp",
+                "space_model": "3 chiều chuẩn (không phải là không gian phi Euclid)",
+                "causality_model": "Nhân quả thông thường",
+                "locked_axes": ["time_model", "space_model", "causality_model"],
+                "nonlinear": False,
+            },
+            initial_entities=[
+                {"entity_id": "e_t3_r4", "name": "Vật Chủ T3"},
+                {"entity_id": "e_god_default", "name": "Thần Mặc Định"},
+                {"entity_id": "e_god_unlock_time", "name": "Thần Mở Khóa Thời Gian"},
+                {"entity_id": "e_god_unlock_all", "name": "Thần Mở Khóa Toàn Phần"},
+                {"entity_id": "e_weather_r4", "name": "Pháp Sư Thời Tiết"},
+                {"entity_id": "e_mortal", "name": "Phàm Nhân"},
+            ],
+            initial_rules=[
+                {
+                    "rule_id": "r_no_magic",
+                    "rule_key": "r_no_magic",
+                    "title": "Không có phép thuật",
+                    "content": "Thế giới không tồn tại phép thuật.",
+                    "scope": {"domain": "magic", "origin": "locked_outchat"},
+                },
+                {
+                    "rule_id": "r_open_r4",
+                    "rule_key": "r_open_r4",
+                    "title": "Luật mở",
+                    "content": "Sương mù dày vào sáng sớm.",
+                    "scope": {"domain": "weather", "origin": "inferred_default"},
+                },
+            ],
+        )
+        h4 = init_r4["active_head_revision_id"]
+
+        # R4-5 & R4-6: Negation edge cases ("không phải là không gian phi Euclid" -> standard;
+        # "Không còn nhân quả thông thường" -> nonstandard)
+        self.assertEqual(
+            self.db._detect_nonstandard_ontology(
+                {"space_model": "3 chiều chuẩn (không phải là không gian phi Euclid)", "nonlinear": False}
+            ),
+            [],
+        )
+        self.assertTrue(
+            bool(
+                self.db._detect_nonstandard_ontology(
+                    {"causality_model": "Không còn nhân quả thông thường", "nonlinear": False}
+                )
+            )
+        )
+
+        # Setup untagged Out-chat premise + permissions (default wildcard, time-only unlocker, full unlocker, weather-only)
+        r_pr4 = self.db.apply_outchat_command(
+            conversation_id=c_r4,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_key": "prem_r4_destiny",
+                "title": "Định mệnh chưa gắn domain",
+                "content": "Hai nhân vật chắc chắn tái ngộ.",
+            },
+            expected_parent_revision=h4,
+        )
+        h4 = r_pr4["revision_id"]
+        r_pm4 = self.db.apply_outchat_command(
+            conversation_id=c_r4,
+            command_type="batch_update",
+            payload={
+                "permissions": [
+                    {
+                        "permission_id": "p_god_def",
+                        "holder_entity_id": "e_god_default",
+                        "target_scope": "*",
+                        "domain_scope": "*",
+                        "effective_layer": "sim_reality_edit_granted",
+                    },
+                    {
+                        "permission_id": "p_unlock_time",
+                        "holder_entity_id": "e_god_unlock_time",
+                        "target_scope": "*",
+                        "domain_scope": "time",
+                        "effective_layer": "sim_reality_edit_granted",
+                        "can_unlock_outchat_locks": True,
+                    },
+                    {
+                        "permission_id": "p_unlock_all",
+                        "holder_entity_id": "e_god_unlock_all",
+                        "target_scope": "*",
+                        "domain_scope": "*",
+                        "effective_layer": "sim_reality_edit_granted",
+                        "can_unlock_outchat_locks": True,
+                    },
+                    {
+                        "permission_id": "p_weather_r4",
+                        "holder_entity_id": "e_weather_r4",
+                        "target_scope": "*",
+                        "domain_scope": "weather",
+                        "effective_layer": "sim_reality_edit_granted",
+                    },
+                ]
+            },
+            expected_parent_revision=h4,
+        )
+        h4 = r_pm4["revision_id"]
+        # Sensitive scope warning fires and surfaces can_unlock_outchat_locks=True
+        self.assertTrue(r_pm4.get("sensitive_scope_warnings"))
+        flagged_by_id = {
+            gp["permission_id"]: gp
+            for gp in r_pm4["sensitive_scope_warnings"][0]["granted_permissions"]
+        }
+        self.assertFalse(flagged_by_id["p_god_def"]["can_unlock_outchat_locks"])
+        self.assertTrue(flagged_by_id["p_unlock_time"]["can_unlock_outchat_locks"])
+        self.assertTrue(flagged_by_id["p_unlock_all"]["can_unlock_outchat_locks"])
+
+        # R4-1: Sim-chat CANNOT erase OR refute a post-cutoff meta blind-spot memory of a T3 host!
+        r_t3_4 = self.db.apply_outchat_command(
+            conversation_id=c_r4,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_t3_r4", "possession_mode": "T3"},
+            expected_parent_revision=h4,
+        )
+        h4 = r_t3_4["revision_id"]
+        r_meta_4 = self.db.apply_outchat_command(
+            conversation_id=c_r4,
+            command_type="add_memory",
+            payload={
+                "memory_id": "m_r4_post_meta",
+                "owner_entity_id": "e_t3_r4",
+                "content": "Lệnh Out-chat mật sau cutoff T3",
+                "tags": ["meta"],
+                "source_basis": "outchat_meta",
+            },
+            expected_parent_revision=h4,
+        )
+        h4 = r_meta_4["revision_id"]
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_mortal",
+                memory_updates=[{"memory_id": "m_r4_post_meta", "epistemic_status": "refuted"}],
+            )
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_mortal",
+                memory_updates=[
+                    {"memory_id": "m_r4_post_meta", "erased": True, "alteration_reason": "Xóa lén"}
+                ],
+            )
+
+        # R4-3: Narrow 'weather' permission CANNOT revoke untagged outchat_premise by attaching domain='weather'!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_weather_r4",
+                permission_id="p_weather_r4",
+                rule_updates=[
+                    {
+                        "rule_key": "prem_r4_destiny",
+                        "action": "revoke",
+                        "domain": "weather",
+                        "premise_override_basis": "Lách bằng domain weather",
+                    }
+                ],
+            )
+
+        # R4-4: amend_rule with status='revoked' cleanly revokes active premise + closes linked thread (NO split-brain!)
+        r_rev_st = self.db.apply_outchat_command(
+            conversation_id=c_r4,
+            command_type="amend_rule",
+            payload={"rule_key": "prem_r4_destiny", "status": "revoked"},
+            expected_parent_revision=h4,
+        )
+        h4 = r_rev_st["revision_id"]
+        ctx_r4_rev = self.db.load_turn_context(conversation_id=c_r4)
+        self.assertEqual(
+            [r for r in ctx_r4_rev["world_rules"] if r["rule_key"] == "prem_r4_destiny"],
+            [],
+        )
+        self.assertEqual(
+            [t for t in ctx_r4_rev["active_threads"] if t["title"] == "Định mệnh chưa gắn domain"],
+            [],
+        )
+
+        # R4-2A: Wildcard permission WITHOUT can_unlock_outchat_locks CANNOT wipe locked_axes / alter inferred_defaults
+        #        OR downgrade locked_outchat rule to inferred_default (can still edit axis/rule content!).
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_default",
+                permission_id="p_god_def",
+                ontology_patch={"time_model": "branching_time", "locked_axes": []},
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_default",
+                permission_id="p_god_def",
+                ontology_patch={"inferred_defaults": ["time_model"]},
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_default",
+                permission_id="p_god_def",
+                rule_updates=[
+                    {
+                        "rule_key": "r_no_magic",
+                        "content": "Phép thuật tạm mở",
+                        "scope": {"domain": "magic", "origin": "inferred_default"},
+                    }
+                ],
+            )
+        # Sim-chat also CANNOT grant can_unlock_outchat_locks via permission_updates!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_mortal",
+                permission_updates=[
+                    {
+                        "permission_id": "p_sneak",
+                        "holder_entity_id": "e_mortal",
+                        "effective_layer": "sim_only",
+                        "can_unlock_outchat_locks": True,
+                    }
+                ],
+            )
+
+        # R4-2B: Time-only permission WITH can_unlock_outchat_locks=True:
+        #   - CANNOT wipe locked_axes=[] (would unlock out-of-scope space/causality!)
+        #   - CANNOT add a new lock to locked_axes!
+        #   - CAN unlock time_model ONLY -> space_model & causality_model stay locked!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_unlock_time",
+                permission_id="p_unlock_time",
+                ontology_patch={"locked_axes": []},
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_unlock_time",
+                permission_id="p_unlock_time",
+                ontology_patch={"locked_axes": ["time_model", "space_model", "causality_model", "memory_model"]},
+            )
+        c_ul_time = self.db.commit_sim_turn(
+            conversation_id=c_r4,
+            expected_parent_revision=h4,
+            actor_entity_id="e_god_unlock_time",
+            permission_id="p_unlock_time",
+            ontology_patch={"time_model": "Thời gian phân nhánh", "inferred_defaults": ["time_model"]},
+        )
+        h4 = c_ul_time["revision_id"]
+        ctx_ul_t = self.db.load_turn_context(conversation_id=c_r4)
+        self.assertEqual(ctx_ul_t["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertEqual(ctx_ul_t["ontology_axis_authority"]["space_model"], "locked_outchat")
+        self.assertEqual(ctx_ul_t["ontology_axis_authority"]["causality_model"], "locked_outchat")
+
+        # R4-2C: Wildcard permission WITH can_unlock_outchat_locks=True:
+        #   - CAN downgrade locked_outchat rule 'r_no_magic' -> 'inferred_default' so mortals can evolve magic later!
+        #   - STILL CANNOT upgrade open rule 'r_open_r4' -> 'locked_outchat'!
+        #   - STILL CANNOT clear inferred_defaults=[] to re-lock open axes!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_unlock_all",
+                permission_id="p_unlock_all",
+                rule_updates=[
+                    {
+                        "rule_key": "r_open_r4",
+                        "content": "Khóa cứng sương mù từ Sim-chat",
+                        "scope": {"domain": "weather", "origin": "locked_outchat"},
+                    }
+                ],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_r4,
+                expected_parent_revision=h4,
+                actor_entity_id="e_god_unlock_all",
+                permission_id="p_unlock_all",
+                ontology_patch={"inferred_defaults": []},
+            )
+        rev_before_magic_unlock = h4
+        c_ul_magic = self.db.commit_sim_turn(
+            conversation_id=c_r4,
+            expected_parent_revision=h4,
+            actor_entity_id="e_god_unlock_all",
+            permission_id="p_unlock_all",
+            rule_updates=[
+                {
+                    "rule_key": "r_no_magic",
+                    "content": "Thần phá bỏ phong ấn: thế giới nay có phép thuật tự do phát triển.",
+                    "scope": {"domain": "magic", "origin": "inferred_default"},
+                }
+            ],
+        )
+        h4 = c_ul_magic["revision_id"]
+        # Mortal can now evolve magic naturally using world_mechanism_basis!
+        c_mortal_magic = self.db.commit_sim_turn(
+            conversation_id=c_r4,
+            expected_parent_revision=h4,
+            actor_entity_id="e_mortal",
+            world_mechanism_basis="Học viện pháp sư khai phá thêm hệ ma pháp nguyên tố",
+            rule_updates=[
+                {
+                    "rule_key": "r_no_magic",
+                    "content": "Thế giới có phép thuật nguyên tố ngũ hành.",
+                    "scope": {"domain": "magic"},
+                }
+            ],
+        )
+        h4 = c_mortal_magic["revision_id"]
+        # Rollback to before magic unlock restores locked_outchat & preserves can_unlock_outchat_locks flag cleanly!
+        self.db.rollback_to_revision(conversation_id=c_r4, target_revision_id=rev_before_magic_unlock)
+        ctx_rb4 = self.db.load_turn_context(conversation_id=c_r4)
+        magic_rb = next(r for r in ctx_rb4["world_rules"] if r["rule_key"] == "r_no_magic")
+        self.assertEqual(magic_rb["scope"].get("origin"), "locked_outchat")
+        perm_rb_map = {p["permission_id"]: p for p in ctx_rb4["permissions"]}
+        self.assertTrue(perm_rb_map["p_unlock_all"]["can_unlock_outchat_locks"])
+        self.assertFalse(perm_rb_map["p_god_def"]["can_unlock_outchat_locks"])
+
 
 if __name__ == "__main__":
     unittest.main()
