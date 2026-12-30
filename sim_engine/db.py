@@ -211,6 +211,131 @@ _STANDARD_IDENTITY_VALUES = frozenset(
         "",
     }
 )
+_STANDARD_MEMORY_VALUES = frozenset(
+    {
+        "standard",
+        "personal",
+        "individual",
+        "isolated",
+        "private",
+        "minimal_default",
+        "default",
+        "cá nhân",
+        "ca nhan",
+        "cá thể",
+        "ca the",
+        "riêng biệt",
+        "rieng biet",
+        "thông thường",
+        "chuẩn",
+        "mặc định",
+        "",
+    }
+)
+_NONSTANDARD_AXIS_MARKERS: tuple[str, ...] = (
+    "nonlinear",
+    "non-linear",
+    "non_linear",
+    "phi tuyến",
+    "phi tuyen",
+    "time_loop",
+    "timeloop",
+    "vòng lặp",
+    "vong lap",
+    "branching",
+    "phân nhánh",
+    "phan nhanh",
+    "timeless",
+    "no_time",
+    "no time",
+    "phi thời gian",
+    "phi thoi gian",
+    "không có thời gian",
+    "khong co thoi gian",
+    "personal_time",
+    "thời gian cá nhân",
+    "retrocausal",
+    "acausal",
+    "phi nhân quả",
+    "đảo ngược",
+    "dao nguoc",
+    "multiple_presents",
+    "nhiều hiện tại",
+    "paradox",
+    "nghịch lý",
+    "multiverse",
+    "đa vũ trụ",
+    "parallel_time",
+    "cyclic",
+    "tuần hoàn",
+    "non-euclidean",
+    "non_euclidean",
+    "noneuclidean",
+    "phi euclid",
+    "hyperbolic",
+    "fractal",
+    "4d",
+    "5d",
+    "4 chiều",
+    "đa chiều",
+    "nhiều chiều",
+    "multi_dimensional",
+    "multidimensional",
+    "non-3d",
+    "no_space",
+    "không có không gian",
+    "phi không gian",
+    "fragmented",
+    "phân mảnh",
+    "collective",
+    "tập thể",
+    "hive",
+    "shared",
+    "chia sẻ",
+    "fluid",
+    "biến chuyển",
+    "multiple_selves",
+    "đa bản ngã",
+    "nhiều bản ngã",
+    "vô ngã",
+)
+_STANDARD_POSITIVE_PHRASES: dict[str, tuple[str, ...]] = {
+    "time": (
+        "linear", "tuyến tính", "tuyen tinh", "một chiều", "mot chieu",
+        "standard", "classical", "normal", "real-world", "real world",
+        "đời thực", "doi thuc", "thực tế", "thuc te", "hiện thực",
+        "thông thường", "bình thường", "chuẩn", "mặc định", "cổ điển",
+        "vật lý hiện đại", "default",
+    ),
+    "causality": (
+        "linear", "tuyến tính", "tuyen tinh", "deterministic", "tất định",
+        "standard", "classical", "normal", "real-world", "real world",
+        "đời thực", "doi thuc", "thực tế", "thuc te", "hiện thực",
+        "thông thường", "bình thường", "chuẩn", "mặc định", "cổ điển",
+        "vật lý hiện đại", "nhân quả thông thường", "default",
+    ),
+    "space": (
+        "euclidean", "euclid", "3d", "3 chiều", "3 chieu", "ba chiều", "ba chieu",
+        "liên tục", "lien tuc", "standard", "classical", "normal",
+        "real-world", "real world", "đời thực", "doi thuc", "thực tế", "thuc te",
+        "thông thường", "bình thường", "chuẩn", "mặc định", "cổ điển",
+        "vật lý hiện đại", "default",
+    ),
+    "identity": (
+        "singular", "unified", "individual", "personal", "distinct", "separate",
+        "đơn nhất", "don nhat", "cá nhân", "ca nhan", "cá thể", "ca the",
+        "riêng biệt", "rieng biet", "độc lập", "doc lap", "thống nhất",
+        "một bản ngã", "sinh học", "não bộ", "standard", "normal",
+        "real-world", "real world", "đời thực", "doi thuc", "thực tế", "thuc te",
+        "thông thường", "bình thường", "chuẩn", "mặc định", "default",
+    ),
+    "memory": (
+        "individual", "personal", "isolated", "private", "cá nhân", "ca nhan",
+        "cá thể", "ca the", "riêng biệt", "rieng biet", "độc lập", "tách biệt",
+        "standard", "normal", "đời thực", "thực tế", "thông thường",
+        "bình thường", "chuẩn", "mặc định", "default",
+    ),
+}
 VALID_RECORD_TYPES = frozenset({"memory", "knowledge"})
 VALID_EPISTEMIC_STATUSES = frozenset(
     {"confirmed", "unverified", "inferred", "unknown", "refuted"}
@@ -994,6 +1119,42 @@ _NONSTANDARD_ONTOLOGY_KEYWORDS: tuple[str, ...] = (
     "nhiều hiện tại",
     "fragmented",
 )
+
+
+def _is_standard_ontology_axis_value(axis_group: str, val: str, exact_defaults: frozenset[str]) -> bool:
+    """Return True if a string ontology axis value describes a standard linear/real-world model."""
+    low = val.strip().lower()
+    if low in exact_defaults:
+        return True
+    if any(marker in low for marker in _NONSTANDARD_AXIS_MARKERS):
+        return False
+    phrases = _STANDARD_POSITIVE_PHRASES.get(axis_group, ())
+    return any(p in low for p in phrases)
+
+
+def _collect_ontology_value_texts_and_true_flags(obj: Any) -> tuple[list[str], list[str]]:
+    """Collect only string VALUES and boolean-True KEYS from an ontology dict (never false-matching key names like nonlinear=false)."""
+    texts: list[str] = []
+    true_flag_keys: list[str] = []
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, str):
+            texts.append(node.lower())
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                if k in _ONTOLOGY_META_KEYS or k in ("nonlinear", "non_linear"):
+                    continue
+                if isinstance(v, bool):
+                    if v is True:
+                        true_flag_keys.append(str(k).lower())
+                else:
+                    _walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(obj)
+    return texts, true_flag_keys
 
 
 _ONTOLOGY_META_KEYS = frozenset(
@@ -7858,15 +8019,15 @@ class SimEngineDB:
         tm = ontology.get("time_model")
         if tm is None:
             tm = ontology.get("time")
-        if isinstance(tm, str) and tm.strip().lower() not in _STANDARD_TIME_VALUES:
+        if isinstance(tm, str) and not _is_standard_ontology_axis_value(
+            "time", tm, _STANDARD_TIME_VALUES
+        ):
             return False
         if isinstance(tm, (dict, list)) and tm:
             return False
-        scan_obj = {
-            k: v for k, v in ontology.items() if k not in _ONTOLOGY_META_KEYS
-        }
-        serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
-        for kw in (
+        val_texts, true_flags = _collect_ontology_value_texts_and_true_flags(ontology)
+        combined = "\n".join(val_texts)
+        time_nl_kws = (
             "nonlinear",
             "non-linear",
             "non_linear",
@@ -7888,8 +8049,9 @@ class SimEngineDB:
             "acausal",
             "multiple_presents",
             "nhiều hiện tại",
-        ):
-            if kw in serialized:
+        )
+        for kw in time_nl_kws:
+            if kw in combined or any(kw in fk for fk in true_flags):
                 return False
         return True
 
@@ -8972,27 +9134,33 @@ class SimEngineDB:
         if ontology.get("nonlinear") is True or ontology.get("non_linear") is True:
             triggers.append("nonlinear=true")
         standard_defaults = {
-            "time": _STANDARD_TIME_VALUES,
-            "time_model": _STANDARD_TIME_VALUES,
-            "causality": _STANDARD_CAUSALITY_VALUES,
-            "causality_model": _STANDARD_CAUSALITY_VALUES,
-            "space": _STANDARD_SPACE_VALUES,
-            "space_model": _STANDARD_SPACE_VALUES,
-            "identity": _STANDARD_IDENTITY_VALUES,
-            "identity_model": _STANDARD_IDENTITY_VALUES,
+            "time": ("time", _STANDARD_TIME_VALUES),
+            "time_model": ("time", _STANDARD_TIME_VALUES),
+            "causality": ("causality", _STANDARD_CAUSALITY_VALUES),
+            "causality_model": ("causality", _STANDARD_CAUSALITY_VALUES),
+            "space": ("space", _STANDARD_SPACE_VALUES),
+            "space_model": ("space", _STANDARD_SPACE_VALUES),
+            "identity": ("identity", _STANDARD_IDENTITY_VALUES),
+            "identity_model": ("identity", _STANDARD_IDENTITY_VALUES),
+            "memory": ("memory", _STANDARD_MEMORY_VALUES),
+            "memory_model": ("memory", _STANDARD_MEMORY_VALUES),
         }
-        for key, std_vals in standard_defaults.items():
+        for key, (axis_group, std_vals) in standard_defaults.items():
             val = ontology.get(key)
-            if isinstance(val, str) and val.strip().lower() not in std_vals:
+            if isinstance(val, str) and not _is_standard_ontology_axis_value(
+                axis_group, val, std_vals
+            ):
                 triggers.append(f"{key}={val}")
             elif isinstance(val, (dict, list)) and val:
                 triggers.append(f"{key}=custom")
-        scan_obj = {
-            k: v for k, v in ontology.items() if k not in _ONTOLOGY_META_KEYS
-        }
-        serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
+        val_texts, true_flags = _collect_ontology_value_texts_and_true_flags(ontology)
+        combined = "\n".join(val_texts)
+        for fk in true_flags:
+            if any(kw in fk for kw in _NONSTANDARD_ONTOLOGY_KEYWORDS):
+                if f"{fk}=true" not in triggers:
+                    triggers.append(f"{fk}=true")
         for kw in _NONSTANDARD_ONTOLOGY_KEYWORDS:
-            if kw in serialized and f"keyword:{kw}" not in triggers:
+            if kw in combined and f"keyword:{kw}" not in triggers:
                 triggers.append(f"keyword:{kw}")
         return triggers
 

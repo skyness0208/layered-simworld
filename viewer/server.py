@@ -186,19 +186,109 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
             "cá nhân", "thông thường", "chuẩn", "mặc định", "",
         },
     }
+    nonstandard_axis_markers = (
+        "nonlinear", "non-linear", "non_linear", "phi tuyến", "phi tuyen",
+        "time_loop", "timeloop", "vòng lặp", "vong lap", "branching", "phân nhánh", "phan nhanh",
+        "timeless", "no_time", "no time", "phi thời gian", "phi thoi gian",
+        "không có thời gian", "khong co thoi gian", "personal_time", "thời gian cá nhân",
+        "retrocausal", "acausal", "phi nhân quả", "đảo ngược", "dao nguoc",
+        "multiple_presents", "nhiều hiện tại", "paradox", "nghịch lý",
+        "multiverse", "đa vũ trụ", "parallel_time", "cyclic", "tuần hoàn",
+        "non-euclidean", "non_euclidean", "noneuclidean", "phi euclid", "hyperbolic", "fractal",
+        "4d", "5d", "4 chiều", "đa chiều", "nhiều chiều", "multi_dimensional", "multidimensional",
+        "non-3d", "no_space", "không có không gian", "phi không gian",
+        "fragmented", "phân mảnh", "collective", "tập thể", "hive", "shared", "chia sẻ",
+        "fluid", "biến chuyển", "multiple_selves", "đa bản ngã", "nhiều bản ngã", "vô ngã",
+    )
+    standard_positive_phrases = {
+        "time": (
+            "linear", "tuyến tính", "tuyen tinh", "một chiều", "mot chieu",
+            "standard", "classical", "normal", "real-world", "real world",
+            "đời thực", "doi thuc", "thực tế", "thuc te", "hiện thực",
+            "thông thường", "bình thường", "chuẩn", "mặc định", "cổ điển",
+            "vật lý hiện đại", "default",
+        ),
+        "causality": (
+            "linear", "tuyến tính", "tuyen tinh", "deterministic", "tất định",
+            "standard", "classical", "normal", "real-world", "real world",
+            "đời thực", "doi thuc", "thực tế", "thuc te", "hiện thực",
+            "thông thường", "bình thường", "chuẩn", "mặc định", "cổ điển",
+            "vật lý hiện đại", "nhân quả thông thường", "default",
+        ),
+        "space": (
+            "euclidean", "euclid", "3d", "3 chiều", "3 chieu", "ba chiều", "ba chieu",
+            "liên tục", "lien tuc", "standard", "classical", "normal",
+            "real-world", "real world", "đời thực", "doi thuc", "thực tế", "thuc te",
+            "thông thường", "bình thường", "chuẩn", "mặc định", "cổ điển",
+            "vật lý hiện đại", "default",
+        ),
+        "identity": (
+            "singular", "unified", "individual", "personal", "distinct", "separate",
+            "đơn nhất", "don nhat", "cá nhân", "ca nhan", "cá thể", "ca the",
+            "riêng biệt", "rieng biet", "độc lập", "doc lap", "thống nhất",
+            "một bản ngã", "sinh học", "não bộ", "standard", "normal",
+            "real-world", "real world", "đời thực", "doi thuc", "thực tế", "thuc te",
+            "thông thường", "bình thường", "chuẩn", "mặc định", "default",
+        ),
+        "memory": (
+            "individual", "personal", "isolated", "private", "cá nhân", "ca nhan",
+            "cá thể", "ca the", "riêng biệt", "rieng biet", "độc lập", "tách biệt",
+            "standard", "normal", "đời thực", "thực tế", "thông thường",
+            "bình thường", "chuẩn", "mặc định", "default",
+        ),
+    }
+
+    def _is_std_axis(axis_group: str, raw_val: str, exact_set: set[str]) -> bool:
+        low = raw_val.strip().lower()
+        if low in exact_set:
+            return True
+        if any(m in low for m in nonstandard_axis_markers):
+            return False
+        return any(p in low for p in standard_positive_phrases.get(axis_group, ()))
+
+    axis_groups = {
+        "time": "time",
+        "time_model": "time",
+        "causality": "causality",
+        "causality_model": "causality",
+        "space": "space",
+        "space_model": "space",
+        "identity": "identity",
+        "identity_model": "identity",
+        "memory": "memory",
+        "memory_model": "memory",
+    }
     for key, std_vals in standard_defaults.items():
         val = ontology.get(key)
-        if isinstance(val, str) and val.strip().lower() not in std_vals:
+        if isinstance(val, str) and not _is_std_axis(axis_groups[key], val, std_vals):
             triggers.append(f"{key}={val}")
         elif isinstance(val, (dict, list)) and val:
             triggers.append(f"{key}=custom")
-    scan_obj = {
-        k: v
-        for k, v in ontology.items()
-        if k not in ("locked_axes", "inferred_defaults", "note", "notes", "description")
-    }
-    serialized = json.dumps(scan_obj, ensure_ascii=False).lower()
-    for kw in (
+
+    # Scan ONLY string values and boolean-True keys (never false-matching key names like nonlinear=false)
+    val_texts: list[str] = []
+    true_flags: list[str] = []
+    skip_keys = {"locked_axes", "inferred_defaults", "note", "notes", "description", "nonlinear", "non_linear"}
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, str):
+            val_texts.append(node.lower())
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                if k in skip_keys:
+                    continue
+                if isinstance(v, bool):
+                    if v is True:
+                        true_flags.append(str(k).lower())
+                else:
+                    _walk(v)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(ontology)
+    combined = "\n".join(val_texts)
+    nl_kws = (
         "nonlinear",
         "non-linear",
         "non_linear",
@@ -221,8 +311,12 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
         "multiple_presents",
         "nhiều hiện tại",
         "fragmented",
-    ):
-        if kw in serialized and f"keyword:{kw}" not in triggers:
+    )
+    for fk in true_flags:
+        if any(kw in fk for kw in nl_kws) and f"{fk}=true" not in triggers:
+            triggers.append(f"{fk}=true")
+    for kw in nl_kws:
+        if kw in combined and f"keyword:{kw}" not in triggers:
             triggers.append(f"keyword:{kw}")
     return triggers
 

@@ -5178,6 +5178,30 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in ctx0["active_rule_alerts"]})
         self.assertTrue(self.db._is_linear_time_ontology(ctx0["world"]["ontology_schema"]))
 
+        # Regression: Real-world descriptive Vietnamese ontology WITH explicit nonlinear=False MUST NOT false-trigger!
+        real_world_ont = {
+            "space_model": "3 chiều liên tục theo vật lý hiện đại",
+            "time_model": "Tuyến tính một chiều",
+            "causality_model": "Tuyến tính thực tế",
+            "identity_model": "Cá thể sinh học/vật lý riêng biệt, ý thức gắn liền với não bộ",
+            "nonlinear": False,
+            "time_loop": False,
+        }
+        self.assertEqual(self.db._detect_nonstandard_ontology(real_world_ont), [])
+        self.assertTrue(self.db._is_linear_time_ontology(real_world_ont))
+        # Whereas genuine mixed nonlinear prose OR boolean time_loop=True MUST still trigger!
+        self.assertTrue(
+            bool(
+                self.db._detect_nonstandard_ontology(
+                    {"time_model": "Tuyến tính nhưng có vòng lặp thời gian", "nonlinear": False}
+                )
+            )
+        )
+        self.assertIn(
+            "time_loop=true",
+            self.db._detect_nonstandard_ontology({"time_model": "Tuyến tính một chiều", "time_loop": True}),
+        )
+
         # Fix #1: Sim-chat cannot set status='deleted' or 'pruned_by_rollback' (especially T3 self-delete!)
         r_t3 = self.db.apply_outchat_command(
             conversation_id=conv_id,

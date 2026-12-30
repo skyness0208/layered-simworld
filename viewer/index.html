@@ -2171,7 +2171,7 @@
         if (typeof rawVal === "string") {
           const low = rawVal.trim().toLowerCase();
           if (ONTOLOGY_VALUE_MAP[low]) return ONTOLOGY_VALUE_MAP[low];
-          const isSpecial = /non|branch|loop|retro|acausal|fragment|phi tuyến|đảo ngược|nghịch lý/i.test(low);
+          const isSpecial = /\bnon[-\s_]|nonlinear|non_linear|branch|loop|retro|acausal|fragment|phi tuyến|vòng lặp|đảo ngược|nghịch lý|phân nhánh|tập thể|đa chiều|4 chiều|phi euclid|phi thời gian|không có thời gian/i.test(low);
           return {
             label: /[^\x00-\x7F]|\s/.test(rawVal) ? rawVal : humanizeSlug(rawVal),
             desc: isSpecial ? "Cơ chế đặc thù do tầng Quản trị thiết lập riêng cho thế giới này." : "",

@@ -1291,14 +1291,18 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertEqual(w_entry["revision_count"], 1)
         self.assertEqual(w_entry["pruned_revision_count"], 0)
 
-        # Notes mentioning 'vòng lặp'/'phi tuyến' must NOT trigger false NONLINEAR_WORLD_ONTOLOGY alert,
-        # while actual non-standard keywords like 'timeless' / 'vòng lặp' in ontology axes DO trigger!
+        # Notes mentioning 'vòng lặp'/'phi tuyến' AND descriptive real-world Vietnamese ontology with nonlinear=False
+        # must NOT trigger false NONLINEAR_WORLD_ONTOLOGY alert, while actual non-standard keywords DO trigger!
         self.db.apply_outchat_command(
             conversation_id=conv_id,
             command_type="set_world_ontology",
             payload={
                 "ontology_schema": {
-                    "time_model": "tuyến tính",
+                    "space_model": "3 chiều liên tục theo vật lý hiện đại",
+                    "time_model": "Tuyến tính một chiều",
+                    "causality_model": "Tuyến tính thực tế",
+                    "identity_model": "Cá thể sinh học/vật lý riêng biệt, ý thức gắn liền với não bộ",
+                    "nonlinear": False,
                     "notes": "Thế giới cổ điển, không có vòng lặp hay phi tuyến",
                 },
                 "replace_ontology": True,
