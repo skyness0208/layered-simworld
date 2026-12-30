@@ -217,6 +217,67 @@ def _canonicalize_ontology_schema(ontology: Any) -> dict[str, Any]:
     return out
 
 
+_ONTOLOGY_NEGATION_PREFIX_RE = re.compile(
+    r"(?:^|[\s,;.(/:-])(?:"
+    r"không(?:\s+hề)?(?:\s+(?:có|tồn\s+tại|xảy\s+ra|bị|phải(?:\s+là)?|còn|mang(?:\s+tính)?|tuân\s+theo|thể))?(?:\s+(?:bất\s+kỳ|hiện\s+tượng|sự|tính|các))?"
+    r"|khong(?:\s+he)?(?:\s+(?:co|ton\s+tai|xay\s+ra|bi|phai(?:\s+la)?|con|mang(?:\s+tinh)?|tuan\s+theo|the))?"
+    r"|chưa(?:\s+(?:có|tồn\s+tại|bị))?"
+    r"|chua(?:\s+(?:co|ton\s+tai|bi))?"
+    r"|no(?:\s+longer)?|not(?:\s+a)?|without|never|non-existent|neither|lacks|free\s+of"
+    r"|(?:"
+    r"không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải|bị)"
+    r"|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai|bi)"
+    r"|chưa\s+có|chua\s+co|no|without|never|neither"
+    r")\s+(?:"
+    r"(?:dòng\s+)?thời\s+gian|(?:dong\s+)?thoi\s+gian|không\s+gian|khong\s+gian|nhân\s+quả|nhan\s+qua|bản\s+ngã|ban\s+nga|ký\s+ức|ky\s+uc|time|space|spatial|temporal|causal|causality|identity|memory"
+    r"|(?:[^\s,;.:()/\n]+\s+){1,4}(?:hay|hoặc|hoac|or|nor)"
+    r")"
+    r")\s+$"
+)
+_NO_TIME_MODIFIER_RE = re.compile(
+    r"^\s+(?:loop|travel|paradox|branch|revers|warp|dilat|skip|jump|anomali|anomaly)"
+)
+_KHONG_CO_THOI_GIAN_MODIFIER_RE = re.compile(
+    r"^\s+(?:đảo\s+ngược|dao\s+nguoc|vòng\s+lặp|vong\s+lap|lặp|lap|phân\s+nhánh|phan\s+nhanh|phi\s+tuyến|phi\s+tuyen|song\s+song|nhiều\s+chiều)"
+)
+_KHONG_CO_KHONG_GIAN_MODIFIER_RE = re.compile(
+    r"^\s+(?:phi\s+euclid|đa\s+chiều|da\s+chieu|nhiều\s+chiều|nhieu\s+chieu|4\s+chiều|5\s+chiều|phân\s+mảnh|phan\s+manh|phi\s+tuyến|phi\s+tuyen|non-euclidean|fractal|hyperbolic)"
+)
+
+
+def _contains_unnegated_marker(text: str, marker: str) -> bool:
+    if not text or not marker or marker not in text:
+        return False
+    if marker.startswith(("không ", "khong ", "no ", "no_")):
+        if marker == "no time":
+            for m in re.finditer(re.escape(marker), text):
+                if not _NO_TIME_MODIFIER_RE.match(text[m.end() : m.end() + 32]):
+                    return True
+            return False
+        if marker in ("không có thời gian", "khong co thoi gian"):
+            for m in re.finditer(re.escape(marker), text):
+                if not _KHONG_CO_THOI_GIAN_MODIFIER_RE.match(text[m.end() : m.end() + 40]):
+                    return True
+            return False
+        if marker in ("không có không gian", "khong co khong gian"):
+            for m in re.finditer(re.escape(marker), text):
+                if not _KHONG_CO_KHONG_GIAN_MODIFIER_RE.match(text[m.end() : m.end() + 40]):
+                    return True
+            return False
+        return True
+    for m in re.finditer(re.escape(marker), text):
+        start = m.start()
+        win_start = max(0, start - 96)
+        prefix = text[win_start:start]
+        neg_m = _ONTOLOGY_NEGATION_PREFIX_RE.search(prefix)
+        if neg_m and (
+            win_start == 0 or neg_m.start() > 0 or not text[win_start - 1].isalnum()
+        ):
+            continue
+        return True
+    return False
+
+
 def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
     if not isinstance(ontology, dict) or not ontology:
         return []
@@ -334,9 +395,12 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
         low = raw_val.strip().lower()
         if low in exact_set:
             return True
-        if any(m in low for m in nonstandard_axis_markers):
+        if any(_contains_unnegated_marker(low, m) for m in nonstandard_axis_markers):
             return False
-        return any(p in low for p in standard_positive_phrases.get(axis_group, ()))
+        return any(
+            _contains_unnegated_marker(low, p)
+            for p in standard_positive_phrases.get(axis_group, ())
+        )
 
     axis_groups = {
         "time": "time",
@@ -379,13 +443,14 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
                 _walk(item)
 
     _walk(ontology)
-    combined = "\n".join(val_texts)
     nl_kws = (
         "nonlinear",
         "non-linear",
         "non_linear",
         "phi tuyến",
         "phi tuyen",
+        "không tuyến tính",
+        "khong tuyen tinh",
         "time_loop",
         "timeloop",
         "vòng lặp",
@@ -408,7 +473,10 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
         if any(kw in fk for kw in nl_kws) and f"{fk}=true" not in triggers:
             triggers.append(f"{fk}=true")
     for kw in nl_kws:
-        if kw in combined and f"keyword:{kw}" not in triggers:
+        if (
+            any(_contains_unnegated_marker(t, kw) for t in val_texts)
+            and f"keyword:{kw}" not in triggers
+        ):
             triggers.append(f"keyword:{kw}")
     return triggers
 

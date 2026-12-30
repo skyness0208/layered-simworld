@@ -5202,6 +5202,110 @@ class SimEngineTestSuite(unittest.TestCase):
             self.db._detect_nonstandard_ontology({"time_model": "Tuyến tính một chiều", "time_loop": True}),
         )
 
+        # Regression: Negated nonlinear markers in standard prose MUST NOT false-fire,
+        # while inherently negative nonlinear terms & unnegated clauses MUST still trigger!
+        negated_real_world = {
+            "time_model": "Tuyến tính một chiều, không có vòng lặp hay đảo ngược thời gian",
+            "space_model": "Không gian 3 chiều chuẩn, không phi Euclid",
+            "causality_model": "Nhân quả thông thường, không đảo ngược",
+            "identity_model": "Một bản ngã riêng biệt, không phân mảnh",
+            "nonlinear": False,
+        }
+        self.assertEqual(self.db._detect_nonstandard_ontology(negated_real_world), [])
+        self.assertTrue(self.db._is_linear_time_ontology(negated_real_world))
+        self.assertEqual(
+            self.db._detect_nonstandard_ontology(
+                {
+                    "time_model": "Tuyến tính một chiều, không có thời gian đảo ngược",
+                    "space_model": "3 chiều chuẩn, không có không gian phi Euclid",
+                    "causality_model": "Linear, no time loops",
+                }
+            ),
+            [],
+        )
+        self.assertTrue(
+            self.db._is_linear_time_ontology({"time_model": "Linear, no time loops"})
+        )
+        # Inherently negative & unnegated nonlinear phrases MUST STILL trigger!
+        for nl_ont in (
+            {"time_model": "Không có thời gian"},
+            {"space_model": "Không có không gian"},
+            {"time_model": "no_time"},
+            {"time_model": "Không tuyến tính"},
+            {"space_model": "Không gian phi Euclid"},
+            {"time_model": "Không có vòng lặp, nhưng có phân nhánh"},
+        ):
+            self.assertTrue(
+                bool(self.db._detect_nonstandard_ontology(nl_ont)),
+                f"Expected nonlinear detection for {nl_ont}",
+            )
+        self.assertFalse(self.db._is_linear_time_ontology({"time_model": "Không có thời gian"}))
+        self.assertFalse(self.db._is_linear_time_ontology({"time_model": "Không tuyến tính"}))
+
+        # Regression: Partial ontology_patch unlocking/locking ONE axis MUST preserve sibling axes!
+        c_part = "wave6_partial_ontology_union"
+        init_part = self.db.init_sim_session(
+            conversation_id=c_part,
+            world_name="Partial Union World",
+            ontology_schema={
+                "time_model": "Tuyến tính",
+                "space_model": "3 chiều chuẩn",
+                "causality_model": "Thông thường",
+                "identity_model": "Đơn nhất",
+                "locked_axes": ["time_model", "identity_model"],
+                "inferred_defaults": ["space_model", "causality_model"],
+            },
+        )
+        # Unlock ONLY time_model -> space_model & causality_model MUST remain inferred_default,
+        # and identity_model MUST remain locked_outchat!
+        r_p1 = self.db.apply_outchat_command(
+            conversation_id=c_part,
+            command_type="set_world_ontology",
+            payload={"ontology_patch": {"inferred_defaults": ["time_model"]}},
+            expected_parent_revision=init_part["active_head_revision_id"],
+        )
+        ctx_p1 = self.db.load_turn_context(conversation_id=c_part)
+        self.assertEqual(ctx_p1["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertEqual(ctx_p1["ontology_axis_authority"]["space_model"], "inferred_default")
+        self.assertEqual(ctx_p1["ontology_axis_authority"]["causality_model"], "inferred_default")
+        self.assertEqual(ctx_p1["ontology_axis_authority"]["identity_model"], "locked_outchat")
+        # Now lock ONLY space_model -> identity_model stays locked, time_model & causality_model stay open!
+        r_p2 = self.db.apply_outchat_command(
+            conversation_id=c_part,
+            command_type="set_world_ontology",
+            payload={"ontology_patch": {"locked_axes": ["space_model"]}},
+            expected_parent_revision=r_p1["revision_id"],
+        )
+        ctx_p2 = self.db.load_turn_context(conversation_id=c_part)
+        self.assertEqual(ctx_p2["ontology_axis_authority"]["space_model"], "locked_outchat")
+        self.assertEqual(ctx_p2["ontology_axis_authority"]["identity_model"], "locked_outchat")
+        self.assertEqual(ctx_p2["ontology_axis_authority"]["time_model"], "inferred_default")
+        self.assertEqual(ctx_p2["ontology_axis_authority"]["causality_model"], "inferred_default")
+        # Explicit empty list still clears inferred_defaults; replace_ontology=True still replaces fully
+        r_p3 = self.db.apply_outchat_command(
+            conversation_id=c_part,
+            command_type="set_world_ontology",
+            payload={"ontology_patch": {"inferred_defaults": []}},
+            expected_parent_revision=r_p2["revision_id"],
+        )
+        ctx_p3 = self.db.load_turn_context(conversation_id=c_part)
+        self.assertEqual(ctx_p3["world"]["ontology_schema"].get("inferred_defaults"), [])
+        self.assertEqual(ctx_p3["ontology_axis_authority"]["time_model"], "locked_outchat")
+        self.db.apply_outchat_command(
+            conversation_id=c_part,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {
+                    "time_model": "Tuyến tính",
+                    "inferred_defaults": ["time_model"],
+                },
+                "replace_ontology": True,
+            },
+            expected_parent_revision=r_p3["revision_id"],
+        )
+        ctx_p4 = self.db.load_turn_context(conversation_id=c_part)
+        self.assertEqual(set(ctx_p4["world"]["ontology_schema"].keys()), {"time_model", "inferred_defaults"})
+
         # Regression: Nested dict-shaped inferred_defaults / locked_axes (e.g. The Backrooms) MUST auto-hoist
         # to canonical top-level axes + axis-name lists on BOTH write AND legacy DB read, preserving authority & alerts!
         c_nest = "wave6_nested_ontology_hoist"

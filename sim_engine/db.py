@@ -1101,6 +1101,8 @@ _NONSTANDARD_ONTOLOGY_KEYWORDS: tuple[str, ...] = (
     "non_linear",
     "phi tuyến",
     "phi tuyen",
+    "không tuyến tính",
+    "khong tuyen tinh",
     "time_loop",
     "timeloop",
     "vòng lặp",
@@ -1120,16 +1122,83 @@ _NONSTANDARD_ONTOLOGY_KEYWORDS: tuple[str, ...] = (
     "fragmented",
 )
 
+_NEGATION_PREFIX_RE = re.compile(
+    r"(?:^|[\s,;.(/:-])(?:"
+    r"không(?:\s+hề)?(?:\s+(?:có|tồn\s+tại|xảy\s+ra|bị|phải(?:\s+là)?|còn|mang(?:\s+tính)?|tuân\s+theo|thể))?(?:\s+(?:bất\s+kỳ|hiện\s+tượng|sự|tính|các))?"
+    r"|khong(?:\s+he)?(?:\s+(?:co|ton\s+tai|xay\s+ra|bi|phai(?:\s+la)?|con|mang(?:\s+tinh)?|tuan\s+theo|the))?"
+    r"|chưa(?:\s+(?:có|tồn\s+tại|bị))?"
+    r"|chua(?:\s+(?:co|ton\s+tai|bi))?"
+    r"|no(?:\s+longer)?|not(?:\s+a)?|without|never|non-existent|neither|lacks|free\s+of"
+    r"|(?:"
+    r"không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải|bị)"
+    r"|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai|bi)"
+    r"|chưa\s+có|chua\s+co|no|without|never|neither"
+    r")\s+(?:"
+    r"(?:dòng\s+)?thời\s+gian|(?:dong\s+)?thoi\s+gian|không\s+gian|khong\s+gian|nhân\s+quả|nhan\s+qua|bản\s+ngã|ban\s+nga|ký\s+ức|ky\s+uc|time|space|spatial|temporal|causal|causality|identity|memory"
+    r"|(?:[^\s,;.:()/\n]+\s+){1,4}(?:hay|hoặc|hoac|or|nor)"
+    r")"
+    r")\s+$"
+)
+_NO_TIME_MODIFIER_RE = re.compile(
+    r"^\s+(?:loop|travel|paradox|branch|revers|warp|dilat|skip|jump|anomali|anomaly)"
+)
+_KHONG_CO_THOI_GIAN_MODIFIER_RE = re.compile(
+    r"^\s+(?:đảo\s+ngược|dao\s+nguoc|vòng\s+lặp|vong\s+lap|lặp|lap|phân\s+nhánh|phan\s+nhanh|phi\s+tuyến|phi\s+tuyen|song\s+song|nhiều\s+chiều)"
+)
+_KHONG_CO_KHONG_GIAN_MODIFIER_RE = re.compile(
+    r"^\s+(?:phi\s+euclid|đa\s+chiều|da\s+chieu|nhiều\s+chiều|nhieu\s+chieu|4\s+chiều|5\s+chiều|phân\s+mảnh|phan\s+manh|phi\s+tuyến|phi\s+tuyen|non-euclidean|fractal|hyperbolic)"
+)
+
+
+def _contains_unnegated_marker(text: str, marker: str) -> bool:
+    """Return True if `marker` appears in lowercase `text` without an explicit negation prefix.
+
+    Inherently negative concepts (`không có thời gian`, `không có không gian`, `không tuyến tính`,
+    `no_time`, `no time`, `no_space`) are never treated as negated, except when `no time` /
+    `không có thời gian` / `không có không gian` directly modifies a nonlinear noun
+    (e.g. `no time loops`, `không có thời gian đảo ngược`, `không có không gian phi Euclid`).
+    """
+    if not text or not marker or marker not in text:
+        return False
+    if marker.startswith(("không ", "khong ", "no ", "no_")):
+        if marker == "no time":
+            for m in re.finditer(re.escape(marker), text):
+                if not _NO_TIME_MODIFIER_RE.match(text[m.end() : m.end() + 32]):
+                    return True
+            return False
+        if marker in ("không có thời gian", "khong co thoi gian"):
+            for m in re.finditer(re.escape(marker), text):
+                if not _KHONG_CO_THOI_GIAN_MODIFIER_RE.match(text[m.end() : m.end() + 40]):
+                    return True
+            return False
+        if marker in ("không có không gian", "khong co khong gian"):
+            for m in re.finditer(re.escape(marker), text):
+                if not _KHONG_CO_KHONG_GIAN_MODIFIER_RE.match(text[m.end() : m.end() + 40]):
+                    return True
+            return False
+        return True
+    for m in re.finditer(re.escape(marker), text):
+        start = m.start()
+        win_start = max(0, start - 96)
+        prefix = text[win_start:start]
+        neg_m = _NEGATION_PREFIX_RE.search(prefix)
+        if neg_m and (
+            win_start == 0 or neg_m.start() > 0 or not text[win_start - 1].isalnum()
+        ):
+            continue
+        return True
+    return False
+
 
 def _is_standard_ontology_axis_value(axis_group: str, val: str, exact_defaults: frozenset[str]) -> bool:
     """Return True if a string ontology axis value describes a standard linear/real-world model."""
     low = val.strip().lower()
     if low in exact_defaults:
         return True
-    if any(marker in low for marker in _NONSTANDARD_AXIS_MARKERS):
+    if any(_contains_unnegated_marker(low, marker) for marker in _NONSTANDARD_AXIS_MARKERS):
         return False
     phrases = _STANDARD_POSITIVE_PHRASES.get(axis_group, ())
-    return any(p in low for p in phrases)
+    return any(_contains_unnegated_marker(low, p) for p in phrases)
 
 
 def _collect_ontology_value_texts_and_true_flags(obj: Any) -> tuple[list[str], list[str]]:
@@ -1281,9 +1350,30 @@ def _canonicalize_ontology_schema(ontology: Any) -> dict[str, Any]:
 def _merge_ontology_preserving_canonical(
     base_ont: dict[str, Any], patch_ont: dict[str, Any]
 ) -> dict[str, Any]:
-    """Merge patch_ont into base_ont while dropping stale alias keys for the same canonical axis."""
+    """Merge patch_ont into base_ont while dropping stale alias keys for the same canonical axis
+    and unioning non-empty `inferred_defaults` / `locked_axes` lists so partial patches never drop
+    untouched sibling axes (explicit empty list `[]` still clears the list).
+    """
     merged = dict(base_ont)
     for k, v in patch_ont.items():
+        if (
+            k in ("locked_axes", "inferred_defaults")
+            and isinstance(v, list)
+            and len(v) > 0
+            and isinstance(merged.get(k), list)
+        ):
+            combined_axes: list[Any] = []
+            seen_axes: set[str] = set()
+            for item in [*merged[k], *v]:
+                if isinstance(item, str) and item.strip():
+                    norm_ax = _normalize_ontology_axis(item)
+                    if norm_ax not in seen_axes:
+                        seen_axes.add(norm_ax)
+                        combined_axes.append(item.strip())
+                else:
+                    combined_axes.append(item)
+            merged[k] = combined_axes
+            continue
         if k not in _ONTOLOGY_META_KEYS and k not in _ONTOLOGY_CONTROL_KEYS:
             canon = _normalize_ontology_axis(k)
             for old_k in list(merged.keys()):
@@ -8128,13 +8218,14 @@ class SimEngineDB:
         if isinstance(tm, (dict, list)) and tm:
             return False
         val_texts, true_flags = _collect_ontology_value_texts_and_true_flags(ontology)
-        combined = "\n".join(val_texts)
         time_nl_kws = (
             "nonlinear",
             "non-linear",
             "non_linear",
             "phi tuyến",
             "phi tuyen",
+            "không tuyến tính",
+            "khong tuyen tinh",
             "time_loop",
             "timeloop",
             "vòng lặp",
@@ -8153,7 +8244,9 @@ class SimEngineDB:
             "nhiều hiện tại",
         )
         for kw in time_nl_kws:
-            if kw in combined or any(kw in fk for fk in true_flags):
+            if any(_contains_unnegated_marker(t, kw) for t in val_texts) or any(
+                kw in fk for fk in true_flags
+            ):
                 return False
         return True
 
@@ -9257,13 +9350,15 @@ class SimEngineDB:
             elif isinstance(val, (dict, list)) and val:
                 triggers.append(f"{key}=custom")
         val_texts, true_flags = _collect_ontology_value_texts_and_true_flags(ontology)
-        combined = "\n".join(val_texts)
         for fk in true_flags:
             if any(kw in fk for kw in _NONSTANDARD_ONTOLOGY_KEYWORDS):
                 if f"{fk}=true" not in triggers:
                     triggers.append(f"{fk}=true")
         for kw in _NONSTANDARD_ONTOLOGY_KEYWORDS:
-            if kw in combined and f"keyword:{kw}" not in triggers:
+            if (
+                any(_contains_unnegated_marker(t, kw) for t in val_texts)
+                and f"keyword:{kw}" not in triggers
+            ):
                 triggers.append(f"keyword:{kw}")
         return triggers
 

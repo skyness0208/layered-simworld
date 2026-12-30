@@ -1313,6 +1313,39 @@ class ViewerTestSuite(unittest.TestCase):
         d_lin = json.loads(raw_lin.decode("utf-8"))
         self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_lin["active_rule_alerts"]})
 
+        # Negated nonlinear terms inside axis prose itself must NOT trigger false alert in Atlas,
+        # while inherently negative terms ("Không có thời gian") MUST still trigger!
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {
+                    "time_model": "Tuyến tính một chiều, không có vòng lặp hay đảo ngược",
+                    "space_model": "Không gian 3 chiều chuẩn, không phi Euclid",
+                    "causality_model": "Nhân quả thông thường, không đảo ngược",
+                    "nonlinear": False,
+                },
+                "replace_ontology": True,
+            },
+        )
+        st_neg, _, raw_neg = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_neg, 200)
+        d_neg = json.loads(raw_neg.decode("utf-8"))
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_neg["active_rule_alerts"]})
+
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {"time_model": "Không có thời gian"},
+                "replace_ontology": True,
+            },
+        )
+        st_notime, _, raw_notime = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_notime, 200)
+        d_notime = json.loads(raw_notime.decode("utf-8"))
+        self.assertIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_notime["active_rule_alerts"]})
+
         self.db.apply_outchat_command(
             conversation_id=conv_id,
             command_type="set_world_ontology",

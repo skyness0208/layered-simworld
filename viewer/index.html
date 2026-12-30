@@ -2153,6 +2153,42 @@
         },
       };
 
+      const _ONT_NEG_PREFIX_RE = /(?:^|[\s,;.(/:-])(?:không(?:\s+hề)?(?:\s+(?:có|tồn\s+tại|xảy\s+ra|bị|phải(?:\s+là)?|còn|mang(?:\s+tính)?|tuân\s+theo|thể))?(?:\s+(?:bất\s+kỳ|hiện\s+tượng|sự|tính|các))?|khong(?:\s+he)?(?:\s+(?:co|ton\s+tai|xay\s+ra|bi|phai(?:\s+la)?|con|mang(?:\s+tinh)?|tuan\s+theo|the))?|chưa(?:\s+(?:có|tồn\s+tại|bị))?|chua(?:\s+(?:co|ton\s+tai|bi))?|no(?:\s+longer)?|not(?:\s+a)?|without|never|non-existent|neither|lacks|free\s+of|(?:không(?:\s+hề)?\s+(?:có|tồn\s+tại|xảy\s+ra|phải|bị)|khong(?:\s+he)?\s+(?:co|ton\s+tai|phai|bi)|chưa\s+có|chua\s+co|no|without|never|neither)\s+(?:(?:dòng\s+)?thời\s+gian|(?:dong\s+)?thoi\s+gian|không\s+gian|khong\s+gian|nhân\s+quả|nhan\s+qua|bản\s+ngã|ban\s+nga|ký\s+ức|ky\s+uc|time|space|spatial|temporal|causal|causality|identity|memory|(?:[^\s,;.:()/\n]+\s+){1,4}(?:hay|hoặc|hoac|or|nor)))\s+$/i;
+      const _ONT_SPECIAL_RE = /\bnon[-\s_]|nonlinear|non_linear|branch|loop|retro|acausal|fragment|phi tuyến|phi tuyen|không tuyến tính|khong tuyen tinh|vòng lặp|vong lap|đảo ngược|dao nguoc|nghịch lý|phân nhánh|tập thể|đa chiều|nhiều chiều|4 chiều|phi euclid|phi thời gian|không có thời gian|không có không gian|no_time|no_space/gi;
+      const _ONT_KHONG_CO_TG_MOD_RE = /^\s+(?:đảo\s+ngược|dao\s+nguoc|vòng\s+lặp|vong\s+lap|lặp|lap|phân\s+nhánh|phan\s+nhanh|phi\s+tuyến|phi\s+tuyen|song\s+song|nhiều\s+chiều)/i;
+      const _ONT_KHONG_CO_KG_MOD_RE = /^\s+(?:phi\s+euclid|đa\s+chiều|da\s+chieu|nhiều\s+chiều|nhieu\s+chieu|4\s+chiều|5\s+chiều|phân\s+mảnh|phan\s+manh|phi\s+tuyến|phi\s+tuyen|non-euclidean|fractal|hyperbolic)/i;
+
+      function hasUnnegatedSpecialOntology(low) {
+        _ONT_SPECIAL_RE.lastIndex = 0;
+        let m;
+        while ((m = _ONT_SPECIAL_RE.exec(low)) !== null) {
+          const hit = m[0].toLowerCase();
+          if (hit === "không có thời gian") {
+            if (!_ONT_KHONG_CO_TG_MOD_RE.test(low.slice(m.index + hit.length, m.index + hit.length + 40))) {
+              return true;
+            }
+            continue;
+          }
+          if (hit === "không có không gian") {
+            if (!_ONT_KHONG_CO_KG_MOD_RE.test(low.slice(m.index + hit.length, m.index + hit.length + 40))) {
+              return true;
+            }
+            continue;
+          }
+          if (hit.startsWith("không ") || hit.startsWith("khong ") || hit.startsWith("no ") || hit.startsWith("no_")) {
+            return true;
+          }
+          const winStart = Math.max(0, m.index - 96);
+          const prefix = low.slice(winStart, m.index);
+          const negM = _ONT_NEG_PREFIX_RE.exec(prefix);
+          if (negM && (winStart === 0 || negM.index > 0 || !/[a-z0-9]/i.test(low[winStart - 1]))) {
+            continue;
+          }
+          return true;
+        }
+        return false;
+      }
+
       function interpretOntologyValue(rawVal, fallbackLabel) {
         if (rawVal === undefined || rawVal === null || rawVal === "") {
           return {
@@ -2171,7 +2207,7 @@
         if (typeof rawVal === "string") {
           const low = rawVal.trim().toLowerCase();
           if (ONTOLOGY_VALUE_MAP[low]) return ONTOLOGY_VALUE_MAP[low];
-          const isSpecial = /\bnon[-\s_]|nonlinear|non_linear|branch|loop|retro|acausal|fragment|phi tuyến|vòng lặp|đảo ngược|nghịch lý|phân nhánh|tập thể|đa chiều|4 chiều|phi euclid|phi thời gian|không có thời gian/i.test(low);
+          const isSpecial = hasUnnegatedSpecialOntology(low);
           return {
             label: /[^\x00-\x7F]|\s/.test(rawVal) ? rawVal : humanizeSlug(rawVal),
             desc: isSpecial ? "Cơ chế đặc thù do tầng Quản trị thiết lập riêng cho thế giới này." : "",
