@@ -8941,6 +8941,279 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertIn("LINEAR_TIME_MOVED_BACKWARD", {w["code"] for w in rt_back.get("warnings", [])})
 
+    def test_35_audit_v7_multiworld_fts_remote_dest_and_memory_integrity(self) -> None:
+        """Verify Audit V7 fixes: multi-world FTS5 scoping (V7-10/V7C-1b), remote destination
+        item relocation guard + everyday/supernatural anti-false-block (V7B-3a/3b), and
+        §10 confirmed/active memory integrity (V7-5/V7B-4/V7C-6).
+        """
+        # 1. Multi-world shared .db FTS5 isolation across rollback_to_revision, reset_world, and delete_entity
+        c_mw = "conv_v7_multiworld_fts"
+        imw = self.db.init_sim_session(
+            conversation_id=c_mw,
+            world_name="Alpha V7",
+            initial_entities=[{"entity_id": "e_alpha", "name": "Alpha", "location_ref": "hall"}],
+        )
+        r_a1 = self.db.commit_sim_turn(
+            conversation_id=c_mw,
+            expected_parent_revision=imw["active_head_revision_id"],
+            actor_entity_id="e_alpha",
+            memories=[
+                {
+                    "memory_id": "m_alpha_v7",
+                    "owner_entity_id": "e_alpha",
+                    "content": "Kho báu AlphaV7Unique",
+                    "source_basis": "direct_experience",
+                }
+            ],
+            events=[
+                {
+                    "event_id": "ev_alpha_v7",
+                    "summary": "Sự kiện AlphaV7Event",
+                    "location_ref": "hall",
+                    "actor_entity_ids": ["e_alpha"],
+                }
+            ],
+        )
+        # Inject sibling world into the same SQLite DB file
+        with self.db._open_db(c_mw, must_exist=True) as conn_mw:
+            now_mw = "2027-01-02T12:00:00Z"
+            conn_mw.execute(
+                "INSERT INTO worlds (world_id, conversation_id, name, description, ontology_schema_json, active_head_revision_id, active_branch_id, snapshot_interval, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, 'main', 5, '{}', ?, ?)",
+                ("world_beta_v7", "conv_beta_v7", "Beta V7", "Sibling world", "{}", now_mw, now_mw),
+            )
+            conn_mw.execute(
+                "INSERT INTO revisions (revision_id, world_id, parent_revision_id, branch_id, seq_no, status, turn_kind, summary, payload_json, snapshot_json, created_at) VALUES ('rev_beta_v7_0', 'world_beta_v7', NULL, 'main', 100, 'active', 'outchat', 'Init Beta', '{}', NULL, ?)",
+                (now_mw,),
+            )
+            conn_mw.execute("UPDATE worlds SET active_head_revision_id = 'rev_beta_v7_0' WHERE world_id = 'world_beta_v7'")
+            conn_mw.execute(
+                "INSERT INTO user_session_state (session_id, world_id, mode, session_meta_json, updated_at_revision, updated_at) VALUES ('world_beta_v7', 'world_beta_v7', 'observer', '{}', 'rev_beta_v7_0', ?)",
+                (now_mw,),
+            )
+            conn_mw.execute(
+                "INSERT INTO entities (entity_id, world_id, name, entity_kind, status, location_ref, state_json, created_at_revision, updated_at_revision, created_at, updated_at) VALUES ('e_beta_v7', 'world_beta_v7', 'Beta', 'character', 'active', 'port', '{}', 'rev_beta_v7_0', 'rev_beta_v7_0', ?, ?)",
+                (now_mw, now_mw),
+            )
+            conn_mw.execute(
+                "INSERT INTO memories_and_knowledge (memory_id, world_id, owner_entity_id, record_type, content, epistemic_status, source_basis, tags_json, created_at_revision, visibility_status, paradox_visible_to_json, created_at, updated_at) VALUES ('m_beta_v7', 'world_beta_v7', 'e_beta_v7', 'memory', 'Bí mật BetaV7Unique', 'confirmed', 'direct_experience', '[]', 'rev_beta_v7_0', 'active', '[]', ?, ?)",
+                (now_mw, now_mw),
+            )
+            conn_mw.execute(
+                "INSERT INTO memories_fts (memory_id, owner_entity_id, record_type, content, source_basis, tags_text) VALUES ('m_beta_v7', 'e_beta_v7', 'memory', 'Bí mật BetaV7Unique', 'direct_experience', '')"
+            )
+            conn_mw.execute(
+                "INSERT INTO sim_events (event_id, world_id, revision_id, event_type, summary, details_json, actor_entity_ids_json, location_ref, cause_source, created_at) VALUES ('ev_beta_v7', 'world_beta_v7', 'rev_beta_v7_0', 'action', 'Sự kiện BetaV7Event', '{}', '[\"e_beta_v7\"]', 'port', 'sim_action', ?)",
+                (now_mw,),
+            )
+            conn_mw.execute(
+                "INSERT INTO events_fts (event_id, revision_id, cause_source, summary, details_text, location_ref) VALUES ('ev_beta_v7', 'rev_beta_v7_0', 'sim_action', 'Sự kiện BetaV7Event', '{}', 'port')"
+            )
+            conn_mw.commit()
+
+        self.assertTrue(r_a1["revision_id"])
+        # Rollback Alpha -> Beta FTS5 MUST remain intact!
+        self.db.rollback_to_revision(
+            conversation_id=c_mw,
+            target_revision_id=imw["active_head_revision_id"],
+            reason="Tua ngược Alpha",
+        )
+        with self.db._open_db(c_mw, must_exist=True) as conn_chk1:
+            self.assertEqual(conn_chk1.execute("SELECT COUNT(*) FROM memories_fts WHERE memory_id = 'm_beta_v7'").fetchone()[0], 1)
+            self.assertEqual(conn_chk1.execute("SELECT COUNT(*) FROM events_fts WHERE event_id = 'ev_beta_v7'").fetchone()[0], 1)
+            self.assertEqual(conn_chk1.execute("SELECT COUNT(*) FROM memories_fts WHERE memory_id = 'm_alpha_v7'").fetchone()[0], 0)
+        # Delete Alpha entity & Reset Alpha -> Beta FTS5 MUST STILL remain intact!
+        self.db.apply_outchat_command(
+            conversation_id=c_mw,
+            command_type="delete_entity",
+            payload={"entity_id": "e_alpha"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c_mw,
+            command_type="reset_world",
+            payload={"confirm": True, "world_name": "Alpha Reset"},
+        )
+        with self.db._open_db(c_mw, must_exist=True) as conn_chk2:
+            self.assertEqual(conn_chk2.execute("SELECT COUNT(*) FROM memories_fts WHERE memory_id = 'm_beta_v7'").fetchone()[0], 1)
+            self.assertEqual(conn_chk2.execute("SELECT COUNT(*) FROM events_fts WHERE event_id = 'ev_beta_v7'").fetchone()[0], 1)
+
+        # 2. Remote destination relocation guard (V7B-3a/3b) + everyday/supernatural anti-false-block
+        c_it = "conv_v7_remote_dest"
+        iit = self.db.init_sim_session(
+            conversation_id=c_it,
+            world_name="V7 Remote Dest",
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "hall"},
+                {"entity_id": "e_c", "name": "Người Đưa Thư", "location_ref": "hall"},
+            ],
+            initial_items=[
+                {"item_id": "i_bomb", "name": "Quả Bom", "owner_or_holder": "e_a", "quantity": 1},
+                {"item_id": "i_bag", "name": "Túi Vải", "owner_or_holder": "e_a", "quantity": 1},
+            ],
+        )
+        h_it = iit["active_head_revision_id"]
+        # Attack A: Store held item straight into remote room 'vault' from 'hall' without moving/access_basis -> BLOCKED!
+        with self.assertRaises(InvalidItemError) as cm_store:
+            self.db.commit_sim_turn(
+                conversation_id=c_it,
+                expected_parent_revision=h_it,
+                actor_entity_id="e_a",
+                item_updates=[{"item_id": "i_bomb", "location_ref": "vault"}],
+            )
+        self.assertEqual(cm_store.exception.details.get("reason"), "remote_relocation_without_access_basis")
+        # Attack B: Drop held item straight onto remote room 'vault' floor without moving/access_basis -> BLOCKED!
+        with self.assertRaises(InvalidItemError) as cm_drop:
+            self.db.commit_sim_turn(
+                conversation_id=c_it,
+                expected_parent_revision=h_it,
+                actor_entity_id="e_a",
+                item_updates=[{"item_id": "i_bag", "owner_or_holder": None, "location_ref": "vault"}],
+            )
+        self.assertEqual(cm_drop.exception.details.get("reason"), "remote_relocation_without_access_basis")
+        # Attack C: Walk hall -> vault, try to drop into unvisited 3rd room 'basement' -> BLOCKED!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c_it,
+                expected_parent_revision=h_it,
+                actor_entity_id="e_a",
+                entity_updates=[{"entity_id": "e_a", "location_ref": "vault"}],
+                item_updates=[{"item_id": "i_bag", "owner_or_holder": None, "location_ref": "basement"}],
+            )
+        # Valid Everyday 1: Drop i_bag at 'hall' THEN walk to 'vault' in same turn -> SUCCEEDS!
+        r_it1 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=h_it,
+            actor_entity_id="e_a",
+            entity_updates=[{"entity_id": "e_a", "location_ref": "vault"}],
+            item_updates=[{"item_id": "i_bag", "owner_or_holder": None, "location_ref": "hall"}],
+        )
+        h_it = r_it1["revision_id"]
+        # Valid Everyday 2: Walk vault -> study THEN store i_bomb at 'study' in same turn -> SUCCEEDS!
+        r_it2 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=h_it,
+            actor_entity_id="e_a",
+            entity_updates=[{"entity_id": "e_a", "location_ref": "study"}],
+            item_updates=[{"item_id": "i_bomb", "location_ref": "study"}],
+        )
+        h_it = r_it2["revision_id"]
+        # Valid Supernatural: Teleport i_bomb from 'study' to 'vault' WITH access_basis -> SUCCEEDS!
+        r_it3 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=h_it,
+            actor_entity_id="e_a",
+            item_updates=[{"item_id": "i_bomb", "location_ref": "vault", "access_basis": "Thuấn di không gian gửi vào hầm"}],
+        )
+        h_it = r_it3["revision_id"]
+        # Valid Courier: e_c carries loose i_bag from 'hall' to 'vault' while e_a stays at 'study' -> SUCCEEDS!
+        r_it4 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=h_it,
+            actor_entity_id="e_a",
+            entity_updates=[{"entity_id": "e_c", "location_ref": "vault"}],
+            item_updates=[{"item_id": "i_bag", "location_ref": "vault"}],
+        )
+        h_it = r_it4["revision_id"]
+        # Valid Environmental Event: flood at 'vault' washes i_bag to 'river' while e_a stays at 'study' -> SUCCEEDS!
+        r_it5 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=h_it,
+            actor_entity_id="e_a",
+            events=[{"summary": "Nước lũ tràn hầm cuốn trôi túi vải ra sông", "location_ref": "vault", "cause_source": "world_law"}],
+            item_updates=[{"item_id": "i_bag", "location_ref": "river"}],
+        )
+        self.assertTrue(r_it5["revision_id"])
+
+        # 3. §10 Confirmed / active memory integrity (V7-5, V7B-4, V7C-6) + anti-false-block
+        c_mem = "conv_v7_mem_integrity"
+        imem = self.db.init_sim_session(
+            conversation_id=c_mem,
+            world_name="V7 Memory Integrity",
+            initial_entities=[{"entity_id": "e_a", "name": "An", "location_ref": "hall"}],
+        )
+        rm1 = self.db.commit_sim_turn(
+            conversation_id=c_mem,
+            expected_parent_revision=imem["active_head_revision_id"],
+            actor_entity_id="e_a",
+            memories=[
+                {
+                    "memory_id": "m_conf_v7",
+                    "owner_entity_id": "e_a",
+                    "record_type": "memory",
+                    "epistemic_status": "confirmed",
+                    "content": "An tận mắt thấy mật thư trong két sắt",
+                    "source_basis": "direct_experience",
+                },
+                {
+                    "memory_id": "m_unv_v7",
+                    "owner_entity_id": "e_a",
+                    "record_type": "memory",
+                    "epistemic_status": "unverified",
+                    "content": "An nghe loáng thoáng tiếng bước chân",
+                    "source_basis": "partial_overhearing",
+                },
+            ],
+        )
+        h_mem = rm1["revision_id"]
+        # Attack A: Silent erase of active memory without alteration_reason -> BLOCKED!
+        with self.assertRaises(ValidationError) as cm_er:
+            self.db.commit_sim_turn(
+                conversation_id=c_mem,
+                expected_parent_revision=h_mem,
+                actor_entity_id="e_a",
+                memory_updates=[{"memory_id": "m_conf_v7", "erased": True}],
+            )
+        self.assertEqual(cm_er.exception.details.get("reason"), "erase_memory_without_alteration_reason")
+        # Attack B: Silent downgrade confirmed -> unverified without alteration_reason -> BLOCKED!
+        with self.assertRaises(ValidationError) as cm_dg:
+            self.db.commit_sim_turn(
+                conversation_id=c_mem,
+                expected_parent_revision=h_mem,
+                actor_entity_id="e_a",
+                memory_updates=[{"memory_id": "m_conf_v7", "epistemic_status": "unverified"}],
+            )
+        self.assertEqual(cm_dg.exception.details.get("reason"), "downgrade_confirmed_memory_without_alteration_reason")
+        # Soft warning (NO false-block!): updating content of confirmed memory without alteration_reason
+        rm_warn = self.db.commit_sim_turn(
+            conversation_id=c_mem,
+            expected_parent_revision=h_mem,
+            actor_entity_id="e_a",
+            memory_updates=[{"memory_id": "m_conf_v7", "content": "An tận mắt thấy mật thư dấu sáp đỏ trong két sắt"}],
+        )
+        self.assertIn(
+            "CONFIRMED_MEMORY_CONTENT_MODIFIED_WITHOUT_REASON",
+            {w["code"] for w in rm_warn.get("warnings", [])},
+        )
+        h_mem = rm_warn["revision_id"]
+        # Completely silent & valid: tags-only update, promoting unverified -> confirmed, and erasing/downgrading WITH alteration_reason!
+        rm_ok = self.db.commit_sim_turn(
+            conversation_id=c_mem,
+            expected_parent_revision=h_mem,
+            actor_entity_id="e_a",
+            memory_updates=[
+                {"memory_id": "m_conf_v7", "tags": ["clue"]},
+                {"memory_id": "m_unv_v7", "epistemic_status": "confirmed", "source_basis": "direct_experience"},
+            ],
+        )
+        self.assertNotIn("CONFIRMED_MEMORY_CONTENT_MODIFIED_WITHOUT_REASON", {w["code"] for w in rm_ok.get("warnings", [])})
+        rm_legit = self.db.commit_sim_turn(
+            conversation_id=c_mem,
+            expected_parent_revision=rm_ok["revision_id"],
+            actor_entity_id="e_a",
+            memory_updates=[
+                {
+                    "memory_id": "m_conf_v7",
+                    "epistemic_status": "refuted",
+                    "alteration_reason": "Phát hiện mật thư là bản giả do ảo thuật tạo ra",
+                },
+                {
+                    "memory_id": "m_unv_v7",
+                    "erased": True,
+                    "alteration_reason": "Dính bùa xóa trí nhớ của kẻ lạ mặt",
+                },
+            ],
+        )
+        self.assertTrue(rm_legit["revision_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

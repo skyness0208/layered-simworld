@@ -2132,7 +2132,18 @@ class SimEngineDB:
         ).fetchone()
         floor_seq = _get_reset_floor_seq(dict(w_row)) if w_row is not None else 0
 
-        conn.execute("DELETE FROM memories_fts;")
+        conn.execute(
+            """
+            DELETE FROM memories_fts
+            WHERE memory_id IN (
+                SELECT memory_id FROM memories_and_knowledge WHERE world_id = ?
+            )
+            OR memory_id NOT IN (
+                SELECT memory_id FROM memories_and_knowledge
+            )
+            """,
+            (world_id,),
+        )
         active_memories = conn.execute(
             """
             SELECT m.memory_id, m.owner_entity_id, m.record_type, m.content, m.source_basis, m.tags_json
@@ -2167,7 +2178,18 @@ class SimEngineDB:
                 ),
             )
 
-        conn.execute("DELETE FROM events_fts;")
+        conn.execute(
+            """
+            DELETE FROM events_fts
+            WHERE event_id IN (
+                SELECT event_id FROM sim_events WHERE world_id = ?
+            )
+            OR event_id NOT IN (
+                SELECT event_id FROM sim_events
+            )
+            """,
+            (world_id,),
+        )
         active_events = conn.execute(
             """
             SELECT e.event_id, e.revision_id, e.cause_source, e.summary, e.details_json, e.location_ref
@@ -2275,10 +2297,16 @@ class SimEngineDB:
             """,
             (revision_id, now, world_id, entity_id),
         )
-        # 2. Remove the deleted entity's own memories from active FTS search
+        # 2. Remove the deleted entity's own memories from active FTS search (scoped to world_id)
         conn.execute(
-            "DELETE FROM memories_fts WHERE owner_entity_id = ?",
-            (entity_id,),
+            """
+            DELETE FROM memories_fts
+            WHERE owner_entity_id = ?
+              AND memory_id IN (
+                  SELECT memory_id FROM memories_and_knowledge WHERE world_id = ?
+              )
+            """,
+            (entity_id, world_id),
         )
         # 3. Detach session if the deleted entity was the currently possessed host
         erased_t4_ids: list[str] = []
@@ -3975,25 +4003,24 @@ class SimEngineDB:
                     },
                 )
 
-            # 2) Remote teleportation via location_ref change — including clearing location_ref=''
-            #    on a remotely stored item to pull it into the holder's pocket!
+            # 2) Remote teleportation via location_ref change — both pulling an item from a remote
+            #    source room (including clearing location_ref='' on a remotely stored item) AND
+            #    pushing/dropping/storing an item straight into a remote destination room nobody reached!
             effective_target_loc = explicit_loc_str
             if explicit_loc_supplied and not effective_target_loc and effective_holder_row is not None:
                 effective_target_loc = str(effective_holder_row["location_ref"] or "").strip()
             if (
                 explicit_loc_supplied
                 and effective_target_loc
+                and item_loc_now
                 and _norm_loc(effective_target_loc) != _norm_loc(item_loc_now)
-                and actor_distinct_known
-                and not actor_coloc_before
-                and not actor_coloc_now
-                and not old_holder_acted_colocated
             ):
-                # Allow naturally if ANY living entity moved from item_loc_before -> effective_target_loc this turn (courier/holder carried it)
+                target_norm = _norm_loc(effective_target_loc)
+                il_now_n_r = _norm_loc(item_loc_now)
+                il_bef_n_r = _norm_loc(item_loc_before)
+                src_norms_r = {n for n in (il_bef_n_r, il_now_n_r) if n}
                 carrier_moved = False
-                if before_entity_locs and item_loc_before:
-                    ilb_norm = _norm_loc(item_loc_before)
-                    et_norm = _norm_loc(effective_target_loc)
+                if before_entity_locs and src_norms_r:
                     cur_ent_rows = conn.execute(
                         "SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
                         (world_id,),
@@ -4001,33 +4028,99 @@ class SimEngineDB:
                     for cer in cur_ent_rows:
                         ceid = str(cer["entity_id"])
                         if (
-                            _norm_loc(before_entity_locs.get(ceid, "")) == ilb_norm
-                            and _norm_loc(cer["location_ref"]) == et_norm
+                            _norm_loc(before_entity_locs.get(ceid, "")) in src_norms_r
+                            and _norm_loc(cer["location_ref"]) == target_norm
                         ):
                             carrier_moved = True
                             break
-                if not carrier_moved and (
-                    _norm_loc(effective_target_loc) == _norm_loc(act_loc_now)
-                    or not old_holder_str
-                    or old_holder_str == act_id
-                    or old_holder_row is not None
-                ):
-                    raise InvalidItemError(
-                        f"Cannot relocate remote item '{item_id}' ({cur['name']}) from '{item_loc_now}' "
-                        f"to '{effective_target_loc}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat "
-                        "without 'access_basis' explaining the remote transport/telekinesis mechanism "
-                        "(or moving a carrier from that location).",
-                        details={
-                            "item_id": item_id,
-                            "name": cur["name"],
-                            "item_location_ref": item_loc_now,
-                            "requested_location_ref": effective_target_loc,
-                            "actor_entity_id": act_id,
-                            "actor_location_ref": act_loc_now,
-                            "reason": "remote_relocation_without_access_basis",
-                            "rulebook_ref": "luat_nen_goc.txt#L349-L375",
-                        },
+                has_matching_env_reloc = bool(
+                    has_public_env_event
+                    or (
+                        env_event_locs
+                        and (
+                            target_norm in env_event_locs
+                            or (il_now_n_r and il_now_n_r in env_event_locs)
+                            or (il_bef_n_r and il_bef_n_r in env_event_locs)
+                        )
                     )
+                )
+                if (
+                    actor_distinct_known
+                    and not actor_coloc_before
+                    and not actor_coloc_now
+                    and not old_holder_acted_colocated
+                ):
+                    env_reloc_safe = bool(
+                        has_matching_env_reloc
+                        and not holder_changed
+                        and target_norm != _norm_loc(act_loc_now)
+                    )
+                    if not carrier_moved and not env_reloc_safe and (
+                        target_norm == _norm_loc(act_loc_now)
+                        or not old_holder_str
+                        or old_holder_str == act_id
+                        or old_holder_row is not None
+                    ):
+                        raise InvalidItemError(
+                            f"Cannot relocate remote item '{item_id}' ({cur['name']}) from '{item_loc_now}' "
+                            f"to '{effective_target_loc}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat "
+                            "without 'access_basis' explaining the remote transport/telekinesis mechanism "
+                            "(or moving a carrier from that location).",
+                            details={
+                                "item_id": item_id,
+                                "name": cur["name"],
+                                "item_location_ref": item_loc_now,
+                                "requested_location_ref": effective_target_loc,
+                                "actor_entity_id": act_id,
+                                "actor_location_ref": act_loc_now,
+                                "reason": "remote_relocation_without_access_basis",
+                                "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                            },
+                        )
+                elif bool(act_loc_now or act_loc_before):
+                    actor_reached_target = bool(
+                        (act_loc_now and _norm_loc(act_loc_now) == target_norm)
+                        or (act_loc_before and _norm_loc(act_loc_before) == target_norm)
+                    )
+                    old_holder_reached_target = bool(
+                        old_holder_acted_colocated
+                        and (
+                            (old_holder_loc_now and _norm_loc(old_holder_loc_now) == target_norm)
+                            or (old_holder_loc_before and _norm_loc(old_holder_loc_before) == target_norm)
+                        )
+                    )
+                    new_holder_reached_target = False
+                    if holder_changed and req_holder_row is not None:
+                        nh_id_r = str(new_holder).strip()
+                        nh_now_r = str(req_holder_row["location_ref"] or "").strip()
+                        nh_bef_r = (before_entity_locs or {}).get(nh_id_r, "")
+                        new_holder_reached_target = bool(
+                            (nh_now_r and _norm_loc(nh_now_r) == target_norm)
+                            or (nh_bef_r and _norm_loc(nh_bef_r) == target_norm)
+                        )
+                    if (
+                        not actor_reached_target
+                        and not old_holder_reached_target
+                        and not new_holder_reached_target
+                        and not carrier_moved
+                        and not has_matching_env_reloc
+                    ):
+                        raise InvalidItemError(
+                            f"Cannot drop, store, or relocate item '{item_id}' ({cur['name']}) from '{item_loc_now}' "
+                            f"to remote destination '{effective_target_loc}' while actor '{act_id}' is at '{act_loc_now}' "
+                            "in Sim-chat without 'access_basis' explaining the remote transport/throwing/spatial "
+                            "mechanism (or moving the actor/carrier to the destination).",
+                            details={
+                                "item_id": item_id,
+                                "name": cur["name"],
+                                "item_location_ref": item_loc_now,
+                                "requested_location_ref": effective_target_loc,
+                                "actor_entity_id": act_id,
+                                "actor_location_ref": act_loc_now,
+                                "reason": "remote_relocation_without_access_basis",
+                                "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                            },
+                        )
 
             # 3) Remote physical alteration (breaking, depleting, draining quantity, mutating properties)
             #    of an item located in a different room without access_basis or a colocated actor in events!
@@ -4592,6 +4685,7 @@ class SimEngineDB:
         allow_system_visibility: bool = True,
         turn_permission_id: str | None = None,
         turn_actor_entity_id: str | None = None,
+        warnings_out: list[dict[str, Any]] | None = None,
     ) -> str:
         _validate_dict_keys(data, MEMORY_UPDATE_KEYS, context=context)
         memory_id = data.get("memory_id")
@@ -4919,6 +5013,62 @@ class SimEngineDB:
                                 "owner_entity_id": cur["owner_entity_id"],
                                 "rulebook_ref": "luat_nen_goc.txt#L178-L212",
                             },
+                        )
+                elif not _is_erased_memory(cur_tags):
+                    # 5) §10 (L291) confirmed/active memory integrity in Sim-chat:
+                    #    Confirmed knowledge cannot silently vanish or be downgraded without
+                    #    an explicit forgetting, contradiction, or memory-alteration mechanism.
+                    if data.get("erased") is True and not alteration_reason:
+                        raise ValidationError(
+                            f"Rejected: Erasing active memory '{memory_id}' in Sim-chat requires passing "
+                            "'alteration_reason' explaining the in-world forgetting, memory-wipe, or "
+                            "cognitive-alteration mechanism (§10). Do NOT silently drop active memories.",
+                            details={
+                                "memory_id": memory_id,
+                                "owner_entity_id": cur["owner_entity_id"],
+                                "reason": "erase_memory_without_alteration_reason",
+                                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
+                            },
+                        )
+                    if (
+                        cur["epistemic_status"] == "confirmed"
+                        and epistemic_status != "confirmed"
+                        and not alteration_reason
+                    ):
+                        raise ValidationError(
+                            f"Rejected: Downgrading confirmed memory '{memory_id}' to '{epistemic_status}' "
+                            "in Sim-chat requires passing 'alteration_reason' explaining the contradicting "
+                            "evidence, illusion reveal, or memory-alteration mechanism (§10).",
+                            details={
+                                "memory_id": memory_id,
+                                "owner_entity_id": cur["owner_entity_id"],
+                                "previous_epistemic_status": cur["epistemic_status"],
+                                "requested_epistemic_status": epistemic_status,
+                                "reason": "downgrade_confirmed_memory_without_alteration_reason",
+                                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
+                            },
+                        )
+                    if (
+                        warnings_out is not None
+                        and cur["epistemic_status"] == "confirmed"
+                        and "content" in data
+                        and content.strip() != str(cur["content"] or "").strip()
+                        and not alteration_reason
+                        and data.get("erased") is not True
+                    ):
+                        warnings_out.append(
+                            {
+                                "code": "CONFIRMED_MEMORY_CONTENT_MODIFIED_WITHOUT_REASON",
+                                "memory_id": memory_id,
+                                "owner_entity_id": cur["owner_entity_id"],
+                                "message": (
+                                    f"Confirmed memory '{memory_id}' content was updated in Sim-chat without "
+                                    "'alteration_reason'. Per §10 (L291), clarifying/appending detail is fine, "
+                                    "but if this alters or contradicts established knowledge, pass "
+                                    "'alteration_reason' explaining the in-world mechanism."
+                                ),
+                                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
+                            }
                         )
 
         conn.execute(
@@ -7402,6 +7552,7 @@ class SimEngineDB:
                         allow_system_visibility=False,
                         turn_permission_id=permission_id,
                         turn_actor_entity_id=actor_entity_id,
+                        warnings_out=turn_warnings,
                     )
                     for mu in memory_edit_list
                 ]
