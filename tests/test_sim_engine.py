@@ -8583,6 +8583,238 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertEqual(px_t1_sr, {"m_t1_inw_px"})
         self.assertEqual(px_t1_vw, {"m_t1_inw_px"})
 
+    def test_33_audit_v5_same_turn_item_phases_t4_paradox_and_domain_guards(self) -> None:
+        """Verify Audit V5 fixes: 3-phase single-turn item ordering (A1/A2/V5B-1/A10),
+        T4-erased memory preservation across rollback paradox grants (C1), untagged locked rule
+        narrow-domain guard (E1c), and child parent_identity_id cleanup on delete_entity (B3).
+        """
+        from viewer.server import load_world_snapshot
+
+        # 1. A1 / A2 / V5B-1 / A10: Single-turn natural item phases (both setup->use AND use->consequence!)
+        c_it = "conv_v5_item_phases"
+        init_it = self.db.init_sim_session(
+            conversation_id=c_it,
+            world_name="V5 Item Phases",
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "hall"},
+                {"entity_id": "e_b", "name": "Bình", "location_ref": "hall"},
+            ],
+            initial_items=[
+                {"item_id": "i_broken", "name": "Kiếm Gãy", "owner_or_holder": "e_a", "operational_state": "broken", "quantity": 1},
+                {"item_id": "i_mana", "name": "Bình Mana", "owner_or_holder": "e_a", "quantity": 1},
+            ],
+        )
+        hi = init_it["active_head_revision_id"]
+
+        # A1: Craft brand-new potion AND drink it in SAME turn
+        r1 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=hi,
+            actor_entity_id="e_a",
+            item_updates=[
+                {
+                    "item_id": "i_fresh",
+                    "name": "Linh Đan Tức Thời",
+                    "owner_or_holder": "e_a",
+                    "quantity": 1,
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Ngưng tụ linh đan rồi uống luôn",
+                }
+            ],
+            item_usages=[{"item_id": "i_fresh", "consume_quantity": 1}],
+        )
+        hi = r1["revision_id"]
+        ctx_it = self.db.load_turn_context(conversation_id=c_it)
+        fresh = next(x for x in ctx_it["items_and_resources"] if x["item_id"] == "i_fresh")
+        self.assertEqual(fresh["quantity"], 0.0)
+        self.assertEqual(fresh["operational_state"], "depleted")
+
+        # A2: Repair broken sword AND swing it in SAME turn
+        r2 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=hi,
+            actor_entity_id="e_a",
+            item_updates=[
+                {
+                    "item_id": "i_broken",
+                    "operational_state": "operational",
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Thuật nối kiếm tức thời",
+                }
+            ],
+            item_usages=[{"item_id": "i_broken", "consume_quantity": 0}],
+        )
+        hi = r2["revision_id"]
+
+        # V5B-1: Refill mana 1 -> 3 AND consume 2 in SAME turn
+        r3 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=hi,
+            actor_entity_id="e_a",
+            item_updates=[
+                {
+                    "item_id": "i_mana",
+                    "quantity": 3,
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Nạp thêm 2 đơn vị linh khí",
+                }
+            ],
+            item_usages=[{"item_id": "i_mana", "consume_quantity": 2}],
+        )
+        hi = r3["revision_id"]
+        mana_after = next(
+            x for x in self.db.load_turn_context(conversation_id=c_it)["items_and_resources"] if x["item_id"] == "i_mana"
+        )
+        self.assertEqual(mana_after["quantity"], 1.0)
+
+        # A10: Reverse direction — swing operational sword AND break it in SAME turn (Phase 2 -> Phase 3)
+        r4 = self.db.commit_sim_turn(
+            conversation_id=c_it,
+            expected_parent_revision=hi,
+            actor_entity_id="e_a",
+            item_usages=[{"item_id": "i_broken", "consume_quantity": 0}],
+            item_updates=[{"item_id": "i_broken", "operational_state": "broken"}],
+        )
+        hi = r4["revision_id"]
+        brk_after = next(
+            x for x in self.db.load_turn_context(conversation_id=c_it)["items_and_resources"] if x["item_id"] == "i_broken"
+        )
+        self.assertEqual(brk_after["operational_state"], "broken")
+
+        # 2. C1: Rollback paradox_grants NEVER resurrects T4-erased or __erased__ memories & emits zero ghost T4 alerts
+        c_px = "conv_v5_t4_paradox"
+        init_px = self.db.init_sim_session(
+            conversation_id=c_px,
+            world_name="V5 T4 Paradox",
+            initial_entities=[{"entity_id": "e_a", "name": "An", "location_ref": "hall"}],
+        )
+        rev0 = init_px["active_head_revision_id"]
+        rt1 = self.db.commit_sim_turn(
+            conversation_id=c_px,
+            expected_parent_revision=rev0,
+            actor_entity_id="e_a",
+            memories=[
+                {"memory_id": "m_live_v5", "owner_entity_id": "e_a", "content": "Ký ức sống nhánh 1", "source_basis": "direct_experience"},
+                {"memory_id": "m_erased_v5", "owner_entity_id": "e_a", "content": "Ký ức bị tẩy nhánh 1", "source_basis": "direct_experience"},
+            ],
+        )
+        rt2 = self.db.commit_sim_turn(
+            conversation_id=c_px,
+            expected_parent_revision=rt1["revision_id"],
+            actor_entity_id="e_a",
+            memory_updates=[{"memory_id": "m_erased_v5", "erased": True, "alteration_reason": "Bị tẩy não"}],
+        )
+        rt3 = self.db.apply_outchat_command(
+            conversation_id=c_px, command_type="start_possession",
+            payload={"host_entity_id": "e_a", "possession_mode": "T4"}, expected_parent_revision=rt2["revision_id"],
+        )
+        rt4 = self.db.commit_sim_turn(
+            conversation_id=c_px,
+            expected_parent_revision=rt3["revision_id"],
+            actor_entity_id="e_a",
+            memories=[{"memory_id": "m_t4_erased_v5", "owner_entity_id": "e_a", "content": "Trong cửa sổ T4", "source_basis": "direct_experience"}],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c_px, command_type="detach_possession",
+            payload={"return_mode": "observer"}, expected_parent_revision=rt4["revision_id"],
+        )
+        self.db.rollback_to_revision(
+            conversation_id=c_px,
+            target_revision_id=rev0,
+            reason="Tua ngược kiểm tra T4-erased không hồi sinh",
+            paradox_grants=[{"entity_id": "e_a", "scope": "own_memories"}],
+        )
+        ctx_px = self.db.load_turn_context(conversation_id=c_px, active_entity_ids=["e_a"])
+        px_ids = {m["memory_id"] for m in ctx_px["paradox_memories_by_entity"].get("e_a", [])}
+        self.assertEqual(px_ids, {"m_live_v5"})
+        self.assertNotIn("T4_DETACH_MEMORY_GAP", {a["code"] for a in ctx_px.get("rule_alerts") or []})
+        vw_px = load_world_snapshot(self.worlds_dir, c_px)
+        self.assertNotIn("T4_DETACH_MEMORY_GAP", {a["code"] for a in vw_px.get("active_rule_alerts") or []})
+
+        # 3. E1c: Narrow domain_scope + generic target_scope='world_rules' cannot spoof domain onto untagged locked rule
+        c_dm = "conv_v5_untagged_domain"
+        init_dm = self.db.init_sim_session(
+            conversation_id=c_dm,
+            world_name="V5 Domain Guard",
+            initial_entities=[
+                {"entity_id": "e_m", "name": "Pháp Sư", "location_ref": "tower"},
+                {"entity_id": "e_p", "name": "Cha", "location_ref": "tower"},
+                {"entity_id": "e_ch", "name": "Con", "parent_identity_id": "e_p", "location_ref": "tower"},
+            ],
+            initial_rules=[
+                {
+                    "rule_id": "r_untagged",
+                    "rule_key": "core_untagged_law",
+                    "title": "Luật Nền Tổng Quát",
+                    "content": "Không ai hồi sinh người đã tan biến.",
+                    "scope": {"origin": "locked_outchat"},
+                }
+            ],
+        )
+        r_p_narrow = self.db.apply_outchat_command(
+            conversation_id=c_dm,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_phys_gen",
+                "holder_entity_id": "e_m",
+                "target_scope": "world_rules",
+                "domain_scope": "physics",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=init_dm["active_head_revision_id"],
+        )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_dm,
+                expected_parent_revision=r_p_narrow["revision_id"],
+                actor_entity_id="e_m",
+                permission_id="p_phys_gen",
+                rule_updates=[{"rule_id": "r_untagged", "domain": "physics", "content": "Hồi sinh tự do"}],
+            )
+        # Explicit target_scope naming the exact rule STILL succeeds (zero false-block!)
+        r_p_exact = self.db.apply_outchat_command(
+            conversation_id=c_dm,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_phys_exact",
+                "holder_entity_id": "e_m",
+                "target_scope": "rule:core_untagged_law",
+                "domain_scope": "physics",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=r_p_narrow["revision_id"],
+        )
+        r_ok_exact = self.db.commit_sim_turn(
+            conversation_id=c_dm,
+            expected_parent_revision=r_p_exact["revision_id"],
+            actor_entity_id="e_m",
+            permission_id="p_phys_exact",
+            rule_updates=[{"rule_id": "r_untagged", "domain": "physics", "content": "Cho phép ngoại lệ vật lý"}],
+        )
+
+        # 4. B3: Deleting parent entity clears dangling parent_identity_id on child & rollback restores it cleanly
+        r_del_p = self.db.apply_outchat_command(
+            conversation_id=c_dm,
+            command_type="delete_entity",
+            payload={"entity_id": "e_p"},
+            expected_parent_revision=r_ok_exact["revision_id"],
+        )
+        child_after = next(
+            e for e in self.db.load_turn_context(conversation_id=c_dm)["entities"] if e["entity_id"] == "e_ch"
+        )
+        self.assertIsNone(child_after["parent_identity_id"])
+        self.assertTrue(self.db.check_world_health(conversation_id=c_dm)["healthy"])
+        self.db.rollback_to_revision(
+            conversation_id=c_dm,
+            target_revision_id=r_ok_exact["revision_id"],
+            reason="Khôi phục thực thể cha và liên kết phân thân",
+        )
+        child_restored = next(
+            e for e in self.db.load_turn_context(conversation_id=c_dm)["entities"] if e["entity_id"] == "e_ch"
+        )
+        self.assertEqual(child_restored["parent_identity_id"], "e_p")
+        self.assertTrue(r_del_p["revision_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

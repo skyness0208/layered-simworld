@@ -791,6 +791,7 @@ def _build_rule_alerts(
     for mem in all_memories:
         if (
             mem["visibility_status"] == "erased_by_T4_detach"
+            and mem.get("revision_status") == "active"
             and mem["owner_entity_id"] in active_ent_ids
         ):
             eid = mem["owner_entity_id"]

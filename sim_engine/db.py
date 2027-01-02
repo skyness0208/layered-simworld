@@ -2256,6 +2256,15 @@ class SimEngineDB:
             """,
             (last_loc, revision_id, now, world_id, entity_id),
         )
+        # 0b. Clear dangling parent_identity_id references on child entities pointing to this deleted entity
+        conn.execute(
+            """
+            UPDATE entities
+            SET parent_identity_id = NULL, updated_at_revision = ?, updated_at = ?
+            WHERE world_id = ? AND parent_identity_id = ?
+            """,
+            (revision_id, now, world_id, entity_id),
+        )
         # 1. Revoke active permissions held by the deleted entity
         conn.execute(
             """
@@ -5786,9 +5795,14 @@ class SimEngineDB:
             wildcard_targets = {"*", "all", "global", "world_rules", "rules"}
             if target_scope.lower() not in wildcard_targets:
                 allowed_targets = {t.strip().lower() for t in target_scope.split(",") if t.strip()}
-                # Check incoming target
+                # Check incoming target (include resolved existing_target key/id on direct edits so
+                # passing only rule_id matches target_scope='rule:<rule_key>' and vice versa,
+                # while keeping supersedes_rule_id privilege-escalation check strict!)
                 in_rk = str(rule_update.get("rule_key") or "")
                 in_rid = str(rule_update.get("rule_id") or "")
+                if existing_target is not None and not rule_update.get("supersedes_rule_id"):
+                    in_rk = in_rk or str(existing_target.get("rule_key") or "")
+                    in_rid = in_rid or str(existing_target.get("rule_id") or "")
                 in_candidates = {
                     x.lower()
                     for x in (in_rk, f"rule:{in_rk}", in_rid, f"rule:{in_rid}")
@@ -6099,6 +6113,41 @@ class SimEngineDB:
                             "domain_scope": domain_scope,
                             "rule_key": existing_target.get("rule_key"),
                             "rule_kind": "outchat_premise",
+                        },
+                    )
+                # Prevent narrow domain_scope + generic target_scope (e.g. target_scope='world_rules',
+                # domain_scope='physics') from spoofing `domain='physics'` onto an untagged locked_outchat rule
+                ex_origin_chk = (
+                    existing_scope.get("origin") if isinstance(existing_scope, dict) else None
+                )
+                is_explicitly_named_rule_target = target_scope.lower() not in {
+                    "*",
+                    "all",
+                    "global",
+                    "world_rules",
+                    "rules",
+                }
+                if (
+                    existing_target is not None
+                    and existing_target.get("rule_kind") != "outchat_premise"
+                    and ex_origin_chk != "inferred_default"
+                    and not ex_domain
+                    and not is_explicitly_named_rule_target
+                    and not _domains_match("reality", domain_scope)
+                ):
+                    raise PermissionDeniedError(
+                        f"Permission '{perm_id}' with narrow domain_scope='{domain_scope}' and generic "
+                        f"target_scope='{target_scope}' cannot override untagged locked_outchat rule "
+                        f"'{existing_target.get('rule_key') or existing_target.get('rule_id')}' by attaching "
+                        f"domain='{rule_domain}'. Specify the rule explicitly in target_scope, tag the rule's "
+                        "scope.domain at Out-chat, or grant reality-level/wildcard domain_scope.",
+                        details={
+                            "permission_id": perm_id,
+                            "target_scope": target_scope,
+                            "domain_scope": domain_scope,
+                            "rule_key": existing_target.get("rule_key"),
+                            "rule_id": existing_target.get("rule_id"),
+                            "rulebook_ref": "luat_nen_goc.txt#L228-L265",
                         },
                     )
 
@@ -7013,7 +7062,118 @@ class SimEngineDB:
                                 else non_obs_ev_actors[0]
                             )
 
-                # Guardrail 3: Strict item existence & operational_state check on usages/consumptions
+                # Guardrail 3: 3-phase natural item ordering so single-turn everyday actions NEVER
+                # false-block (e.g. craft+consume, repair+swing, refill+use, receive+drink AND
+                # swing+break, drink+drop, use+handover) while preserving 100% of item guardrails:
+                #   Phase 1 (pre-use setup): brand-new items, state restoration, quantity refills,
+                #                            or transfers into effective_turn_actor's hands.
+                #   Phase 2 (usages):        item_usages, item_consumptions, and item_updates with use/consume.
+                #   Phase 3 (post-use):      remaining item_updates (break/damage/drop/handover/props).
+                pre_use_upserts: list[dict[str, Any]] = []
+                in_update_usages: list[dict[str, Any]] = []
+                post_use_upserts: list[dict[str, Any]] = []
+                eff_act_str = str(effective_turn_actor or "").strip()
+                for it in item_list:
+                    raw_op = it.get("operation")
+                    op = str(raw_op).lower() if raw_op is not None else ""
+                    if raw_op is not None and op not in VALID_ITEM_OPERATIONS:
+                        raise ValidationError(
+                            f"Invalid item_updates 'operation' '{raw_op}'. "
+                            f"Must be one of {sorted(VALID_ITEM_OPERATIONS)}.",
+                            details={
+                                "operation": raw_op,
+                                "valid_operations": sorted(VALID_ITEM_OPERATIONS),
+                            },
+                        )
+                    if op == "upsert" and it.get("consume_quantity") is not None:
+                        raise ValidationError(
+                            "Conflicting item_updates fields: 'operation'='upsert' cannot be "
+                            "combined with 'consume_quantity'. Use operation='consume' or 'use' "
+                            "(or pass to 'item_usages').",
+                            details={"operation": op},
+                        )
+                    if op in ("use", "consume") or it.get("consume_quantity") is not None:
+                        in_update_usages.append(it)
+                        continue
+                    it_id_chk = it.get("item_id")
+                    ex_it_row = (
+                        conn.execute(
+                            "SELECT operational_state, quantity, owner_or_holder FROM items_and_resources WHERE world_id = ? AND item_id = ?",
+                            (world_id, str(it_id_chk)),
+                        ).fetchone()
+                        if it_id_chk
+                        else None
+                    )
+                    if ex_it_row is None:
+                        pre_use_upserts.append(it)
+                        continue
+                    cur_op_st = str(ex_it_row["operational_state"] or "")
+                    req_op_st_norm: str | None = None
+                    if "operational_state" in it and it.get("operational_state") is not None:
+                        try:
+                            req_op_st_norm = _normalize_operational_state(
+                                it.get("operational_state"),
+                                default=cur_op_st,
+                                context="item_updates",
+                            )
+                        except ValidationError:
+                            req_op_st_norm = None
+                    is_restoring = (
+                        req_op_st_norm is not None
+                        and (
+                            (
+                                cur_op_st in ("broken", "depleted", "disabled", "sealed")
+                                and req_op_st_norm in ("operational", "damaged")
+                            )
+                            or (cur_op_st == "damaged" and req_op_st_norm == "operational")
+                        )
+                    )
+                    is_degrading = (
+                        req_op_st_norm is not None
+                        and req_op_st_norm in ("broken", "depleted", "disabled", "sealed")
+                    )
+                    is_refilling = False
+                    if "quantity" in it and it.get("quantity") is not None:
+                        try:
+                            q_f = float(it["quantity"])
+                            if math.isfinite(q_f) and q_f > float(ex_it_row["quantity"]) + 1e-9:
+                                is_refilling = True
+                        except (TypeError, ValueError):
+                            pass
+                    is_acquiring_for_actor = bool(
+                        eff_act_str
+                        and "owner_or_holder" in it
+                        and it.get("owner_or_holder") is not None
+                        and str(it["owner_or_holder"]).strip() == eff_act_str
+                        and str(ex_it_row["owner_or_holder"] or "").strip() != eff_act_str
+                        and not is_degrading
+                    )
+                    if is_restoring or is_refilling or is_acquiring_for_actor:
+                        pre_use_upserts.append(it)
+                    else:
+                        post_use_upserts.append(it)
+
+                applied_items: list[str] = []
+                for it in pre_use_upserts:
+                    applied_items.append(
+                        self._upsert_item(
+                            conn,
+                            world_id=world_id,
+                            revision_id=new_rev_id,
+                            data=it,
+                            now=now,
+                            allowed_keys=ITEM_KEYS | {"operation"},
+                            context="item_updates",
+                            from_sim=True,
+                            actor_entity_id=effective_turn_actor,
+                            event_actor_ids=event_actor_ids_set,
+                            env_event_locs=env_event_locs_set,
+                            has_public_env_event=has_public_env_event,
+                            before_entity_locs=before_entity_locs,
+                            before_item_states=before_item_states,
+                        )
+                    )
+
                 applied_item_usages: list[dict[str, Any]] = []
                 for usage in usage_list:
                     applied_item_usages.append(
@@ -7047,62 +7207,42 @@ class SimEngineDB:
                             before_item_states=before_item_states,
                         )
                     )
+                for it in in_update_usages:
+                    res = self._consume_or_use_item(
+                        conn,
+                        world_id=world_id,
+                        revision_id=new_rev_id,
+                        usage=it,
+                        now=now,
+                        allowed_keys=ITEM_USAGE_KEYS | {"operation"},
+                        context="item_updates",
+                        actor_entity_id=effective_turn_actor,
+                        event_actor_ids=event_actor_ids_set,
+                        before_entity_locs=before_entity_locs,
+                        before_item_states=before_item_states,
+                    )
+                    applied_item_usages.append(res)
+                    applied_items.append(res["item_id"])
 
-                applied_items: list[str] = []
-                for it in item_list:
-                    raw_op = it.get("operation")
-                    op = str(raw_op).lower() if raw_op is not None else ""
-                    if raw_op is not None and op not in VALID_ITEM_OPERATIONS:
-                        raise ValidationError(
-                            f"Invalid item_updates 'operation' '{raw_op}'. "
-                            f"Must be one of {sorted(VALID_ITEM_OPERATIONS)}.",
-                            details={
-                                "operation": raw_op,
-                                "valid_operations": sorted(VALID_ITEM_OPERATIONS),
-                            },
-                        )
-                    if op == "upsert" and it.get("consume_quantity") is not None:
-                        raise ValidationError(
-                            "Conflicting item_updates fields: 'operation'='upsert' cannot be "
-                            "combined with 'consume_quantity'. Use operation='consume' or 'use' "
-                            "(or pass to 'item_usages').",
-                            details={"operation": op},
-                        )
-                    if op in ("use", "consume") or it.get("consume_quantity") is not None:
-                        res = self._consume_or_use_item(
+                for it in post_use_upserts:
+                    applied_items.append(
+                        self._upsert_item(
                             conn,
                             world_id=world_id,
                             revision_id=new_rev_id,
-                            usage=it,
+                            data=it,
                             now=now,
-                            allowed_keys=ITEM_USAGE_KEYS | {"operation"},
+                            allowed_keys=ITEM_KEYS | {"operation"},
                             context="item_updates",
+                            from_sim=True,
                             actor_entity_id=effective_turn_actor,
                             event_actor_ids=event_actor_ids_set,
+                            env_event_locs=env_event_locs_set,
+                            has_public_env_event=has_public_env_event,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
-                        applied_item_usages.append(res)
-                        applied_items.append(res["item_id"])
-                    else:
-                        applied_items.append(
-                            self._upsert_item(
-                                conn,
-                                world_id=world_id,
-                                revision_id=new_rev_id,
-                                data=it,
-                                now=now,
-                                allowed_keys=ITEM_KEYS | {"operation"},
-                                context="item_updates",
-                                from_sim=True,
-                                actor_entity_id=effective_turn_actor,
-                                event_actor_ids=event_actor_ids_set,
-                                env_event_locs=env_event_locs_set,
-                                has_public_env_event=has_public_env_event,
-                                before_entity_locs=before_entity_locs,
-                                before_item_states=before_item_states,
-                            )
-                        )
+                    )
 
                 applied_rules = [
                     self._upsert_rule(
@@ -9420,10 +9560,15 @@ class SimEngineDB:
 
         if pruned_revision_ids:
             placeholders = ",".join("?" for _ in pruned_revision_ids)
+            # Preserve 'erased_by_T4_detach' on pruned branches so rollback paradox_grants
+            # never resurrect T4 missing-time memories that the host had already lost!
             conn.execute(
                 f"""
                 UPDATE memories_and_knowledge
-                SET visibility_status = 'pruned_by_rollback',
+                SET visibility_status = CASE
+                        WHEN visibility_status = 'erased_by_T4_detach' THEN 'erased_by_T4_detach'
+                        ELSE 'pruned_by_rollback'
+                    END,
                     paradox_visible_to_json = '[]',
                     updated_at = ?
                 WHERE world_id = ?
@@ -9589,12 +9734,15 @@ class SimEngineDB:
 
             granted_ids = granted_by_entity.setdefault(entity_id, [])
             for row in rows:
-                # For bulk grants (own_memories/all_pruned), never auto-leak T1/T3 meta memories
-                if memory_ids_filter is None and self._is_paradox_memory_hidden_for_viewer(
-                    dict(row),
-                    viewer_entity_id=entity_id,
-                    t3_cutoff_by_entity=t3_cutoff_by_entity,
-                    active_t1_host_id=active_t1_host_id,
+                # For bulk grants (own_memories/all_pruned), never auto-leak erased or T1/T3 meta memories
+                if memory_ids_filter is None and (
+                    _is_erased_memory(row["tags_json"])
+                    or self._is_paradox_memory_hidden_for_viewer(
+                        dict(row),
+                        viewer_entity_id=entity_id,
+                        t3_cutoff_by_entity=t3_cutoff_by_entity,
+                        active_t1_host_id=active_t1_host_id,
+                    )
                 ):
                     continue
                 mem_id = str(row["memory_id"])
@@ -10434,13 +10582,14 @@ class SimEngineDB:
                         p_list.append(formatted_pm)
                 paradox_memories_by_entity[eid] = p_list
 
-                # 3. Check if entity has erased_by_T4_detach memories (for rule alerts only, NOT leaking content)
+                # 3. Check if entity has erased_by_T4_detach memories on ACTIVE branch (for rule alerts only)
                 cnt = conn.execute(
                     """
                     SELECT COUNT(*) AS cnt FROM memories_and_knowledge m
                     JOIN revisions r ON r.revision_id = m.created_at_revision
                     WHERE m.world_id = ? AND m.owner_entity_id = ?
                       AND m.visibility_status = 'erased_by_T4_detach'
+                      AND r.status = 'active'
                       AND r.seq_no >= ?
                     """,
                     (world_id, eid, floor_seq),

@@ -1158,6 +1158,39 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
             self.assertEqual(rc, 0, stderr_text)
             self.assertEqual(parsed, {}, f"Unexpected Stop nag after {maint_tool}")
 
+        # Fullwidth parentheses `（...）` are accepted as Out-chat after a read-only call,
+        # while `（（...））` stays treated as Sim-chat (T3 syntax) even after a read-only call
+        for fw_prompt, expect_pure in (
+            ("（Liệt kê nhân vật）", True),
+            ("（（Xóa nhân vật B））", False),
+        ):
+            rc, _, stderr_text, parsed = self._run_hook_cmd(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": turn2_conv,
+                    "lastUserInput": fw_prompt,
+                    "toolCall": {"id": "tc_fw_read", "name": "mcp_sim-db_load_turn_context", "args": {}},
+                    "result": json.dumps({"ok": True}),
+                    "error": "",
+                }
+            )
+            self.assertEqual(rc, 0, stderr_text)
+            rc, _, stderr_text, parsed = self._run_hook_cmd(
+                {
+                    "hookEventName": "Stop",
+                    "conversationId": turn2_conv,
+                    "lastUserInput": fw_prompt,
+                    "continuationActive": False,
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": True,
+                }
+            )
+            self.assertEqual(rc, 0, stderr_text)
+            if expect_pure:
+                self.assertEqual(parsed, {}, f"Unexpected Stop nag on fullwidth Out-chat: {fw_prompt}")
+            else:
+                self.assertEqual(parsed.get("decision"), "continue")
+
 
 if __name__ == "__main__":
     unittest.main()

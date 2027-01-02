@@ -323,7 +323,7 @@ def _parse_pure_outchat_input(text: str) -> tuple[bool, bool]:
     [Sim-chat]` text returns `(False, False)` so the Stop hook keeps enforcing
     `commit_sim_turn`.
     """
-    s = text.strip()
+    s = text.strip().replace("\uff08", "(").replace("\uff09", ")")
     if not s:
         return False, False
     has_sim_prefix = False
