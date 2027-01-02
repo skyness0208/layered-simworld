@@ -411,11 +411,11 @@ def _memory_schema() -> dict[str, Any]:
             "epistemic_status": {
                 "type": "string",
                 "enum": sorted(VALID_EPISTEMIC_STATUSES),
-                "description": "Epistemic status: 'confirmed' (default), 'unverified', 'inferred', 'unknown', or 'refuted'.",
+                "description": "Objective verification level of the source (§10): 'confirmed' (default), 'unverified', 'inferred', 'unknown', or 'refuted'. This is NOT the character's subjective conviction — deduce whether the character firmly believes or doubts an unverified/inferred memory from their personality and write that conviction in 'content' (and optional tags e.g. ['convinced'] or ['skeptical']).",
             },
             "source_basis": {
                 "type": "string",
-                "description": "REQUIRED (non-empty) for new memories in Sim-chat: how the entity actually acquired this record (e.g. 'direct_experience', 'told_by:<entity>', 'read_document', 'inferred_from_clues', 'rumor', 'telepathy'). Rumors/hearsay/inferences CANNOT use epistemic_status='confirmed' (§10, luat_nen_goc.txt#L280-L310).",
+                "description": "REQUIRED (non-empty) for new memories in Sim-chat: how the entity actually acquired this record (e.g. 'direct_experience', 'told_by:<entity>', 'read_document', 'inferred_from_clues', 'rumor', 'partial_overhear', 'telepathy'). Rumors/hearsay/partial overhearing/inferences CANNOT use epistemic_status='confirmed' (use 'unverified'/'inferred' and express subjective conviction in 'content'/tags; §10, luat_nen_goc.txt#L280-L310).",
             },
             "tags": {
                 "type": "array",
@@ -523,7 +523,7 @@ def _event_schema() -> dict[str, Any]:
             "witness_entity_ids": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional extra entity_ids who witnessed/heard this event (e.g. eavesdropping through a door, camera, telepathy) or sole witnesses when visibility_scope='witnesses_only'.",
+                "description": "Optional extra entity_ids who clearly witnessed/heard the FULL event (e.g. clearly heard everything, camera, telepathy), or sole witnesses when visibility_scope='witnesses_only'. IMPORTANT: If an entity only partially overheard or misheard (e.g. outside a closed door), do NOT put them here (it would expose the full event verbatim); record ONLY the fragment/misunderstanding they actually perceived in their own 'memories' entry instead.",
             },
         },
         "required": ["summary"],

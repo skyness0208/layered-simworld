@@ -35,14 +35,12 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
   nội bộ khi chưa vào góc nhìn `[Sim-chat]` nào (`observer`/`possessing` đi kèm song
   song; cấm nói *"chuyển từ Quản trị sang..."* hay *"rời khỏi Quản trị"*).
 - Dùng đúng `command_type` của `apply_outchat_command`:
-  `set_session_state`, `start_possession` (mặc định `T1`; `T3` kèm `implanted_memories`),
+  `set_session_state`, `start_possession` (`T1` mặc định; `T3` kèm `implanted_memories`),
   `detach_possession`, `update_world`, `set_world_ontology`, `reset_world`,
-  `create_entity`/`upsert_entity`/`edit_entity`/`delete_entity`,
-  `create_item`/`upsert_item`/`edit_item`/`delete_item`,
-  `upsert_rule`/`set_rule`/`amend_rule`/`revoke_rule`, `set_outchat_premise`
-  (luật sửa thực tại nhớ kèm `sim_reality_edit_granted`),
-  `grant_permission` (Quan sát viên: `holder_entity_id="observer"`)/`revoke_permission`,
-  `upsert_relationship`, `add_memory`/`edit_memory`/`refute_memory`/`delete_memory`,
+  `create/upsert/edit/delete_entity`, `create/upsert/edit/delete_item`,
+  `upsert/set/amend/revoke_rule`, `set_outchat_premise` (quyền sửa thực tại nhớ
+  kèm `sim_reality_edit_granted`), `grant_permission` (Quan sát viên: `"observer"`)/
+  `revoke_permission`, `upsert_relationship`, `add/edit/refute/delete_memory`,
   `record_event`, `upsert_thread`, `batch_update`.
 - **Cấp quyền rộng / nhạy cảm:** Mơ hồ → hỏi rõ. Thấy `sensitive_scope_warnings`
   (tiền đề, luật nền, vật chủ T3), cảnh báo đích danh để người dùng chốt *đè*
@@ -63,12 +61,14 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
      **khóa cứng T3** (gọi lệnh nằm trong `"..."`/hành động, giữ `is_host_blind_spot`);
      thoát `T4` xóa ký ức đoạt xá, giữ hậu quả vật lý (vỏ rỗng gắn
      `state.is_empty_vessel: true` để tự sụp `inanimate` khi thoát).
-   - **Mục 10–15:** Cô lập ký ức (đọc/cướp = tạo mới + `source_basis`); soát
-     `items_and_resources` — **tự suy luận năng lực nhân vật** trước khi tạo/sửa
-     đồ (`acquisition_basis` + `acquisition_reason`) hoặc sửa `inferred_defaults`
-     (`world_mechanism_basis`, cấm chiều/bịa). Trục `locked_outchat`, luật/tiền
-     đề/ký ức `T3` chỉ `sim_reality_edit_granted` vượt được với
-     `premise_override_basis`/`alteration_reason`.
+   - **Mục 10–15:** Cô lập ký ức (bắt buộc `source_basis`; `epistemic_status` =
+     độ xác thực nguồn, độ tin chủ quan theo tính cách ghi ở `content`/tag; nghe
+     lõm bõm/nhầm tạo memory riêng, KHÔNG đưa vào `witness_entity_ids`); soát
+     `items_and_resources` — **tự suy luận năng lực** trước khi tạo/sửa đồ
+     (`acquisition_basis` + `acquisition_reason`) hoặc sửa `inferred_defaults`
+     (`world_mechanism_basis`, cấm bịa). Trục `locked_outchat`, luật/tiền đề/ký
+     ức `T3` chỉ `sim_reality_edit_granted` vượt được (`premise_override_basis`/
+     `alteration_reason`).
    - **Mục 19–20, Mục 22–23:** Không nhảy cóc; tẩy ký ức dùng `erased: true`
      (biến mất thường giữ ký ức người khác); rà 10 điểm Mục 23.
 3. **Commit:** `commit_sim_turn` (đúng `expected_parent_revision`; đẩy `world_time`)

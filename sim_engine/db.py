@@ -104,7 +104,10 @@ def _validate_sim_memory_epistemics(
         raise ValidationError(
             f"Rejected per §10 ({context}): memory with uncertain/indirect/inferential source_basis "
             f"'{src_clean}' cannot use epistemic_status='confirmed'. Rumors, hearsay, partial overhearing, "
-            "and inferences must use 'unverified' or 'inferred' until directly verified.",
+            "and inferences must use 'unverified' or 'inferred' until directly verified. "
+            "Note: epistemic_status tracks objective source verification (§10), NOT the character's subjective "
+            "conviction — deduce belief strength from personality and express firm belief/doubt in 'content' "
+            "(and optional tags like 'convinced' or 'skeptical').",
             details={
                 "context": context,
                 "source_basis": src_clean,

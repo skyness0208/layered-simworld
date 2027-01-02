@@ -6961,7 +6961,7 @@ class SimEngineTestSuite(unittest.TestCase):
             "suy đoán từ dấu vết",
             "nghe lỏm một phần qua cửa",
         ):
-            with self.assertRaises(ValidationError):
+            with self.assertRaises(ValidationError) as cm_unc:
                 self.db.commit_sim_turn(
                     conversation_id=conv_id,
                     expected_parent_revision=head,
@@ -6975,6 +6975,21 @@ class SimEngineTestSuite(unittest.TestCase):
                         }
                     ],
                 )
+            self.assertIn("subjective", str(cm_unc.exception).lower())
+
+        # Verify MCP schema cleanly separates partial overhearing from witness_entity_ids
+        # and objective epistemic_status from subjective conviction
+        mcp_resp = SimWorldMCPServer(db=self.db).handle_message(
+            json.dumps({"jsonrpc": "2.0", "id": 290, "method": "tools/list", "params": {}}).encode("utf-8")
+        )
+        assert mcp_resp is not None
+        mcp_tools = {t["name"]: t for t in mcp_resp["result"]["tools"]}
+        commit_props = mcp_tools["commit_sim_turn"]["inputSchema"]["properties"]
+        mem_ep_desc = commit_props["memories"]["items"]["properties"]["epistemic_status"]["description"].lower()
+        ev_wit_desc = commit_props["events"]["items"]["properties"]["witness_entity_ids"]["description"].lower()
+        self.assertIn("subjective", mem_ep_desc)
+        self.assertIn("partially overheard", ev_wit_desc)
+        self.assertIn("do not put them here", ev_wit_desc)
 
         # Correctly tagging rumor as 'unverified' and deduction as 'inferred' succeeds!
         c_mem_ok = self.db.commit_sim_turn(
