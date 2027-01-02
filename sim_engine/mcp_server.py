@@ -255,7 +255,7 @@ def _item_schema(
         "acquisition_basis": {
             "type": "string",
             "enum": sorted(VALID_ACQUISITION_BASES),
-            "description": "REQUIRED when creating a new item, repairing/restoring/unsealing a damaged/broken/depleted/disabled/sealed item, or increasing item quantity in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/repairing/restoring/increasing, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L414-L482).",
+            "description": "REQUIRED when creating a new item, repairing/restoring/unsealing a damaged/broken/depleted/disabled/sealed item, or increasing item quantity in Sim-chat: 'crafted_or_manifested', 'world_consequence', 'neutral_minor_detail', or 'outchat_premise'. Before creating/repairing/restoring/increasing, self-check whether the character's actual capabilities/state/world laws genuinely allow it (never indulge or invent unowned items; see luat_nen_goc.txt#L349-L375).",
         },
         "acquisition_reason": {
             "type": "string",
@@ -415,7 +415,7 @@ def _memory_schema() -> dict[str, Any]:
             },
             "source_basis": {
                 "type": "string",
-                "description": "REQUIRED (non-empty) for new memories in Sim-chat: how the entity actually acquired this record (e.g. 'direct_experience', 'told_by:<entity>', 'read_document', 'inferred_from_clues', 'rumor', 'partial_overhear', 'telepathy'). Rumors/hearsay/partial overhearing/inferences CANNOT use epistemic_status='confirmed' (use 'unverified'/'inferred' and express subjective conviction in 'content'/tags; §10, luat_nen_goc.txt#L280-L310).",
+                "description": "REQUIRED (non-empty) for new memories in Sim-chat: how the entity actually acquired this record (e.g. 'direct_experience', 'told_by:<entity>', 'read_document', 'inferred_from_clues', 'rumor', 'partial_overhear', 'telepathy'). Rumors/hearsay/partial overhearing/inferences CANNOT use epistemic_status='confirmed' (use 'unverified'/'inferred' and express subjective conviction in 'content'/tags; §10, luat_nen_goc.txt#L268-L294).",
             },
             "tags": {
                 "type": "array",
@@ -881,7 +881,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "world_mechanism_basis": {
                     "type": "string",
-                    "description": "Optional in-world mechanism justification (§11-§12) allowing natural Sim-chat powers to evolve AI-inferred open ontology axes ('inferred_defaults'/'minimal_default') or 'inferred_default' rules without altering Out-chat locked axes/rules. Self-check from the character's real capabilities/realm and world laws whether they can genuinely alter this axis/rule (do NOT indulge the user; see luat_nen_goc.txt#L313-L370).",
+                    "description": "Optional in-world mechanism justification (§11-§12) allowing natural Sim-chat powers to evolve AI-inferred open ontology axes ('inferred_defaults'/'minimal_default') or 'inferred_default' rules without altering Out-chat locked axes/rules. Self-check from the character's real capabilities/realm and world laws whether they can genuinely alter this axis/rule (do NOT indulge the user; see luat_nen_goc.txt#L297-L346).",
                 },
                 "executes_outchat_command": {
                     "type": "boolean",
@@ -913,7 +913,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "item_updates": {
                     "type": "array",
                     "items": _item_schema(allow_operation=True),
-                    "description": "Items to create/update (operation='upsert'; creating a new item, restoring a broken/depleted/disabled item, or increasing quantity in Sim-chat REQUIRES both acquisition_basis + acquisition_reason after checking character capabilities per luat_nen_goc.txt#L414-L482) or use/consume.",
+                    "description": "Items to create/update (operation='upsert'; creating a new item, restoring a broken/depleted/disabled item, or increasing quantity in Sim-chat REQUIRES both acquisition_basis + acquisition_reason after checking character capabilities per luat_nen_goc.txt#L349-L375) or use/consume.",
                 },
                 "item_usages": {
                     "type": "array",
@@ -928,7 +928,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "memories": {
                     "type": "array",
                     "items": _memory_schema(),
-                    "description": "New per-owner memories/knowledge gained this turn (each requires 'owner_entity_id' and 'content'). Record ONLY knowledge this entity plausibly gained via direct experience, hearing, inference, or real mind-reading/memory-stealing powers (§10, luat_nen_goc.txt#L280-L310 — never leak another entity's secret).",
+                    "description": "New per-owner memories/knowledge gained this turn (each requires 'owner_entity_id' and 'content'). Record ONLY knowledge this entity plausibly gained via direct experience, hearing, inference, or real mind-reading/memory-stealing powers (§10, luat_nen_goc.txt#L268-L294 — never leak another entity's secret).",
                 },
                 "memory_updates": {
                     "type": "array",

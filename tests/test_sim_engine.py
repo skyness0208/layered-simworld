@@ -4727,7 +4727,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="e1",
                 memory_updates=[{"memory_id": "m_wiped", "erased": False}],
             )
-        self.assertEqual(cm_un.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+        self.assertEqual(cm_un.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L268-L294")
 
         with self.assertRaises(PermissionDeniedError) as cm_own:
             self.db.commit_sim_turn(
@@ -4736,7 +4736,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="e2",
                 memory_updates=[{"memory_id": "m_sec", "owner_entity_id": "e2"}],
             )
-        self.assertEqual(cm_own.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+        self.assertEqual(cm_own.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L268-L294")
 
         # Natural mind-stealing works properly by creating a memory on e2 + erasing e1's memory!
         c_steal = self.db.commit_sim_turn(
@@ -4888,7 +4888,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="e1",
                 ontology_patch={"time_model": "branching_time"},
             )
-        self.assertEqual(cm_mech.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L313-L370")
+        self.assertEqual(cm_mech.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L297-L346")
 
         # Valid world_mechanism_basis updates time_model AND removes stale 'time' alias key!
         c_ont = self.db.commit_sim_turn(
@@ -4931,7 +4931,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="v1",
                 summary="Vỏ rỗng tự đứng dậy nói chuyện",
             )
-        self.assertEqual(cm_inan.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L211-L214")
+        self.assertEqual(cm_inan.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L209-L212")
 
         # Detaching T2 earlier auto-recorded a confirmed core awareness memory on e1 (searchable via FTS5)
         fts_t2_aw = self.db.search_world_records(
@@ -4995,7 +4995,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="e1",
                 item_updates=[{"name": "Nguyên Anh Đan", "owner_or_holder": "e1"}],
             )
-        self.assertEqual(cm_new.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+        self.assertEqual(cm_new.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L349-L375")
         self.assertIn("capabilities", cm_new.exception.message.lower())
 
         with self.assertRaises(ValidationError) as cm_no_reason:
@@ -5011,7 +5011,7 @@ class SimEngineTestSuite(unittest.TestCase):
                     }
                 ],
             )
-        self.assertEqual(cm_no_reason.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+        self.assertEqual(cm_no_reason.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L349-L375")
 
         with self.assertRaises(ValidationError):
             self.db.commit_sim_turn(
@@ -5035,7 +5035,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="e1",
                 item_updates=[{"item_id": "i_brk", "operational_state": "operational"}],
             )
-        self.assertEqual(cm_rep.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+        self.assertEqual(cm_rep.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L349-L375")
 
         # Valid basis + reason succeeds cleanly for both creation and restoration!
         c_ok_items = self.db.commit_sim_turn(
@@ -5070,7 +5070,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 actor_entity_id="e1",
                 item_updates=[{"item_id": "i_dan", "quantity": 99}],
             )
-        self.assertEqual(cm_qty.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L414-L482")
+        self.assertEqual(cm_qty.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L349-L375")
 
         c_qty_ok = self.db.commit_sim_turn(
             conversation_id=conv_id,
@@ -5101,7 +5101,7 @@ class SimEngineTestSuite(unittest.TestCase):
                     }
                 ],
             )
-        self.assertEqual(cm_tag.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+        self.assertEqual(cm_tag.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L268-L294")
 
         # 12. Out-chat amend_rule omitting rule_kind preserves outchat_premise, priority_tier=10 & synced thread
         r_pr = self.db.apply_outchat_command(
@@ -5801,7 +5801,7 @@ class SimEngineTestSuite(unittest.TestCase):
                 summary="Vỏ rỗng tự đi lại",
                 events=[{"summary": "Vỏ rỗng tự đứng dậy", "actor_entity_ids": ["v_empty"]}],
             )
-        self.assertEqual(cm_ev_inan.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L211-L214")
+        self.assertEqual(cm_ev_inan.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L209-L212")
 
         # Living mage moving the inanimate vessel succeeds with zero false block!
         c_carry = self.db.commit_sim_turn(
@@ -6955,7 +6955,7 @@ class SimEngineTestSuite(unittest.TestCase):
                         }
                     ],
                 )
-            self.assertEqual(cm_sb.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L280-L310")
+            self.assertEqual(cm_sb.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L268-L294")
 
         # 2) Uncertain/rumor/inferred source_basis CANNOT be marked epistemic_status='confirmed' in Sim-chat!
         for uncertain_sb in (
@@ -7800,6 +7800,268 @@ class SimEngineTestSuite(unittest.TestCase):
             raw_conn2.close()
         h_orph = self.db.check_world_health(conversation_id=conv_id)
         self.assertFalse(h_orph["healthy"])
+
+    def test_31_everyday_ux_rulebook_refs_and_flexible_hardening(self) -> None:
+        """Verify canonical rulebook_ref line accuracy, case-insensitive locations, parallel scenes,
+        stored-item anti-teleport, Vietnamese compound times, and flexible T4/item restriction guards."""
+        import re
+
+        # 1. Every luat_nen_goc.txt#L... reference in db.py & mcp_server.py MUST point to exact real sections!
+        repo_root = Path(__file__).resolve().parent.parent
+        rule_lines = (
+            repo_root / ".agents" / "skills" / "sim" / "references" / "luat_nen_goc.txt"
+        ).read_text(encoding="utf-8").splitlines()
+        total_lines = len(rule_lines)
+        self.assertEqual(total_lines, 628)
+
+        expected_section_keywords = {
+            (46, 58): "2.2. [Sim-chat]",
+            (88, 109): "4. Suy diễn có giới hạn",
+            (111, 128): "5. Thứ tự ưu tiên",
+            (178, 212): "7.3. Trạng thái Nhập thể",
+            (193, 195): "[T1]",
+            (197, 199): "[T2]",
+            (201, 207): "[T3]",
+            (209, 212): "[T4]",
+            (228, 265): "9. Quyền hạn",
+            (268, 294): "10. Ký ức và kiến thức",
+            (297, 321): "11. Không gian, thời gian và nhân quả",
+            (297, 346): "11. Không gian, thời gian và nhân quả",
+            (349, 375): "13. Vật phẩm và tài nguyên",
+            (493, 553): "19. Độ chi tiết và thời gian kể",
+            (556, 572): "21. Can thiệp [Out-chat]",
+            (575, 595): "22. Những điều bị cấm",
+        }
+        ref_re = re.compile(r"luat_nen_goc\.txt#(L\d+-L\d+(?:,L\d+-L\d+)*)")
+        pair_re = re.compile(r"L(\d+)-L(\d+)")
+        seen_ranges: set[tuple[int, int]] = set()
+        for src_rel in ("sim_engine/db.py", "sim_engine/mcp_server.py"):
+            src_txt = (repo_root / src_rel).read_text(encoding="utf-8")
+            for m in ref_re.finditer(src_txt):
+                for pm in pair_re.finditer(m.group(1)):
+                    s_ln, e_ln = int(pm.group(1)), int(pm.group(2))
+                    self.assertGreaterEqual(s_ln, 1, f"Bad start line in {src_rel}: {m.group(0)}")
+                    self.assertLessEqual(e_ln, total_lines, f"Bad end line in {src_rel}: {m.group(0)}")
+                    self.assertLessEqual(s_ln, e_ln, f"Inverted range in {src_rel}: {m.group(0)}")
+                    self.assertIn(
+                        (s_ln, e_ln),
+                        expected_section_keywords,
+                        f"Unverified rulebook_ref range in {src_rel}: {m.group(0)}",
+                    )
+                    seen_ranges.add((s_ln, e_ln))
+        for (s_ln, e_ln), needle in expected_section_keywords.items():
+            excerpt = "\n".join(rule_lines[s_ln - 1 : e_ln])
+            self.assertIn(needle, excerpt, f"L{s_ln}-L{e_ln} missing expected section {needle!r}")
+        self.assertGreaterEqual(len(seen_ranges), 12)
+
+        # 2. Compound Vietnamese linear time strings (everyday play!)
+        self.assertEqual(
+            self.db._compute_linear_time_delta("Ngày 1 - 08:00", "Ngày 3 - 08:00"),
+            {"value": 2, "unit": "Ngày"},
+        )
+        self.assertEqual(
+            self.db._compute_linear_time_delta("Ngày 1, buổi sáng", "Ngày 4, buổi tối"),
+            {"value": 3, "unit": "Ngày"},
+        )
+        self.assertEqual(
+            self.db._compute_linear_time_delta("Ngày 1 (sáng)", "Ngày 2 (chiều)"),
+            {"value": 1, "unit": "Ngày"},
+        )
+        self.assertEqual(
+            self.db._compute_linear_time_delta("Ngày thứ 1", "Ngày thứ 5"),
+            {"value": 4, "unit": "Ngày thứ"},
+        )
+        self.assertIsNone(
+            self.db._compute_linear_time_delta("Ngày 10 - 08:00", "Ngày 5 - 08:00")
+        )
+
+        # 3. Case-insensitive Vietnamese location_ref + parallel scene + stored-item anti-teleport + flexible T4/item guards
+        conv_id = "wave9_everyday_ux_and_hardening"
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Làng Gió Mới",
+            metadata={"world_time": "Ngày 1 - 08:00"},
+            initial_entities=[
+                {"entity_id": "e_an", "name": "An", "location_ref": "Quán Trà"},
+                {"entity_id": "e_binh", "name": "Bình", "location_ref": "quán trà"},
+                {"entity_id": "e_chi", "name": "Chi", "location_ref": "Chợ Làng"},
+                {
+                    "entity_id": "v_doll",
+                    "name": "Hình Nhân Gỗ",
+                    "location_ref": "Quán Trà",
+                    "state": {"is_empty_vessel": True},
+                },
+            ],
+            initial_items=[
+                {"item_id": "i_tea", "name": "Ấm trà", "location_ref": "quán  trà", "quantity": 1},
+                {"item_id": "i_torch", "name": "Đuốc của Chi", "owner_or_holder": "e_chi", "quantity": 2},
+                {
+                    "item_id": "i_chest_an",
+                    "name": "Rương An gửi ở chợ",
+                    "owner_or_holder": "e_an",
+                    "location_ref": "Chợ Làng",
+                    "quantity": 1,
+                },
+                {
+                    "item_id": "i_seal",
+                    "name": "Ngọc Bội Phong Ấn",
+                    "owner_or_holder": "e_an",
+                    "operational_state": "sealed",
+                    "access_conditions": "Chỉ trưởng tộc mở được",
+                    "cost_or_depletion": "Tốn 50% linh lực",
+                    "quantity": 1,
+                },
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # Case-insensitive colocated_entities & floor item loading
+        ctx_loc = self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e_an"])
+        self.assertIn("e_binh", {c["entity_id"] for c in ctx_loc["colocated_entities"]})
+        self.assertIn("i_tea", {i["item_id"] for i in ctx_loc["items_and_resources"]})
+
+        # Case-insensitive same-room pickup + colocated event visibility
+        c1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_an",
+            world_time="Ngày 2 - 09:00",
+            item_updates=[{"item_id": "i_tea", "owner_or_holder": "e_an"}],
+            events=[
+                {
+                    "event_id": "ev_case_tea",
+                    "summary": "Bình rót trà ở quán",
+                    "location_ref": "quán trà",
+                    "actor_entity_ids": ["e_binh"],
+                    "visibility_scope": "colocated",
+                }
+            ],
+        )
+        head = c1["revision_id"]
+        ctx_after_ev = self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e_an"])
+        self.assertIn("ev_case_tea", {e["event_id"] for e in ctx_after_ev["recent_events"]})
+
+        # Parallel multi-scene: actor_entity_id='e_an' (Quán Trà) + e_chi (Chợ Làng) acts & uses e_chi's OWN torch -> SUCCEEDS!
+        c_par = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_an",
+            events=[
+                {"summary": "An ngồi uống trà", "location_ref": "Quán Trà", "actor_entity_ids": ["e_an"]},
+                {"summary": "Chi đốt đuốc ở chợ", "location_ref": "Chợ Làng", "actor_entity_ids": ["e_chi"]},
+            ],
+            item_usages=[{"item_id": "i_torch", "consume_quantity": 1}],
+        )
+        head = c_par["revision_id"]
+
+        # Stored remote chest: walking through Chợ Làng and leaving back to Quán Trà MUST NOT auto-drag chest!
+        c_go = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_an",
+            entity_updates=[{"entity_id": "e_an", "location_ref": "Chợ Làng"}],
+        )
+        c_back = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=c_go["revision_id"],
+            actor_entity_id="e_an",
+            entity_updates=[{"entity_id": "e_an", "location_ref": "Quán Trà"}],
+        )
+        head = c_back["revision_id"]
+        # Now at Quán Trà: using stored chest OR clearing location_ref='' without access_basis MUST be blocked!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_an",
+                item_usages=[{"item_id": "i_chest_an", "consume_quantity": 1}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_an",
+                item_updates=[{"item_id": "i_chest_an", "location_ref": ""}],
+            )
+        # Walking to Chợ Làng and explicitly picking it up (location_ref='') succeeds cleanly!
+        c_fetch = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_an",
+            entity_updates=[{"entity_id": "e_an", "location_ref": "Chợ Làng"}],
+            item_updates=[{"item_id": "i_chest_an", "location_ref": ""}],
+        )
+        head = c_fetch["revision_id"]
+
+        # Flexible item restriction guard: silent stripping of access_conditions/cost_or_depletion blocked,
+        # while genuine unsealing WITH acquisition_basis + acquisition_reason succeeds!
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_an",
+                item_updates=[{"item_id": "i_seal", "access_conditions": ""}],
+            )
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_an",
+                item_updates=[{"item_id": "i_seal", "cost_or_depletion": ""}],
+            )
+        c_unseal = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_an",
+            item_updates=[
+                {
+                    "item_id": "i_seal",
+                    "access_conditions": "",
+                    "operational_state": "operational",
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Trưởng tộc đã giải trừ phong ấn trên ngọc bội",
+                }
+            ],
+        )
+        head = c_unseal["revision_id"]
+
+        # Flexible T4 empty-vessel guard: casual is_empty_vessel=False & casual inanimate->active blocked,
+        # while genuine in-world world_mechanism_basis succeeds!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_an",
+                entity_updates=[{"entity_id": "v_doll", "state": {"is_empty_vessel": False}}],
+            )
+        r_t4 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "v_doll", "possession_mode": "T4"},
+            expected_parent_revision=head,
+        )
+        r_t4d = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=r_t4["revision_id"],
+        )
+        head = r_t4d["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_an",
+                entity_updates=[{"entity_id": "v_doll", "status": "active"}],
+            )
+        c_necro = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_an",
+            world_mechanism_basis="Tử linh sư truyền linh hồn mới vào hình nhân gỗ theo cấm thuật thế giới",
+            entity_updates=[{"entity_id": "v_doll", "status": "active", "state": {"is_empty_vessel": False}}],
+        )
+        self.assertTrue(c_necro["revision_id"])
 
 
 if __name__ == "__main__":

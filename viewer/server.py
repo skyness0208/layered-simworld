@@ -1716,6 +1716,15 @@ def load_world_snapshot(
                         rev_by_id[cutoff_rev]["seq_no"]
                     )
 
+            active_t1_host_id = (
+                str(user_session_state["host_entity_id"])
+                if user_session_state
+                and user_session_state["mode"] == "possessing"
+                and user_session_state["possession_mode"] == "T1"
+                and user_session_state.get("host_entity_id")
+                else None
+            )
+
             mem_rows = conn.execute(
                 """
                 SELECT
@@ -1778,6 +1787,12 @@ def load_world_snapshot(
                     and rev_seq is not None
                     and int(rev_seq) > owner_t3_cutoff
                 )
+                t1_hidden = bool(
+                    active_t1_host_id is not None
+                    and md["owner_entity_id"] == active_t1_host_id
+                    and vis == "active"
+                    and is_meta
+                )
 
                 mem_item = {
                     "memory_id": md["memory_id"],
@@ -1804,6 +1819,7 @@ def load_world_snapshot(
                         for eid in (paradox_to if isinstance(paradox_to, list) else [])
                     ],
                     "t3_hidden_post_cutoff": t3_hidden,
+                    "t1_hidden_meta": t1_hidden,
                     "created_at": md["created_at"],
                     "updated_at": md["updated_at"],
                 }
@@ -1853,6 +1869,7 @@ def load_world_snapshot(
                     m["visibility_status"] == "active"
                     and m.get("revision_status") == "active"
                     and not m.get("t3_hidden_post_cutoff")
+                    and not m.get("t1_hidden_meta")
                 ):
                     active_mems_by_owner_desc.setdefault(m["owner_entity_id"], []).append(m)
             for oid, desc_list in active_mems_by_owner_desc.items():

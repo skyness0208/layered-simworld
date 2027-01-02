@@ -40,6 +40,7 @@ WRITE_TOOLS = frozenset(
         "commit_sim_turn",
         "apply_outchat_command",
         "rollback_to_revision",
+        "restore_world",
     }
 )
 READ_TOOLS = frozenset(
@@ -47,6 +48,8 @@ READ_TOOLS = frozenset(
         "load_turn_context",
         "search_world_records",
         "inspect_revision_history",
+        "check_world_health",
+        "backup_world",
     }
 )
 SYSTEM_SLASH_COMMANDS = frozenset(
@@ -74,6 +77,11 @@ SYSTEM_SLASH_COMMANDS = frozenset(
         "/plan",
         "/learn",
         "/boost",
+        "/swarm",
+        "/automation",
+        "/browser",
+        "/grill-me",
+        "/teamwork",
     }
 )
 NON_CONTINUABLE_TERMINATION_REASONS = frozenset(

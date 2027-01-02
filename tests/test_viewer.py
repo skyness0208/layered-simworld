@@ -1537,6 +1537,38 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertIn("Ngoài cửa sổ (FTS5)", html_text)
         self.assertIn("Đang nạp tự động", html_text)
 
+        # Active T1 meta lock parity: Viewer MUST exclude meta memories of active T1 host from auto-window!
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "m_t1_meta_locked",
+                "owner_entity_id": "e_linh",
+                "content": "Bí mật Out-chat bị khóa trong T1",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+        )
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_linh", "possession_mode": "T1"},
+        )
+        st_t1, _, raw_t1 = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_t1, 200)
+        d_t1 = json.loads(raw_t1.decode("utf-8"))
+        ctx_t1 = self.db.load_turn_context(
+            conversation_id=conv_id, active_entity_ids=["e_linh"], memories_per_entity_limit=40
+        )
+        eng_t1_ids = {m["memory_id"] for m in ctx_t1["memories_by_entity"]["e_linh"]}
+        atlas_t1_ids = {
+            m["memory_id"]
+            for m in d_t1["memories_and_knowledge"]
+            if m["owner_entity_id"] == "e_linh" and m.get("in_auto_context_window")
+        }
+        self.assertEqual(eng_t1_ids, atlas_t1_ids)
+        self.assertNotIn("m_t1_meta_locked", atlas_t1_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

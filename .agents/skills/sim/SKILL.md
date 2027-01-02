@@ -20,7 +20,7 @@ do hook `PreToolUse` tự bơm (truyền `"auto"`).
 2. **Sau `/compact`:** Dùng `SKILL.md` cho luật cố định. Gặp tình huống đặc thù
    / `rulebook_ref`, mở đúng đoạn `luat_nen_goc.txt` **1 lần** nếu chưa có trong
    ngữ cảnh (cấm đọc lặp):
-   `M1-4:L1-125 | M5-7:L126-214 | M8-10:L215-312 | M11-14:L313-413 | M15-18:L414-482 | M19-24:L483-628`.
+   `M1-4:L1-110 | M5-7:L111-213 | M8-10:L215-295 | M11-14:L297-402 | M15-18:L404-491 | M19-24:L493-628`.
 
 ## 2. Chu trình mọi lượt sau `/sim`
 

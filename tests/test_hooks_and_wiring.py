@@ -1112,6 +1112,52 @@ class Branch3WiringAndHooksTest(unittest.TestCase):
         self.assertEqual(rc, 0, stderr_text)
         self.assertEqual(parsed, {})
 
+        # Additional system slash commands (/swarm, /automation, /browser, /grill-me, /teamwork)
+        # and maintenance tools (check_world_health, backup_world, restore_world) must not false-nag!
+        for sys_slash in ("/swarm", "/automation", "/browser", "/grill-me", "/teamwork"):
+            rc, _, stderr_text, parsed = self._run_hook_cmd(
+                {
+                    "hookEventName": "Stop",
+                    "conversationId": turn2_conv,
+                    "lastUserInput": sys_slash,
+                    "continuationActive": False,
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": True,
+                }
+            )
+            self.assertEqual(rc, 0, stderr_text)
+            self.assertEqual(parsed, {}, f"Unexpected Stop nag on {sys_slash}")
+
+        for maint_tool, maint_prompt in (
+            ("mcp_sim-db_check_world_health", "(Kiểm tra sức khỏe thế giới)"),
+            ("mcp_sim-db_backup_world", "(Sao lưu thế giới)"),
+            ("mcp_sim-db_restore_world", "(Khôi phục bản sao lưu)"),
+        ):
+            rc, _, stderr_text, parsed = self._run_hook_cmd(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": turn2_conv,
+                    "lastUserInput": maint_prompt,
+                    "toolCall": {"id": f"tc_{maint_tool}", "name": maint_tool, "args": {}},
+                    "result": json.dumps({"ok": True}),
+                    "error": "",
+                }
+            )
+            self.assertEqual(rc, 0, stderr_text)
+            self.assertEqual(parsed, {})
+            rc, _, stderr_text, parsed = self._run_hook_cmd(
+                {
+                    "hookEventName": "Stop",
+                    "conversationId": turn2_conv,
+                    "lastUserInput": maint_prompt,
+                    "continuationActive": False,
+                    "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": True,
+                }
+            )
+            self.assertEqual(rc, 0, stderr_text)
+            self.assertEqual(parsed, {}, f"Unexpected Stop nag after {maint_tool}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,7 +41,19 @@ VALID_EVENT_VISIBILITY_SCOPES = frozenset(
 _SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _PREFIXED_NUM_TIME_RE = re.compile(r"^\s*([^\d]+?)\s+(-?\d+(?:\.\d+)?)\s*$")
+_COMPOUND_PREFIXED_NUM_TIME_RE = re.compile(
+    r"^\s*([^\d]+?)\s+(-?\d+(?:\.\d+)?)"
+    r"(?:\s*(?:[-–—,|/(]|\s+(?:buổi|sáng|trưa|chiều|tối|đêm|khuya|rạng|lúc|vào|morning|afternoon|evening|night|noon|midnight|at)).*)$",
+    re.IGNORECASE,
+)
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _norm_loc(val: Any) -> str:
+    """Case- and whitespace-insensitive canonical location key (preserves display casing separately)."""
+    if val is None:
+        return ""
+    return re.sub(r"\s+", " ", str(val).strip()).casefold()
 _UNCERTAIN_SOURCE_BASIS_RE = re.compile(
     r"(?:^|[\s,;:./_(-])(?:"
     r"rumor|rumour|hearsay|gossip|speculat\w*|guess\w*|hypoth\w*|inferred|deduc\w*|unverified|unconfirmed|secondhand|alleged\w*|misheard"
@@ -71,7 +83,7 @@ def _reject_internal_underscore_keys(obj: Any, *, context: str, _path: str = "")
                     details={
                         "context": context,
                         "forbidden_key": cur_path,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                     },
                 )
             _reject_internal_underscore_keys(v, context=context, _path=cur_path)
@@ -99,7 +111,7 @@ def _validate_sim_memory_epistemics(
             details={
                 "context": context,
                 "field": "source_basis",
-                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
             },
         )
     if epistemic_status == "confirmed" and src_clean and _UNCERTAIN_SOURCE_BASIS_RE.search(src_clean):
@@ -115,7 +127,7 @@ def _validate_sim_memory_epistemics(
                 "source_basis": src_clean,
                 "epistemic_status": epistemic_status,
                 "suggested_epistemic_statuses": ["unverified", "inferred"],
-                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
             },
         )
 
@@ -2198,6 +2210,7 @@ class SimEngineDB:
         context: str = "entity_updates",
         from_sim: bool = False,
         has_reality_edit_perm: bool = False,
+        has_world_mechanism_basis: bool = False,
     ) -> str:
         _validate_dict_keys(data, ENTITY_KEYS, context=context)
         if data.get("state") is not None and not isinstance(data["state"], dict):
@@ -2275,7 +2288,7 @@ class SimEngineDB:
                     details={
                         "entity_id": entity_id,
                         "status": req_create_status,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                     },
                 )
             state_obj = (
@@ -2332,7 +2345,7 @@ class SimEngineDB:
                     details={
                         "entity_id": entity_id,
                         "status": req_status_norm,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                     },
                 )
             if not has_reality_edit_perm:
@@ -2344,7 +2357,7 @@ class SimEngineDB:
                         "entity_id": entity_id,
                         "status": cur_sys_status,
                         "rulebook_ref": (
-                            "luat_nen_goc.txt#L483-L560" if was_pruned else "luat_nen_goc.txt#L126-L165"
+                            "luat_nen_goc.txt#L556-L572" if was_pruned else "luat_nen_goc.txt#L46-L58,L575-L595"
                         ),
                     },
                 )
@@ -2377,7 +2390,7 @@ class SimEngineDB:
                         details={
                             "entity_id": entity_id,
                             "status": req_upd_status,
-                            "rulebook_ref": "luat_nen_goc.txt#L176-L214",
+                            "rulebook_ref": "luat_nen_goc.txt#L178-L212",
                         },
                     )
                 raise PermissionDeniedError(
@@ -2387,7 +2400,7 @@ class SimEngineDB:
                     details={
                         "entity_id": entity_id,
                         "status": req_upd_status,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                     },
                 )
         has_effective_fields = any(
@@ -2470,11 +2483,45 @@ class SimEngineDB:
                 new_state["t3_implanted"] = True
             if cur_t3_cutoff:
                 new_state["t3_implanted_meta_cutoff_revision"] = cur_t3_cutoff
-        # Auto-preserve is_empty_vessel flag across Sim-chat full state replacements (Mục 7.3 [T4])
-        if from_sim and cur_state.get("is_empty_vessel") is True and "is_empty_vessel" not in new_state:
-            new_state["is_empty_vessel"] = True
+        # Auto-preserve is_empty_vessel flag across Sim-chat full state replacements, and guard
+        # explicit stripping / casual re-animation of collapsed T4 empty vessels (Mục 7.3 [T4]).
+        was_empty_vessel = cur_state.get("is_empty_vessel") is True
+        if from_sim and was_empty_vessel:
+            if "is_empty_vessel" not in new_state:
+                new_state["is_empty_vessel"] = True
+            elif new_state.get("is_empty_vessel") is not True and not has_reality_edit_perm and not has_world_mechanism_basis:
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot strip 'is_empty_vessel' on empty vessel '{entity_id}' without "
+                    "'world_mechanism_basis' (e.g. genuine soul/identity awakening permitted by world rules) "
+                    "or an Out-chat 'sim_reality_edit_granted' permission (§7.3 [T4]).",
+                    details={
+                        "entity_id": entity_id,
+                        "rulebook_ref": "luat_nen_goc.txt#L209-L212",
+                    },
+                )
 
         new_status = _opt_str(data, "status", "active" if was_pruned else cur["status"])
+        if (
+            from_sim
+            and str(cur["status"] or "").lower() == "inanimate"
+            and was_empty_vessel
+            and str(new_status or "").lower() != "inanimate"
+            and str(new_status or "").lower() not in ("deleted", "pruned_by_rollback")
+            and not has_reality_edit_perm
+            and not has_world_mechanism_basis
+        ):
+            raise PermissionDeniedError(
+                f"Sim-chat cannot casually re-animate T4-collapsed inanimate empty vessel '{entity_id}' "
+                f"to status='{new_status}' without 'world_mechanism_basis' (e.g. necromancy, soul infusion, "
+                "or golem activation permitted by world rules) or an Out-chat 'sim_reality_edit_granted' "
+                "permission (§7.3 [T4]).",
+                details={
+                    "entity_id": entity_id,
+                    "previous_status": "inanimate",
+                    "requested_status": new_status,
+                    "rulebook_ref": "luat_nen_goc.txt#L209-L212",
+                },
+            )
         old_loc_clean = str(cur["location_ref"] or "").strip()
         new_loc_raw = _opt_str(data, "location_ref", cur["location_ref"])
         new_loc_clean = new_loc_raw.strip()
@@ -2508,20 +2555,36 @@ class SimEngineDB:
                 entity_id,
             ),
         )
-        if not was_pruned and old_loc_clean and new_loc_clean != old_loc_clean and new_status != "deleted":
+        if not was_pruned and old_loc_clean and _norm_loc(new_loc_clean) != _norm_loc(old_loc_clean) and new_status != "deleted":
             # Carried items whose location_ref matched the holder's previous room follow the holder
-            # (normalized to '' = follows holder); items stored in a different vault stay untouched!
-            conn.execute(
+            # (normalized to '' = follows holder); items explicitly stored at a separate location
+            # (_stored_at_location=True) stay where stored even if the holder merely passes through!
+            old_loc_norm = _norm_loc(old_loc_clean)
+            held_item_rows = conn.execute(
                 """
-                UPDATE items_and_resources
-                SET location_ref = '', updated_at_revision = ?, updated_at = ?
+                SELECT item_id, location_ref, properties_json
+                FROM items_and_resources
                 WHERE world_id = ?
                   AND owner_or_holder = ?
                   AND operational_state != 'deleted'
-                  AND TRIM(COALESCE(location_ref, '')) = ?
+                  AND TRIM(COALESCE(location_ref, '')) != ''
                 """,
-                (revision_id, now, world_id, entity_id, old_loc_clean),
-            )
+                (world_id, entity_id),
+            ).fetchall()
+            for hir in held_item_rows:
+                if _norm_loc(hir["location_ref"]) != old_loc_norm:
+                    continue
+                h_props = _loads(hir["properties_json"], {})
+                if isinstance(h_props, dict) and h_props.get("_stored_at_location") is True:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE items_and_resources
+                    SET location_ref = '', updated_at_revision = ?, updated_at = ?
+                    WHERE world_id = ? AND item_id = ?
+                    """,
+                    (revision_id, now, world_id, hir["item_id"]),
+                )
         if new_status == "deleted" and not was_deleted:
             self._finalize_entity_deletion(
                 conn,
@@ -2884,7 +2947,7 @@ class SimEngineDB:
                                     "rule_key": rule_key,
                                     "existing_origin": prev_sc_origin,
                                     "requested_origin": req_origin,
-                                    "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                    "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                                 },
                             )
                         raise PermissionDeniedError(
@@ -2895,7 +2958,7 @@ class SimEngineDB:
                                 "rule_key": rule_key,
                                 "existing_origin": prev_sc_origin,
                                 "requested_origin": req_origin,
-                                "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                             },
                         )
                     scope_obj_final["origin"] = "inferred_default"
@@ -2913,7 +2976,7 @@ class SimEngineDB:
                     details={
                         "rule_key": rule_key,
                         "requested_origin": req_origin,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                     },
                 )
         scope_json = _dumps(scope_obj_final)
@@ -3080,7 +3143,7 @@ class SimEngineDB:
         if from_sim and raw_can_unlock is not None:
             raise PermissionDeniedError(
                 "Sim-chat cannot set or alter 'can_unlock_outchat_locks'; only Out-chat may authorize unlocking Out-chat locks.",
-                details={"rulebook_ref": "luat_nen_goc.txt#L126-L165"},
+                details={"rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595"},
             )
 
         permission_id = data.get("permission_id") or _new_id("perm")
@@ -3190,7 +3253,7 @@ class SimEngineDB:
                     details={
                         "holder_entity_id": holder_str,
                         "status": "inanimate",
-                        "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                        "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                     },
                 )
             sess_perm_chk = self._get_session_row(conn, world_id)
@@ -3209,7 +3272,7 @@ class SimEngineDB:
                     "with an Out-chat observer permission.",
                     details={
                         "permission_id": permission_id,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                        "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                     },
                 )
 
@@ -3346,7 +3409,7 @@ class SimEngineDB:
                     "but no active Out-chat premise exists in this world.",
                     details={
                         "acquisition_basis": acq_basis_str,
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
         else:
@@ -3368,7 +3431,7 @@ class SimEngineDB:
                     details={
                         "owner_or_holder": str(req_holder),
                         "entity_status": req_holder_row["status"],
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
 
@@ -3390,7 +3453,7 @@ class SimEngineDB:
                     details={
                         "item_id": item_id,
                         "operational_state": op_state,
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
             if from_sim and (not acq_basis_str or not acq_reason_clean):
@@ -3405,7 +3468,7 @@ class SimEngineDB:
                         "item_id": item_id,
                         "name": str(name),
                         "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
             create_qty = _opt_float(data, "quantity", 1.0, context=context)
@@ -3415,7 +3478,7 @@ class SimEngineDB:
                     details={
                         "item_id": item_id,
                         "quantity": create_qty,
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
             props = (
@@ -3431,6 +3494,15 @@ class SimEngineDB:
                     "reason": acq_reason_clean,
                     "revision_id": revision_id,
                 }
+            create_loc_raw = _opt_str(data, "location_ref", "")
+            create_holder = data.get("owner_or_holder")
+            if create_holder is not None and str(create_holder).strip() and create_loc_raw.strip():
+                ch_row = conn.execute(
+                    "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+                    (world_id, str(create_holder).strip()),
+                ).fetchone()
+                if ch_row is not None and _norm_loc(ch_row["location_ref"]) and _norm_loc(create_loc_raw) != _norm_loc(ch_row["location_ref"]):
+                    props["_stored_at_location"] = True
             conn.execute(
                 """
                 INSERT INTO items_and_resources (
@@ -3445,8 +3517,8 @@ class SimEngineDB:
                     world_id,
                     str(name),
                     _opt_str(data, "item_kind", "object"),
-                    data.get("owner_or_holder"),
-                    _opt_str(data, "location_ref", ""),
+                    create_holder,
+                    create_loc_raw,
                     op_state,
                     create_qty,
                     _to_text_or_json(data.get("access_conditions", "")),
@@ -3477,7 +3549,7 @@ class SimEngineDB:
                 details={
                     "item_id": item_id,
                     "reason": "deleted",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         op_state = (
@@ -3497,7 +3569,7 @@ class SimEngineDB:
                 details={
                     "item_id": item_id,
                     "operational_state": "deleted",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         is_restoring_state = (
@@ -3525,7 +3597,7 @@ class SimEngineDB:
                     "previous_operational_state": cur["operational_state"],
                     "requested_operational_state": op_state,
                     "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         new_qty = _opt_float(data, "quantity", float(cur["quantity"]), context=context)
@@ -3535,7 +3607,7 @@ class SimEngineDB:
                 details={
                     "item_id": item_id,
                     "quantity": new_qty,
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         if (
@@ -3558,7 +3630,7 @@ class SimEngineDB:
                     "previous_quantity": cur["quantity"],
                     "requested_quantity": new_qty,
                     "valid_acquisition_bases": sorted(VALID_ACQUISITION_BASES),
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         access_basis_clean = _opt_str(data, "access_basis", "").strip()
@@ -3595,9 +3667,9 @@ class SimEngineDB:
             recv_loc_now = str(req_holder_row["location_ref"] or "").strip()
             recv_loc_before = (before_entity_locs or {}).get(new_holder_id, "")
 
-            colocated_before = bool(recv_loc_before and item_loc_before and recv_loc_before == item_loc_before)
-            colocated_now = bool(recv_loc_now and item_loc_now and recv_loc_now == item_loc_now)
-            distinct_known = bool(recv_loc_now and item_loc_now and recv_loc_now != item_loc_now)
+            colocated_before = bool(recv_loc_before and item_loc_before and _norm_loc(recv_loc_before) == _norm_loc(item_loc_before))
+            colocated_now = bool(recv_loc_now and item_loc_now and _norm_loc(recv_loc_now) == _norm_loc(item_loc_now))
+            distinct_known = bool(recv_loc_now and item_loc_now and _norm_loc(recv_loc_now) != _norm_loc(item_loc_now))
             if distinct_known and not colocated_before and not colocated_now and not access_basis_clean:
                 raise InvalidItemError(
                     f"Cannot transfer/pick up item '{item_id}' ({cur['name']}) at '{item_loc_now}' "
@@ -3611,14 +3683,45 @@ class SimEngineDB:
                         "target_holder": new_holder_id,
                         "target_location_ref": recv_loc_now,
                         "reason": "remote_transfer_without_access_basis",
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
 
-        # Also guard against remote relocation (pulling an item from another room) and remote stripping
+        # Also guard against remote relocation (pulling an item from another room — including
+        # clearing location_ref='' on a remotely stored item!) and remote stripping
         # (setting owner_or_holder=None or a freeform holder string on a remote entity's item) without access_basis!
         explicit_loc_supplied = "location_ref" in data and data.get("location_ref") is not None
         explicit_loc_str = str(data.get("location_ref") or "").strip() if explicit_loc_supplied else ""
+        # Guard against silently stripping/weakening existing access_conditions or cost_or_depletion in Sim-chat (§13)
+        if from_sim:
+            old_ac_str = str(cur.get("access_conditions") or "").strip()
+            old_cost_str = str(cur.get("cost_or_depletion") or "").strip()
+            ac_changed = (
+                "access_conditions" in data
+                and bool(old_ac_str)
+                and _to_text_or_json(data["access_conditions"]).strip() != old_ac_str
+            )
+            cost_changed = (
+                "cost_or_depletion" in data
+                and bool(old_cost_str)
+                and _to_text_or_json(data["cost_or_depletion"]).strip() != old_cost_str
+            )
+            if (ac_changed or cost_changed) and not (acq_basis_str and acq_reason_clean):
+                raise ValidationError(
+                    f"Modifying or clearing existing 'access_conditions' / 'cost_or_depletion' on item "
+                    f"'{item_id}' ({cur['name']}) in Sim-chat requires 'acquisition_basis' and 'acquisition_reason' "
+                    "explaining the valid in-world mechanism (e.g. unsealing, reforging, lifting curse; "
+                    "self-check character capabilities per §13).",
+                    details={
+                        "item_id": item_id,
+                        "name": cur["name"],
+                        "previous_access_conditions": old_ac_str,
+                        "previous_cost_or_depletion": old_cost_str,
+                        "reason": "restriction_modification_without_basis",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                    },
+                )
+
         if (
             from_sim
             and not access_basis_clean
@@ -3632,12 +3735,21 @@ class SimEngineDB:
             ).fetchone()
             act_loc_now = str(act_row["location_ref"] or "").strip() if act_row else ""
             act_loc_before = (before_entity_locs or {}).get(act_id, "")
-            actor_coloc_before = bool(act_loc_before and item_loc_before and act_loc_before == item_loc_before)
-            actor_coloc_now = bool(act_loc_now and item_loc_now and act_loc_now == item_loc_now)
-            actor_distinct_known = bool(act_loc_now and item_loc_now and act_loc_now != item_loc_now)
+            actor_coloc_before = bool(act_loc_before and item_loc_before and _norm_loc(act_loc_before) == _norm_loc(item_loc_before))
+            actor_coloc_now = bool(act_loc_now and item_loc_now and _norm_loc(act_loc_now) == _norm_loc(item_loc_now))
+            actor_distinct_known = bool(act_loc_now and item_loc_now and _norm_loc(act_loc_now) != _norm_loc(item_loc_now))
             old_holder_str = str(old_holder).strip() if old_holder is not None else ""
-            old_holder_acted = bool(
-                old_holder_str and event_actor_ids and old_holder_str in event_actor_ids
+            old_holder_loc_now = str(old_holder_row["location_ref"] or "").strip() if old_holder_row is not None else ""
+            old_holder_loc_before = (before_entity_locs or {}).get(old_holder_str, "") if old_holder_str else ""
+            old_holder_coloc = bool(
+                (old_holder_loc_now and item_loc_now and _norm_loc(old_holder_loc_now) == _norm_loc(item_loc_now))
+                or (old_holder_loc_before and item_loc_before and _norm_loc(old_holder_loc_before) == _norm_loc(item_loc_before))
+            )
+            old_holder_acted_colocated = bool(
+                old_holder_str
+                and old_holder_coloc
+                and event_actor_ids
+                and old_holder_str in event_actor_ids
             )
 
             # 1) Remote stripping / forced drop (owner_or_holder -> None or freeform string)
@@ -3647,8 +3759,7 @@ class SimEngineDB:
                 and actor_distinct_known
                 and not actor_coloc_before
                 and not actor_coloc_now
-                and old_holder_str != act_id
-                and not old_holder_acted
+                and not old_holder_acted_colocated
             ):
                 raise InvalidItemError(
                     f"Cannot strip or reassign holder of remote item '{item_id}' ({cur['name']}) at "
@@ -3661,23 +3772,29 @@ class SimEngineDB:
                         "actor_entity_id": act_id,
                         "actor_location_ref": act_loc_now,
                         "reason": "remote_strip_without_access_basis",
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
 
-            # 2) Remote teleportation via location_ref change (e.g. pulling item from 'vault' -> 'tower')
+            # 2) Remote teleportation via location_ref change — including clearing location_ref=''
+            #    on a remotely stored item to pull it into the holder's pocket!
+            effective_target_loc = explicit_loc_str
+            if explicit_loc_supplied and not effective_target_loc and effective_holder_row is not None:
+                effective_target_loc = str(effective_holder_row["location_ref"] or "").strip()
             if (
                 explicit_loc_supplied
-                and explicit_loc_str
-                and explicit_loc_str != item_loc_now
+                and effective_target_loc
+                and _norm_loc(effective_target_loc) != _norm_loc(item_loc_now)
                 and actor_distinct_known
                 and not actor_coloc_before
                 and not actor_coloc_now
-                and not old_holder_acted
+                and not old_holder_acted_colocated
             ):
-                # Allow naturally if ANY living entity moved from item_loc_before -> explicit_loc_str this turn (courier/holder carried it)
+                # Allow naturally if ANY living entity moved from item_loc_before -> effective_target_loc this turn (courier/holder carried it)
                 carrier_moved = False
                 if before_entity_locs and item_loc_before:
+                    ilb_norm = _norm_loc(item_loc_before)
+                    et_norm = _norm_loc(effective_target_loc)
                     cur_ent_rows = conn.execute(
                         "SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
                         (world_id,),
@@ -3685,31 +3802,31 @@ class SimEngineDB:
                     for cer in cur_ent_rows:
                         ceid = str(cer["entity_id"])
                         if (
-                            before_entity_locs.get(ceid, "") == item_loc_before
-                            and str(cer["location_ref"] or "").strip() == explicit_loc_str
+                            _norm_loc(before_entity_locs.get(ceid, "")) == ilb_norm
+                            and _norm_loc(cer["location_ref"]) == et_norm
                         ):
                             carrier_moved = True
                             break
                 if not carrier_moved and (
-                    explicit_loc_str == act_loc_now
+                    _norm_loc(effective_target_loc) == _norm_loc(act_loc_now)
                     or not old_holder_str
                     or old_holder_str == act_id
                     or old_holder_row is not None
                 ):
                     raise InvalidItemError(
                         f"Cannot relocate remote item '{item_id}' ({cur['name']}) from '{item_loc_now}' "
-                        f"to '{explicit_loc_str}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat "
+                        f"to '{effective_target_loc}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat "
                         "without 'access_basis' explaining the remote transport/telekinesis mechanism "
                         "(or moving a carrier from that location).",
                         details={
                             "item_id": item_id,
                             "name": cur["name"],
                             "item_location_ref": item_loc_now,
-                            "requested_location_ref": explicit_loc_str,
+                            "requested_location_ref": effective_target_loc,
                             "actor_entity_id": act_id,
                             "actor_location_ref": act_loc_now,
                             "reason": "remote_relocation_without_access_basis",
-                            "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                            "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                         },
                     )
 
@@ -3719,7 +3836,9 @@ class SimEngineDB:
         # 2) When dropped (owner_or_holder=None) from a real entity without explicit location_ref,
         #    automatically stamp the dropping holder's current location_ref.
         # 3) Freeform org holders (not in entities table) keep location_ref unchanged.
+        mark_stored_flag: bool | None = None
         if holder_changed and new_holder is None and old_holder_row is not None:
+            mark_stored_flag = False
             if explicit_loc_supplied and explicit_loc_str:
                 final_loc = explicit_loc_str
             else:
@@ -3729,17 +3848,26 @@ class SimEngineDB:
                 final_loc = old_h_loc or str(cur["location_ref"] or "")
         elif holder_changed and req_holder_row is not None:
             holder_cur_loc = str(req_holder_row["location_ref"] or "").strip()
-            if explicit_loc_supplied and explicit_loc_str and explicit_loc_str != holder_cur_loc:
+            if explicit_loc_supplied and explicit_loc_str and _norm_loc(explicit_loc_str) != _norm_loc(holder_cur_loc):
                 final_loc = explicit_loc_str
+                mark_stored_flag = True
             else:
                 final_loc = ""
+                mark_stored_flag = False
         elif explicit_loc_supplied:
             if (
                 effective_holder_row is not None
                 and explicit_loc_str
-                and explicit_loc_str == str(effective_holder_row["location_ref"] or "").strip()
+                and _norm_loc(explicit_loc_str) == _norm_loc(effective_holder_row["location_ref"])
             ):
                 final_loc = ""
+                mark_stored_flag = False
+            elif effective_holder_row is not None and not explicit_loc_str:
+                final_loc = ""
+                mark_stored_flag = False
+            elif effective_holder_row is not None and explicit_loc_str:
+                final_loc = explicit_loc_str
+                mark_stored_flag = True
             else:
                 final_loc = explicit_loc_str
         else:
@@ -3760,6 +3888,10 @@ class SimEngineDB:
             for sys_k, sys_v in cur_props_existing.items():
                 if str(sys_k).startswith("_") and sys_k not in props:
                     props[sys_k] = sys_v
+        if mark_stored_flag is True:
+            props["_stored_at_location"] = True
+        elif mark_stored_flag is False:
+            props.pop("_stored_at_location", None)
         if acq_basis_str or acq_reason_clean:
             props["_acquisition"] = {
                 "basis": acq_basis_str or ("sim_unspecified" if from_sim else "outchat"),
@@ -3820,6 +3952,7 @@ class SimEngineDB:
         allowed_keys: frozenset[str] = ITEM_USAGE_KEYS,
         context: str = "item_usages",
         actor_entity_id: str | None = None,
+        event_actor_ids: set[str] | None = None,
         before_entity_locs: dict[str, str] | None = None,
         before_item_states: dict[str, tuple[Any, str]] | None = None,
     ) -> dict[str, Any]:
@@ -3837,7 +3970,7 @@ class SimEngineDB:
                 details={
                     "item_id": item_id,
                     "reason": "not_found",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         cur = dict(row)
@@ -3847,7 +3980,7 @@ class SimEngineDB:
                 details={
                     "item_id": item_id,
                     "reason": "deleted",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         raw_qty = (
@@ -3879,7 +4012,7 @@ class SimEngineDB:
                         "name": cur["name"],
                         "operational_state": cur["operational_state"],
                         "reason": "not_operational",
-                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                     },
                 )
         new_qty = float(cur["quantity"]) - consume_qty
@@ -3892,7 +4025,7 @@ class SimEngineDB:
                     "available_quantity": cur["quantity"],
                     "consume_quantity": consume_qty,
                     "reason": "insufficient_quantity",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         new_qty = max(0.0, new_qty)
@@ -3913,7 +4046,7 @@ class SimEngineDB:
                 details={
                     "item_id": item_id,
                     "new_operational_state": "deleted",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
         is_restoring_via_use = (
@@ -3933,7 +4066,7 @@ class SimEngineDB:
                     "previous_operational_state": cur["operational_state"],
                     "requested_operational_state": new_state,
                     "reason": "restoration_via_usage_forbidden",
-                    "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                 },
             )
 
@@ -3953,13 +4086,17 @@ class SimEngineDB:
 
             item_loc_now = str(cur.get("location_ref") or "").strip()
             holder_id = cur.get("owner_or_holder")
-            if not item_loc_now and holder_id:
-                holder_row = conn.execute(
+            holder_id_str = str(holder_id).strip() if holder_id is not None else ""
+            holder_row = (
+                conn.execute(
                     "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
-                    (world_id, str(holder_id)),
+                    (world_id, holder_id_str),
                 ).fetchone()
-                if holder_row is not None:
-                    item_loc_now = str(holder_row["location_ref"] or "").strip()
+                if holder_id_str
+                else None
+            )
+            if not item_loc_now and holder_row is not None:
+                item_loc_now = str(holder_row["location_ref"] or "").strip()
 
             b_holder, b_item_loc = (before_item_states or {}).get(
                 item_id, (holder_id, str(cur.get("location_ref") or "").strip())
@@ -3968,14 +4105,29 @@ class SimEngineDB:
             if not item_loc_before and b_holder is not None and str(b_holder).strip():
                 item_loc_before = (before_entity_locs or {}).get(str(b_holder).strip(), "")
 
-            colocated_before = bool(actor_loc_before and item_loc_before and actor_loc_before == item_loc_before)
-            colocated_now = bool(actor_loc_now and item_loc_now and actor_loc_now == item_loc_now)
-            if actor_loc_now and item_loc_now and actor_loc_now != item_loc_now:
+            colocated_before = bool(actor_loc_before and item_loc_before and _norm_loc(actor_loc_before) == _norm_loc(item_loc_before))
+            colocated_now = bool(actor_loc_now and item_loc_now and _norm_loc(actor_loc_now) == _norm_loc(item_loc_now))
+            # Parallel multi-scene support: if the item's own colocated holder acted in `events`
+            # this turn, allow the holder to consume/use their own item even when top-level
+            # `actor_entity_id` is another character in a different scene!
+            holder_loc_now = str(holder_row["location_ref"] or "").strip() if holder_row is not None else ""
+            holder_loc_before = (before_entity_locs or {}).get(holder_id_str, "") if holder_id_str else ""
+            holder_acted_colocated = bool(
+                holder_row is not None
+                and holder_id_str
+                and event_actor_ids
+                and holder_id_str in event_actor_ids
+                and (
+                    (holder_loc_now and item_loc_now and _norm_loc(holder_loc_now) == _norm_loc(item_loc_now))
+                    or (holder_loc_before and item_loc_before and _norm_loc(holder_loc_before) == _norm_loc(item_loc_before))
+                )
+            )
+            if actor_loc_now and item_loc_now and _norm_loc(actor_loc_now) != _norm_loc(item_loc_now):
                 remote_access_note = (
                     f"Item '{item_id}' is at '{item_loc_now}' (holder={holder_id}) "
                     f"while actor '{actor_entity_id}' is at '{actor_loc_now}'."
                 )
-                if not colocated_before and not colocated_now and not access_basis:
+                if not colocated_before and not colocated_now and not holder_acted_colocated and not access_basis:
                     raise InvalidItemError(
                         f"Cannot use/consume item '{item_id}' ({cur['name']}) at '{item_loc_now}' "
                         f"from actor '{actor_entity_id}' at '{actor_loc_now}' without 'access_basis' "
@@ -3988,7 +4140,7 @@ class SimEngineDB:
                             "actor_entity_id": actor_entity_id,
                             "actor_location_ref": actor_loc_now,
                             "reason": "remote_use_without_access_basis",
-                            "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                            "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                         },
                     )
             elif (not actor_loc_now or not item_loc_now) and holder_id and holder_id != actor_entity_id:
@@ -4084,7 +4236,7 @@ class SimEngineDB:
                     details={
                         "owner_entity_id": owner_entity_id,
                         "status": "inanimate",
-                        "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                        "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                     },
                 )
             if visibility_status != "active":
@@ -4105,7 +4257,7 @@ class SimEngineDB:
                     "when creating a new memory (use memory_updates with erased=true on existing memories).",
                     details={
                         "tags": tags,
-                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     },
                 )
             if _is_t3_implanted_memory(tags, source_basis) or _is_meta_memory(tags, source_basis):
@@ -4115,7 +4267,7 @@ class SimEngineDB:
                     details={
                         "tags": tags,
                         "source_basis": source_basis,
-                        "rulebook_ref": "luat_nen_goc.txt#L126-L210",
+                        "rulebook_ref": "luat_nen_goc.txt#L178-L212,L575-L595",
                     },
                 )
             _validate_sim_memory_epistemics(
@@ -4241,7 +4393,7 @@ class SimEngineDB:
                     "(use the boolean 'erased' field instead).",
                     details={
                         "memory_id": memory_id,
-                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     },
                 )
             # Preserve internal erased origin tags unless explicitly toggled via `erased`
@@ -4280,7 +4432,7 @@ class SimEngineDB:
                     f"Sim-chat ({context}) cannot clear 'source_basis' on existing memory '{memory_id}' to empty.",
                     details={
                         "memory_id": memory_id,
-                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     },
                 )
             if "source_basis" in data or "epistemic_status" in data:
@@ -4301,7 +4453,7 @@ class SimEngineDB:
                         "memory_id": memory_id,
                         "current_owner_entity_id": cur["owner_entity_id"],
                         "requested_owner_entity_id": owner_entity_id,
-                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     },
                 )
             if cur["visibility_status"] != "active":
@@ -4311,7 +4463,7 @@ class SimEngineDB:
                     details={
                         "memory_id": memory_id,
                         "visibility_status": cur["visibility_status"],
-                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     },
                 )
             cur_owner_row = conn.execute(
@@ -4329,7 +4481,7 @@ class SimEngineDB:
                         "memory_id": memory_id,
                         "owner_entity_id": cur["owner_entity_id"],
                         "owner_status": cur_owner_row["status"],
-                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                        "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     },
                 )
             if _is_erased_memory(cur_tags):
@@ -4348,7 +4500,7 @@ class SimEngineDB:
                                 "owner_entity_id": cur["owner_entity_id"],
                                 "erased": True,
                                 "erased_layer": "sim",
-                                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                             },
                         )
                 else:
@@ -4364,7 +4516,7 @@ class SimEngineDB:
                                 "owner_entity_id": cur["owner_entity_id"],
                                 "erased": True,
                                 "erased_layer": "outchat",
-                                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                             },
                         )
                     self._validate_sim_rule_permission(
@@ -4384,7 +4536,7 @@ class SimEngineDB:
                                 "owner_entity_id": cur["owner_entity_id"],
                                 "erased": True,
                                 "erased_layer": "outchat",
-                                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                                "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                             },
                         )
             if visibility_status != cur["visibility_status"]:
@@ -4465,7 +4617,7 @@ class SimEngineDB:
                             "memory_id": memory_id,
                             "tags": tags,
                             "source_basis": source_basis,
-                            "rulebook_ref": "luat_nen_goc.txt#L126-L210",
+                            "rulebook_ref": "luat_nen_goc.txt#L178-L212,L575-L595",
                         },
                     )
                 # 4) Protect Out-chat meta memories (especially on T1/T3 hosts!) from casual unmasking/tampering in Sim-chat!
@@ -4479,7 +4631,7 @@ class SimEngineDB:
                             details={
                                 "memory_id": memory_id,
                                 "owner_entity_id": cur["owner_entity_id"],
-                                "rulebook_ref": "luat_nen_goc.txt#L176-L214",
+                                "rulebook_ref": "luat_nen_goc.txt#L178-L212",
                             },
                         )
                     self._validate_sim_rule_permission(
@@ -4497,7 +4649,7 @@ class SimEngineDB:
                             details={
                                 "memory_id": memory_id,
                                 "owner_entity_id": cur["owner_entity_id"],
-                                "rulebook_ref": "luat_nen_goc.txt#L176-L214",
+                                "rulebook_ref": "luat_nen_goc.txt#L178-L212",
                             },
                         )
 
@@ -4820,16 +4972,19 @@ class SimEngineDB:
                 # Default (§10): entities present at location_ref at START of turn (before_state)
                 # ∪ actor_entity_ids ∪ explicit witness_entity_ids (e.g. eavesdropping / telepathy).
                 colocated_before = []
-                if loc_clean and before_entity_locs is not None:
+                loc_clean_norm = _norm_loc(loc_clean)
+                if loc_clean_norm and before_entity_locs is not None:
                     colocated_before = [
-                        eid for eid, eloc in before_entity_locs.items() if eloc == loc_clean
+                        eid for eid, eloc in before_entity_locs.items() if _norm_loc(eloc) == loc_clean_norm
                     ]
-                elif loc_clean:
+                elif loc_clean_norm:
                     col_rows = conn.execute(
-                        "SELECT entity_id FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted') AND TRIM(COALESCE(location_ref, '')) = ?",
-                        (world_id, loc_clean),
+                        "SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
+                        (world_id,),
                     ).fetchall()
-                    colocated_before = [str(r["entity_id"]) for r in col_rows]
+                    colocated_before = [
+                        str(r["entity_id"]) for r in col_rows if _norm_loc(r["location_ref"]) == loc_clean_norm
+                    ]
                 witnesses_final = sorted(set(colocated_before) | set(actor_strs) | set(explicit_witnesses))
             elif vis_scope == "witnesses_only":
                 # Strictly actor_entity_ids ∪ explicit witness_entity_ids (excludes sleeping/unaware bystanders)
@@ -5456,7 +5611,7 @@ class SimEngineDB:
                             "permission_id": perm_id,
                             "ontology_keys": ont_keys_all,
                             "can_unlock_outchat_locks": False,
-                            "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                            "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                         },
                     )
                 w_ont_row = conn.execute(
@@ -5493,7 +5648,7 @@ class SimEngineDB:
                             details={
                                 "permission_id": perm_id,
                                 "added_locked_axes": added_locks,
-                                "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                             },
                         )
                     removed_locks = sorted(prev_locked_norm - req_locked_norm)
@@ -5527,7 +5682,7 @@ class SimEngineDB:
                             "Sim-chat cannot clear 'inferred_defaults' to lock open axes.",
                             details={
                                 "permission_id": perm_id,
-                                "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                             },
                         )
                     req_inf_norm = {
@@ -6028,7 +6183,7 @@ class SimEngineDB:
                                 details={
                                     "actor_entity_id": actor_entity_id,
                                     "status": act_row["status"],
-                                    "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                    "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                                 },
                             )
                         if act_row is not None and act_row["status"] == "inanimate":
@@ -6039,7 +6194,7 @@ class SimEngineDB:
                                 details={
                                     "actor_entity_id": actor_entity_id,
                                     "status": "inanimate",
-                                    "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                                    "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                                 },
                             )
                         if act_row is not None and act_row["status"] not in (
@@ -6083,7 +6238,7 @@ class SimEngineDB:
                                         details={
                                             "actor_entity_id": aid,
                                             "status": st_map[aid],
-                                            "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                                            "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                                         },
                                     )
                             if (
@@ -6099,7 +6254,7 @@ class SimEngineDB:
                                     details={
                                         "actor_entity_ids": non_obs_ids,
                                         "status": "inanimate",
-                                        "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                                        "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                                     },
                                 )
 
@@ -6156,7 +6311,7 @@ class SimEngineDB:
                                     "alter this open rule (do NOT indulge the user).",
                                     details={
                                         "rule_id": existing_r.get("rule_id"),
-                                        "rulebook_ref": "luat_nen_goc.txt#L313-L370",
+                                        "rulebook_ref": "luat_nen_goc.txt#L297-L346",
                                     },
                                 )
                             ru_copy = dict(ru)
@@ -6226,7 +6381,7 @@ class SimEngineDB:
                                 "(do NOT indulge the user).",
                                 details={
                                     "ontology_keys": sorted(clean_ont_patch.keys()),
-                                    "rulebook_ref": "luat_nen_goc.txt#L313-L370",
+                                    "rulebook_ref": "luat_nen_goc.txt#L297-L346",
                                 },
                             )
                         ont_used_mechanism = True
@@ -6295,7 +6450,7 @@ class SimEngineDB:
                                         "(or an Out-chat-granted 'sim_reality_edit_granted' permission with 'premise_override_basis').",
                                         details={
                                             "thread_id": th_id,
-                                            "rulebook_ref": "luat_nen_goc.txt#L126-L152",
+                                            "rulebook_ref": "luat_nen_goc.txt#L88-L109,L111-L128",
                                         },
                                     )
                                 if has_override_basis and not has_fulfill_desc:
@@ -6447,6 +6602,9 @@ class SimEngineDB:
                     for iid, it_row in before_state["items_and_resources"].items()
                 }
 
+                has_turn_world_mech = bool(
+                    isinstance(world_mechanism_basis, str) and world_mechanism_basis.strip()
+                )
                 applied_entities = [
                     self._upsert_entity(
                         conn,
@@ -6457,6 +6615,7 @@ class SimEngineDB:
                         context="entity_updates",
                         from_sim=True,
                         has_reality_edit_perm=has_turn_reality_edit_perm,
+                        has_world_mechanism_basis=has_turn_world_mech,
                     )
                     for e in entity_list
                 ]
@@ -6492,14 +6651,14 @@ class SimEngineDB:
                             (world_id, *non_obs_ev_actors),
                         ).fetchall()
                         distinct_now = {
-                            str(r["location_ref"] or "").strip()
+                            _norm_loc(r["location_ref"])
                             for r in loc_rows
-                            if str(r["location_ref"] or "").strip()
+                            if _norm_loc(r["location_ref"])
                         }
                         distinct_before = {
-                            before_entity_locs.get(a, "")
+                            _norm_loc(before_entity_locs.get(a, ""))
                             for a in non_obs_ev_actors
-                            if before_entity_locs.get(a, "")
+                            if _norm_loc(before_entity_locs.get(a, ""))
                         }
                         if len(loc_rows) == len(non_obs_ev_actors) and len(distinct_now) == 1 and len(distinct_before) <= 1:
                             host_id_s = str(session.get("host_entity_id") or "")
@@ -6522,6 +6681,7 @@ class SimEngineDB:
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_usages",
                             actor_entity_id=effective_turn_actor,
+                            event_actor_ids=event_actor_ids_set,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
@@ -6537,6 +6697,7 @@ class SimEngineDB:
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_consumptions",
                             actor_entity_id=effective_turn_actor,
+                            event_actor_ids=event_actor_ids_set,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
@@ -6572,6 +6733,7 @@ class SimEngineDB:
                             allowed_keys=ITEM_USAGE_KEYS | {"operation"},
                             context="item_updates",
                             actor_entity_id=effective_turn_actor,
+                            event_actor_ids=event_actor_ids_set,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
@@ -8323,7 +8485,7 @@ class SimEngineDB:
                     "whether this permission may override or must exempt these items, briefly list "
                     "them so the user makes the final decision and record any exemptions in 'limits'."
                 ),
-                "rulebook_ref": "luat_nen_goc.txt#L54-L60,L126-L152,L229-L277",
+                "rulebook_ref": "luat_nen_goc.txt#L46-L58,L111-L128,L228-L265",
                 "granted_permissions": flagged_perms,
                 "existing_sensitive_items": {
                     "outchat_premise_rules": premise_rules,
@@ -9393,8 +9555,8 @@ class SimEngineDB:
                 except ValueError:
                     pass
 
-            m_prev = _PREFIXED_NUM_TIME_RE.match(p_str)
-            m_cur = _PREFIXED_NUM_TIME_RE.match(c_str)
+            m_prev = _PREFIXED_NUM_TIME_RE.match(p_str) or _COMPOUND_PREFIXED_NUM_TIME_RE.match(p_str)
+            m_cur = _PREFIXED_NUM_TIME_RE.match(c_str) or _COMPOUND_PREFIXED_NUM_TIME_RE.match(c_str)
             if m_prev and m_cur:
                 p_label, p_num = m_prev.group(1).strip(), float(m_prev.group(2))
                 c_label, c_num = m_cur.group(1).strip(), float(m_cur.group(2))
@@ -9489,13 +9651,18 @@ class SimEngineDB:
         active_locations = sorted(
             {e["location_ref"] for e in entities if e.get("location_ref")}
         )
-        location_set = set(active_locations)
+        location_norm_to_display: dict[str, list[str]] = {}
+        for loc_d in active_locations:
+            ln = _norm_loc(loc_d)
+            if ln:
+                location_norm_to_display.setdefault(ln, []).append(loc_d)
+        location_norm_set = set(location_norm_to_display.keys())
 
         # Latest active-branch event per selected entity & per active location
         floor_seq = _get_reset_floor_seq(world)
         last_evt_by_entity: dict[str, dict[str, Any]] = {}
         last_evt_by_loc: dict[str, dict[str, Any]] = {}
-        if selected_set or location_set:
+        if selected_set or location_norm_set:
             ev_rows = conn.execute(
                 """
                 SELECT e.summary, e.details_json, e.actor_entity_ids_json, e.location_ref,
@@ -9511,7 +9678,7 @@ class SimEngineDB:
             for row in ev_rows:
                 if len(last_evt_by_entity) == len(selected_set) and len(
                     last_evt_by_loc
-                ) == len(location_set):
+                ) == len(active_locations):
                     break
                 rd_ev = dict(row)
                 if vis_filter_set is not None and not self._is_event_visible_to_entities(
@@ -9533,9 +9700,11 @@ class SimEngineDB:
                         if aid_s in selected_set and aid_s not in last_evt_by_entity:
                             last_evt_by_entity[aid_s] = info
 
-                loc = str(rd_ev["location_ref"] or "")
-                if loc in location_set and loc not in last_evt_by_loc:
-                    last_evt_by_loc[loc] = info
+                loc_norm = _norm_loc(rd_ev["location_ref"])
+                if loc_norm in location_norm_set:
+                    for disp_loc in location_norm_to_display[loc_norm]:
+                        if disp_loc not in last_evt_by_loc:
+                            last_evt_by_loc[disp_loc] = info
 
         # Active revision seq_no for entities.updated_at_revision
         ent_updated_seq: dict[str, int] = {}
@@ -9739,23 +9908,21 @@ class SimEngineDB:
             # (prevents room-blindness when active_entity_ids is filtered, without leaking their memories)
             colocated_entities: list[dict[str, Any]] = []
             if active_entity_ids is not None and entities:
-                active_locs = sorted({e["location_ref"] for e in entities if e.get("location_ref")})
-                if active_locs:
-                    loc_ph = ",".join("?" for _ in active_locs)
+                active_locs_norm = {_norm_loc(e["location_ref"]) for e in entities if _norm_loc(e.get("location_ref"))}
+                if active_locs_norm:
                     selected_set = set(selected_entity_ids)
                     co_rows = conn.execute(
-                        f"""
+                        """
                         SELECT entity_id, name, entity_kind, status, location_ref
                         FROM entities
                         WHERE world_id = ?
                           AND status NOT IN ('pruned_by_rollback', 'deleted')
-                          AND location_ref IN ({loc_ph})
                         ORDER BY location_ref, entity_id
                         """,
-                        (world_id, *active_locs),
+                        (world_id,),
                     ).fetchall()
                     for cr in co_rows:
-                        if str(cr["entity_id"]) not in selected_set:
+                        if str(cr["entity_id"]) not in selected_set and _norm_loc(cr["location_ref"]) in active_locs_norm:
                             colocated_entities.append(
                                 {
                                     "entity_id": cr["entity_id"],
@@ -9874,33 +10041,25 @@ class SimEngineDB:
             # Items relevant to selected entities or their locations (excluding soft-deleted items)
             if active_entity_ids is not None:
                 if selected_entity_ids:
-                    locations = sorted(
-                        {e["location_ref"] for e in entities if e["location_ref"]}
-                    )
-                    ent_ph = ",".join("?" for _ in selected_entity_ids)
-                    if locations:
-                        loc_ph = ",".join("?" for _ in locations)
-                        item_rows = conn.execute(
-                            f"""
-                            SELECT * FROM items_and_resources
-                            WHERE world_id = ?
-                              AND operational_state != 'deleted'
-                              AND (owner_or_holder IN ({ent_ph}) OR location_ref IN ({loc_ph}))
-                            ORDER BY item_id
-                            """,
-                            (world_id, *selected_entity_ids, *locations),
-                        ).fetchall()
-                    else:
-                        item_rows = conn.execute(
-                            f"""
-                            SELECT * FROM items_and_resources
-                            WHERE world_id = ?
-                              AND operational_state != 'deleted'
-                              AND owner_or_holder IN ({ent_ph})
-                            ORDER BY item_id
-                            """,
-                            (world_id, *selected_entity_ids),
-                        ).fetchall()
+                    locations_norm = {
+                        _norm_loc(e["location_ref"]) for e in entities if _norm_loc(e.get("location_ref"))
+                    }
+                    selected_ent_set = set(selected_entity_ids)
+                    all_item_rows = conn.execute(
+                        """
+                        SELECT * FROM items_and_resources
+                        WHERE world_id = ?
+                          AND operational_state != 'deleted'
+                        ORDER BY item_id
+                        """,
+                        (world_id,),
+                    ).fetchall()
+                    item_rows = [
+                        r
+                        for r in all_item_rows
+                        if (r["owner_or_holder"] in selected_ent_set)
+                        or (locations_norm and _norm_loc(r["location_ref"]) in locations_norm)
+                    ]
                 else:
                     item_rows = []
             else:
@@ -10196,7 +10355,7 @@ class SimEngineDB:
                         "T1 possession active: User meta-knowledge is locked; host acts strictly "
                         "from its own memories/knowledge and believes all actions are its own."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L189-L192",
+                    "rulebook_ref": "luat_nen_goc.txt#L193-L195",
                     "refs": {"host_entity_id": session.get("host_entity_id")},
                 }
             )
@@ -10209,7 +10368,7 @@ class SimEngineDB:
                         "T2 transcendent observer active: carries continuous memories across hosts "
                         "(see t2_observer_memories); upon detach, host clearly recognizes it was possessed."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L194-L197",
+                    "rulebook_ref": "luat_nen_goc.txt#L197-L199",
                     "refs": {"host_entity_id": session.get("host_entity_id")},
                 }
             )
@@ -10238,7 +10397,7 @@ class SimEngineDB:
                         "Former T2 host(s) clearly remember being possessed by an alien transcendent entity "
                         "and may react with panic, hostility, or worship."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L194-L197",
+                    "rulebook_ref": "luat_nen_goc.txt#L197-L199",
                     "refs": {
                         "host_entity_id": active_t2_detached[-1],
                         "host_entity_ids": active_t2_detached,
@@ -10287,7 +10446,7 @@ class SimEngineDB:
                         "are invisible to the host, and host is strictly forbidden from executing "
                         "or recording Out-chat commands."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L199-L210",
+                    "rulebook_ref": "luat_nen_goc.txt#L201-L207",
                     "refs": {
                         "host_entity_id": session.get("host_entity_id"),
                         "implanted_meta_cutoff_revision": primary_cutoff,
@@ -10315,7 +10474,7 @@ class SimEngineDB:
                         "T4 possession active: detaching will erase all host memories created "
                         "during possession while preserving physical items and consequences."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                    "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                     "refs": {
                         "host_entity_id": session.get("host_entity_id"),
                         "linked_at_revision": session.get("linked_at_revision"),
@@ -10333,7 +10492,7 @@ class SimEngineDB:
                         "They do not remember actions from the erased T4 possession window, "
                         "even though physical consequences and items persist."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                    "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                     "refs": {"erased_memory_counts_by_entity": t4_erased_counts},
                 }
             )
@@ -10367,7 +10526,7 @@ class SimEngineDB:
                         "Active Out-chat premise(s) present: treat them as authoritative "
                         "top-tier world premises unless revoked via Out-chat."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L93-L108",
+                    "rulebook_ref": "luat_nen_goc.txt#L88-L109",
                     "refs": {
                         "premise_rules": premise_rules,
                         "premise_threads": premise_threads,
@@ -10387,7 +10546,7 @@ class SimEngineDB:
                         "Non-linear or non-standard world ontology detected: respect custom "
                         "space/time/causality/identity schema rules."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L313-L337",
+                    "rulebook_ref": "luat_nen_goc.txt#L297-L321",
                     "refs": {
                         "triggers": nonstandard_reasons,
                         "ontology_schema": ontology,
@@ -10410,7 +10569,7 @@ class SimEngineDB:
                         "Authorized paradox memories from a pruned rollback branch are visible "
                         "ONLY to the designated entity/entities."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L510-L530",
+                    "rulebook_ref": "luat_nen_goc.txt#L556-L572",
                     "refs": {"paradox_memories_by_entity": paradox_holders},
                 }
             )
@@ -10448,7 +10607,7 @@ class SimEngineDB:
                         "scoped world_rules/ontology during Sim-chat — always check conditions, "
                         "limits, and §5 grant chronology."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L54-L60,L126-L152,L229-L277",
+                    "rulebook_ref": "luat_nen_goc.txt#L46-L58,L111-L128,L228-L265",
                     "refs": alert_refs,
                 }
             )
@@ -10464,7 +10623,7 @@ class SimEngineDB:
                         "(core/foundational and newest memories are retained); call "
                         "search_world_records(owner_entity_id=... or owner_entity_ids=[...]) if deeper recall is needed."
                     ),
-                    "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                    "rulebook_ref": "luat_nen_goc.txt#L268-L294",
                     "refs": {
                         "omitted_counts_by_entity": memories_truncated_counts,
                         "memories_per_entity_limit": memories_per_entity_limit,
@@ -10506,7 +10665,7 @@ class SimEngineDB:
                                 "conditions. Self-check which pending consequences, plans, or premises have "
                                 "naturally matured during the elapsed time (§19-§20) — no rigid timer is forced."
                             ),
-                            "rulebook_ref": "luat_nen_goc.txt#L483-L550",
+                            "rulebook_ref": "luat_nen_goc.txt#L493-L553",
                             "refs": {
                                 "current_world_time": scene_continuity.get("current_world_time"),
                                 "due_thread_ids": [d["thread_id"] for d in due_threads[:8]],
