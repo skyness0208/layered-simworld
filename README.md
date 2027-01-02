@@ -78,7 +78,7 @@ flowchart TD
 
 ### 3. Locked Out-chat Axes vs. Open World Mechanisms & Anti-Conjuring Items (§11–§12, §15)
 - **Locked vs. Open Ontology**: If you initialize a cultivation realm without specifying time, `time_model` sits in `inferred_defaults` — an apex cultivator can naturally branch time using `world_mechanism_basis`. If you explicitly lock `time_model` in `locked_axes`, even an apex cultivator is blocked until `[Out-chat]` grants `sim_reality_edit_granted` (and `[Out-chat]` automatically surfaces `sensitive_scope_warnings` if broad powers could touch existing premises, laws, or `T3` hosts).
-- **Anti-Conjuring Items**: Creating a new item, repairing/restoring/unsealing a `damaged`/`broken`/`depleted`/`disabled`/`sealed` item, or increasing item `quantity` in `[Sim-chat]` requires BOTH `acquisition_basis` (`crafted_or_manifested`, `world_consequence`, `neutral_minor_detail`, or verified `outchat_premise`) AND a non-empty `acquisition_reason`, prompting the AI to verify the character's real capabilities (with `rulebook_ref: luat_nen_goc.txt#L414-L482`) instead of indulging the user.
+- **Anti-Conjuring Items**: Creating a new item, repairing/restoring/unsealing a `damaged`/`broken`/`depleted`/`disabled`/`sealed` item, or increasing item `quantity` in `[Sim-chat]` requires BOTH `acquisition_basis` (`crafted_or_manifested`, `world_consequence`, `neutral_minor_detail`, or verified `outchat_premise`) AND a non-empty `acquisition_reason`, prompting the AI to verify the character's real capabilities (with `rulebook_ref: luat_nen_goc.txt#L349-L375`) instead of indulging the user.
 
 ---
 
