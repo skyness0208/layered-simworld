@@ -9214,6 +9214,189 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertTrue(rm_legit["revision_id"])
 
+    def test_36_audit_v8_entity_perm_scope_multiscene_items_and_autonomous_core(self) -> None:
+        """Verify Audit V8 fixes: entity-scoped sim_reality_edit_granted checks (V8-1a1/1a3),
+        multi-scene omitted-actor item distance guards + anti-false-block (V8-2a1..3/V8-9a/V8-2b),
+        and T4 empty-vessel has_autonomous_core protection (V8-9b).
+        """
+        # 1. Entity reality permission scope enforcement (V8-1a1, V8-1a3, V8-1b)
+        c1 = "conv_v8_perm_scope"
+        self.db.init_sim_session(
+            conversation_id=c1,
+            world_name="V8 Perm Scope",
+            initial_entities=[
+                {"entity_id": "e_wx", "name": "Pháp Sư Mưa", "location_ref": "hall"},
+                {"entity_id": "e_del", "name": "Kẻ Bị Xóa", "location_ref": "hall"},
+                {"entity_id": "e_god", "name": "Thần Thực Tại", "location_ref": "sky"},
+                {"entity_id": "e_ves", "name": "Vỏ Rỗng", "location_ref": "lab", "state": {"is_empty_vessel": True}},
+            ],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={
+                "permission_id": "p_wx_narrow",
+                "holder_entity_id": "e_wx",
+                "effective_layer": "sim_reality_edit_granted",
+                "target_scope": "rule:rain_law",
+                "domain_scope": "weather",
+            },
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={
+                "permission_id": "p_ent_revive",
+                "holder_entity_id": "e_god",
+                "effective_layer": "sim_reality_edit_granted",
+                "target_scope": "entity:e_del",
+                "domain_scope": "resurrection",
+            },
+        )
+        r_del = self.db.apply_outchat_command(
+            conversation_id=c1, command_type="delete_entity", payload={"entity_id": "e_del"},
+        )
+        self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=r_del["revision_id"], actor_entity_id="e_wx",
+            entity_updates=[{"entity_id": "e_pruned", "name": "Nhánh Cắt", "location_ref": "hall"}],
+            memories=[{"memory_id": "m_pr_v8", "owner_entity_id": "e_pruned", "content": "Neo khóa ngoại", "source_basis": "direct_experience"}],
+        )
+        self.db.rollback_to_revision(conversation_id=c1, target_revision_id=r_del["revision_id"], reason="Tạo pruned_by_rollback")
+        h1 = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+
+        # Narrow weather permission MUST NOT revive deleted, revive pruned, or inject has_autonomous_core!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h1,
+                actor_entity_id="e_wx", permission_id="p_wx_narrow",
+                entity_updates=[{"entity_id": "e_del", "status": "active"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h1,
+                actor_entity_id="e_wx", permission_id="p_wx_narrow",
+                entity_updates=[{"entity_id": "e_pruned", "status": "active"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h1,
+                actor_entity_id="e_wx", permission_id="p_wx_narrow",
+                entity_updates=[{"entity_id": "e_ves", "state_patch": {"has_autonomous_core": True}}],
+            )
+        # Entity-scoped resurrection permission SUCCEEDS on its target entity e_del!
+        r_rev_ok = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h1,
+            actor_entity_id="e_god", permission_id="p_ent_revive",
+            entity_updates=[{"entity_id": "e_del", "status": "active"}],
+        )
+        self.assertTrue(r_rev_ok["revision_id"])
+
+        # 2. T4 empty-vessel has_autonomous_core protection (V8-9b) + valid awakening with world_mechanism_basis
+        r_t4_s = self.db.apply_outchat_command(
+            conversation_id=c1, command_type="start_possession",
+            payload={"host_entity_id": "e_ves", "possession_mode": "T4"},
+        )
+        with self.assertRaises(PermissionDeniedError) as cm_core:
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=r_t4_s["revision_id"], actor_entity_id="e_ves",
+                entity_updates=[{"entity_id": "e_ves", "state_patch": {"has_autonomous_core": True}}],
+            )
+        self.assertEqual(cm_core.exception.details.get("reason"), "autonomous_core_injection_without_basis")
+        # Genuine in-world awakening WITH world_mechanism_basis SUCCEEDS and survives T4 detach!
+        r_awake = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=r_t4_s["revision_id"], actor_entity_id="e_ves",
+            world_mechanism_basis="Cấy lõi linh hồn tự chủ hợp lệ theo thuật luyện kim thế giới",
+            entity_updates=[{"entity_id": "e_ves", "state_patch": {"has_autonomous_core": True}}],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="detach_possession", payload={"return_mode": "observer"},
+        )
+        v_after = [e for e in self.db.load_turn_context(conversation_id=c1)["entities"] if e["entity_id"] == "e_ves"][0]
+        self.assertEqual(v_after["status"], "active")
+        self.assertTrue(r_awake["revision_id"])
+
+        # 3. Multi-scene omitted-actor item distance guards (V8-2a1..3, V8-9a) + valid multi-scene anti-false-block (V8-2b)
+        c2 = "conv_v8_multiscene_items"
+        i2 = self.db.init_sim_session(
+            conversation_id=c2,
+            world_name="V8 Multi-Scene Items",
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "hall"},
+                {"entity_id": "e_b", "name": "Bình", "location_ref": "vault"},
+                {"entity_id": "e_c", "name": "Chi", "location_ref": "garden"},
+            ],
+            initial_items=[
+                {"item_id": "i_bomb", "name": "Bom An", "owner_or_holder": "e_a", "quantity": 1},
+                {"item_id": "i_vase", "name": "Bình Gốm Vườn", "owner_or_holder": None, "location_ref": "garden", "quantity": 1},
+                {"item_id": "i_chi_sw", "name": "Kiếm Chi", "owner_or_holder": "e_c", "quantity": 1},
+                {"item_id": "i_chi_pot", "name": "Bình Máu Chi", "owner_or_holder": "e_c", "quantity": 3},
+                {"item_id": "i_a_cup", "name": "Cốc An", "owner_or_holder": "e_a", "quantity": 1},
+                {"item_id": "i_a_pot", "name": "Thuốc An", "owner_or_holder": "e_a", "quantity": 2},
+                {"item_id": "i_b_key", "name": "Chìa Bình", "owner_or_holder": "e_b", "quantity": 1},
+            ],
+        )
+        h2 = i2["active_head_revision_id"]
+        two_scene_events = [
+            {"summary": "An ở sảnh", "location_ref": "hall", "actor_entity_ids": ["e_a"]},
+            {"summary": "Bình ở hầm", "location_ref": "vault", "actor_entity_ids": ["e_b"]},
+        ]
+        # Attacks: remote drop to unvisited garden, remote drop across unbridged hall->vault, remote break, remote strip, remote use!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c2, expected_parent_revision=h2, actor_entity_id=None,
+                events=two_scene_events,
+                item_updates=[{"item_id": "i_bomb", "owner_or_holder": None, "location_ref": "garden"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c2, expected_parent_revision=h2, actor_entity_id=None,
+                events=two_scene_events,
+                item_updates=[{"item_id": "i_bomb", "owner_or_holder": None, "location_ref": "vault"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c2, expected_parent_revision=h2, actor_entity_id=None,
+                events=two_scene_events,
+                item_updates=[{"item_id": "i_vase", "operational_state": "broken"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c2, expected_parent_revision=h2, actor_entity_id=None,
+                events=two_scene_events,
+                item_updates=[{"item_id": "i_chi_sw", "owner_or_holder": None}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c2, expected_parent_revision=h2, actor_entity_id=None,
+                events=two_scene_events,
+                item_usages=[{"item_id": "i_chi_pot", "consume_quantity": 1}],
+            )
+        # Valid multi-scene parallel actions: An breaks own cup + drinks own potion in hall, Bình drops own key in vault -> SUCCEEDS!
+        r_ms1 = self.db.commit_sim_turn(
+            conversation_id=c2, expected_parent_revision=h2, actor_entity_id=None,
+            events=two_scene_events,
+            item_updates=[
+                {"item_id": "i_a_cup", "operational_state": "broken"},
+                {"item_id": "i_b_key", "owner_or_holder": None, "location_ref": "vault"},
+            ],
+            item_usages=[{"item_id": "i_a_pot", "consume_quantity": 1}],
+        )
+        # Valid environmental world_law event at garden breaks loose i_vase during multi-scene turn -> SUCCEEDS!
+        r_ms2 = self.db.commit_sim_turn(
+            conversation_id=c2, expected_parent_revision=r_ms1["revision_id"], actor_entity_id=None,
+            events=two_scene_events + [{"summary": "Gió bão quật vỡ bình gốm ở vườn", "location_ref": "garden", "cause_source": "world_law"}],
+            item_updates=[{"item_id": "i_vase", "operational_state": "broken"}],
+        )
+        # Valid bridging carrier move (An walks hall->vault and leaves i_bomb at hall) + remote access_basis -> SUCCEEDS!
+        r_ms3 = self.db.commit_sim_turn(
+            conversation_id=c2, expected_parent_revision=r_ms2["revision_id"], actor_entity_id=None,
+            events=two_scene_events,
+            entity_updates=[{"entity_id": "e_a", "location_ref": "vault"}],
+            item_updates=[
+                {"item_id": "i_bomb", "owner_or_holder": None, "location_ref": "hall"},
+                {"item_id": "i_chi_sw", "owner_or_holder": None, "access_basis": "Phép đoạt kiếm từ xa"},
+            ],
+        )
+        self.assertTrue(r_ms3["revision_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

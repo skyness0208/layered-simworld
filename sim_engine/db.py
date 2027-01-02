@@ -2623,8 +2623,9 @@ class SimEngineDB:
             if cur_t3_cutoff:
                 new_state["t3_implanted_meta_cutoff_revision"] = cur_t3_cutoff
         # Auto-preserve is_empty_vessel flag across Sim-chat full state replacements, and guard
-        # explicit stripping / casual re-animation of collapsed T4 empty vessels (Mục 7.3 [T4]).
+        # explicit stripping, autonomous-core injection, or casual re-animation of T4 empty vessels (§7.3 [T4]).
         was_empty_vessel = cur_state.get("is_empty_vessel") is True
+        had_autonomous_core = cur_state.get("has_autonomous_core") is True
         if from_sim and was_empty_vessel:
             if "is_empty_vessel" not in new_state:
                 new_state["is_empty_vessel"] = True
@@ -2632,9 +2633,25 @@ class SimEngineDB:
                 raise PermissionDeniedError(
                     f"Sim-chat cannot strip 'is_empty_vessel' on empty vessel '{entity_id}' without "
                     "'world_mechanism_basis' (e.g. genuine soul/identity awakening permitted by world rules) "
-                    "or an Out-chat 'sim_reality_edit_granted' permission (§7.3 [T4]).",
+                    "or an Out-chat 'sim_reality_edit_granted' permission covering entities/reality (§7.3 [T4]).",
                     details={
                         "entity_id": entity_id,
+                        "rulebook_ref": "luat_nen_goc.txt#L209-L212",
+                    },
+                )
+            if (
+                not had_autonomous_core
+                and new_state.get("has_autonomous_core") is True
+                and not has_reality_edit_perm
+                and not has_world_mechanism_basis
+            ):
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot grant 'has_autonomous_core=True' on empty vessel '{entity_id}' without "
+                    "'world_mechanism_basis' (e.g. genuine soul/core awakening permitted by world rules) "
+                    "or an Out-chat 'sim_reality_edit_granted' permission covering entities/reality (§7.3 [T4]).",
+                    details={
+                        "entity_id": entity_id,
+                        "reason": "autonomous_core_injection_without_basis",
                         "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                     },
                 )
@@ -4179,6 +4196,151 @@ class SimEngineDB:
                             "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                         },
                     )
+        elif from_sim and not access_basis_clean and not actor_entity_id and event_actor_ids:
+            # Multi-scene omitted-actor guard (§11/§13): when top-level actor_entity_id is omitted
+            # across parallel rooms (no observer acting), items must still be reached by an active
+            # scene actor, a bridging carrier moving source->destination, or a matching env event.
+            has_obs_ev_m = any(
+                a and str(a).strip().lower() in OBSERVER_HOLDER_IDS for a in event_actor_ids
+            )
+            if not has_obs_ev_m and item_loc_now:
+                non_obs_ev_m = sorted(
+                    str(a).strip()
+                    for a in event_actor_ids
+                    if a and str(a).strip().lower() not in OBSERVER_HOLDER_IDS
+                )
+                active_ev_locs: set[str] = set()
+                if non_obs_ev_m:
+                    ph_m = ",".join("?" for _ in non_obs_ev_m)
+                    ev_rows_m = conn.execute(
+                        f"SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND entity_id IN ({ph_m})",
+                        (world_id, *non_obs_ev_m),
+                    ).fetchall()
+                    for r_m in ev_rows_m:
+                        eid_m = str(r_m["entity_id"])
+                        ln_m = _norm_loc(r_m["location_ref"])
+                        lb_m = _norm_loc((before_entity_locs or {}).get(eid_m, ""))
+                        if ln_m:
+                            active_ev_locs.add(ln_m)
+                        if lb_m:
+                            active_ev_locs.add(lb_m)
+                if active_ev_locs:
+                    il_now_m = _norm_loc(item_loc_now)
+                    il_bef_m = _norm_loc(item_loc_before)
+                    src_norms_m = {n for n in (il_bef_m, il_now_m) if n}
+                    old_h_str_m = str(old_holder).strip() if old_holder is not None else ""
+                    old_h_in_ev = bool(old_h_str_m and old_h_str_m in event_actor_ids)
+                    source_reachable_m = bool(
+                        (il_now_m and il_now_m in active_ev_locs)
+                        or (il_bef_m and il_bef_m in active_ev_locs)
+                        or old_h_in_ev
+                    )
+                    # M1) Remote strip in multi-scene
+                    if holder_changed and req_holder_row is None and not source_reachable_m:
+                        raise InvalidItemError(
+                            f"Cannot strip or reassign holder of remote item '{item_id}' ({cur['name']}) at "
+                            f"'{item_loc_now}' in multi-scene Sim-chat when no active event actor is at that "
+                            "location without 'access_basis'.",
+                            details={
+                                "item_id": item_id,
+                                "name": cur["name"],
+                                "item_location_ref": item_loc_now,
+                                "reason": "remote_strip_without_access_basis",
+                                "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                            },
+                        )
+                    # M2) Remote cross-room relocation (pull or push/drop) in multi-scene
+                    effective_target_loc_m = explicit_loc_str
+                    if (
+                        explicit_loc_supplied
+                        and not effective_target_loc_m
+                        and effective_holder_row is not None
+                    ):
+                        effective_target_loc_m = str(effective_holder_row["location_ref"] or "").strip()
+                    if (
+                        explicit_loc_supplied
+                        and effective_target_loc_m
+                        and _norm_loc(effective_target_loc_m) != il_now_m
+                    ):
+                        target_norm_m = _norm_loc(effective_target_loc_m)
+                        has_env_reloc_m = bool(
+                            has_public_env_event
+                            or (
+                                env_event_locs
+                                and (
+                                    target_norm_m in env_event_locs
+                                    or (il_now_m and il_now_m in env_event_locs)
+                                    or (il_bef_m and il_bef_m in env_event_locs)
+                                )
+                            )
+                        )
+                        same_entity_bridged = False
+                        if before_entity_locs and src_norms_m:
+                            cur_ent_rows_m = conn.execute(
+                                "SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
+                                (world_id,),
+                            ).fetchall()
+                            for cer_m in cur_ent_rows_m:
+                                ceid_m = str(cer_m["entity_id"])
+                                locs_pair = {
+                                    _norm_loc(before_entity_locs.get(ceid_m, "")),
+                                    _norm_loc(cer_m["location_ref"]),
+                                }
+                                if (locs_pair & src_norms_m) and (target_norm_m in locs_pair):
+                                    same_entity_bridged = True
+                                    break
+                        env_ok_m = bool(
+                            has_env_reloc_m
+                            and (
+                                source_reachable_m
+                                or (not holder_changed and target_norm_m not in active_ev_locs)
+                            )
+                        )
+                        if not same_entity_bridged and not env_ok_m:
+                            raise InvalidItemError(
+                                f"Cannot drop, store, or relocate item '{item_id}' ({cur['name']}) from "
+                                f"'{item_loc_now}' to remote destination '{effective_target_loc_m}' in "
+                                "multi-scene Sim-chat when no actor or carrier moved between those locations "
+                                "without 'access_basis'.",
+                                details={
+                                    "item_id": item_id,
+                                    "name": cur["name"],
+                                    "item_location_ref": item_loc_now,
+                                    "requested_location_ref": effective_target_loc_m,
+                                    "reason": "remote_relocation_without_access_basis",
+                                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                                },
+                            )
+                    # M3) Remote physical alteration (state/quantity/properties) in multi-scene
+                    state_changed_m = "operational_state" in data and op_state != cur["operational_state"]
+                    qty_changed_m = "quantity" in data and abs(new_qty - float(cur["quantity"])) > 1e-9
+                    props_changed_m = (
+                        data.get("properties") is not None or data.get("properties_json") is not None
+                    )
+                    if (state_changed_m or qty_changed_m or props_changed_m) and not source_reachable_m:
+                        has_env_mod_m = bool(
+                            has_public_env_event
+                            or (
+                                env_event_locs
+                                and (
+                                    (il_now_m and il_now_m in env_event_locs)
+                                    or (il_bef_m and il_bef_m in env_event_locs)
+                                )
+                            )
+                        )
+                        if not has_env_mod_m:
+                            raise InvalidItemError(
+                                f"Cannot modify state/quantity/properties of remote item '{item_id}' "
+                                f"({cur['name']}) at '{item_loc_now}' in multi-scene Sim-chat when no active "
+                                "event actor or world_law event is at that location without 'access_basis'.",
+                                details={
+                                    "item_id": item_id,
+                                    "name": cur["name"],
+                                    "item_location_ref": item_loc_now,
+                                    "reason": "remote_modify_without_access_basis",
+                                    "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                                },
+                            )
 
         # Unified location convention for held vs stored vs dropped items:
         # 1) When assigned to a real entity, normalize location_ref='' (follows holder) unless
@@ -4498,6 +4660,72 @@ class SimEngineDB:
                     f"Item '{item_id}' is held by '{holder_id}' with unspecified location "
                     f"(actor_loc={actor_loc_now!r}, item_loc={item_loc_now!r})."
                 )
+        elif not access_basis and event_actor_ids:
+            # Multi-scene omitted-actor usage guard (§13): require item's holder or location to match
+            # at least one active non-observer actor in `events` unless observer is explicitly acting.
+            has_obs_u = any(
+                a and str(a).strip().lower() in OBSERVER_HOLDER_IDS for a in event_actor_ids
+            )
+            if not has_obs_u:
+                item_loc_now_u = str(cur.get("location_ref") or "").strip()
+                holder_id_u = cur.get("owner_or_holder")
+                holder_id_u_str = str(holder_id_u).strip() if holder_id_u is not None else ""
+                holder_row_u = (
+                    conn.execute(
+                        "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+                        (world_id, holder_id_u_str),
+                    ).fetchone()
+                    if holder_id_u_str
+                    else None
+                )
+                if not item_loc_now_u and holder_row_u is not None:
+                    item_loc_now_u = str(holder_row_u["location_ref"] or "").strip()
+                b_holder_u, b_item_loc_u = (before_item_states or {}).get(
+                    item_id, (holder_id_u, str(cur.get("location_ref") or "").strip())
+                )
+                item_loc_bef_u = b_item_loc_u
+                if not item_loc_bef_u and b_holder_u is not None and str(b_holder_u).strip():
+                    item_loc_bef_u = (before_entity_locs or {}).get(str(b_holder_u).strip(), "")
+                non_obs_u = sorted(
+                    str(a).strip()
+                    for a in event_actor_ids
+                    if a and str(a).strip().lower() not in OBSERVER_HOLDER_IDS
+                )
+                active_locs_u: set[str] = set()
+                if non_obs_u:
+                    ph_u = ",".join("?" for _ in non_obs_u)
+                    for r_u in conn.execute(
+                        f"SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND entity_id IN ({ph_u})",
+                        (world_id, *non_obs_u),
+                    ).fetchall():
+                        eid_u = str(r_u["entity_id"])
+                        ln_u = _norm_loc(r_u["location_ref"])
+                        lb_u = _norm_loc((before_entity_locs or {}).get(eid_u, ""))
+                        if ln_u:
+                            active_locs_u.add(ln_u)
+                        if lb_u:
+                            active_locs_u.add(lb_u)
+                if active_locs_u and item_loc_now_u:
+                    il_now_u = _norm_loc(item_loc_now_u)
+                    il_bef_u = _norm_loc(item_loc_bef_u)
+                    holder_in_ev_u = bool(holder_id_u_str and holder_id_u_str in event_actor_ids)
+                    loc_in_ev_u = bool(
+                        (il_now_u and il_now_u in active_locs_u)
+                        or (il_bef_u and il_bef_u in active_locs_u)
+                    )
+                    if not holder_in_ev_u and not loc_in_ev_u:
+                        raise InvalidItemError(
+                            f"Cannot use/consume remote item '{item_id}' ({cur['name']}) at "
+                            f"'{item_loc_now_u}' in multi-scene Sim-chat when neither its holder nor any "
+                            "active event actor is at that location without 'access_basis'.",
+                            details={
+                                "item_id": item_id,
+                                "name": cur["name"],
+                                "item_location_ref": item_loc_now_u,
+                                "reason": "remote_use_without_access_basis",
+                                "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                            },
+                        )
 
         conn.execute(
             """
@@ -7068,9 +7296,11 @@ class SimEngineDB:
                                 },
                             )
 
-                # Check whether caller holds an active sim_reality_edit_granted permission
-                # (used for flexible reality-level entity revival when reviving a 'deleted' entity)
-                has_turn_reality_edit_perm = False
+                # Check whether caller holds an active sim_reality_edit_granted permission AND
+                # strictly validate target_scope + domain_scope per entity (§5/§9) so narrow
+                # unrelated permissions (e.g. weather/rule:rain_law) can NEVER revive deleted/pruned
+                # entities or strip T4 empty-vessel protections!
+                active_turn_reality_perm: dict[str, Any] | None = None
                 if permission_id:
                     t_perm, t_is_obs = self._lookup_permission_record(
                         conn, world_id=world_id, permission_id=str(permission_id)
@@ -7082,12 +7312,51 @@ class SimEngineDB:
                     ):
                         if t_is_obs:
                             a_norm = str(actor_entity_id or "").strip().lower()
-                            has_turn_reality_edit_perm = (
-                                (a_norm in OBSERVER_HOLDER_IDS)
-                                or (not a_norm and session["mode"] == "observer")
-                            )
+                            if (a_norm in OBSERVER_HOLDER_IDS) or (
+                                not a_norm and session["mode"] == "observer"
+                            ):
+                                active_turn_reality_perm = t_perm
                         elif actor_entity_id and t_perm.get("holder_entity_id") == actor_entity_id:
-                            has_turn_reality_edit_perm = True
+                            active_turn_reality_perm = t_perm
+
+                def _perm_covers_entity_reality(perm_obj: dict[str, Any] | None, target_eid: str) -> bool:
+                    if perm_obj is None:
+                        return False
+                    ts_raw = str(perm_obj.get("target_scope") or "").strip().lower()
+                    ts_tokens = {t.strip() for t in ts_raw.split(",") if t.strip()}
+                    eid_l = str(target_eid or "").strip().lower()
+                    allowed_t = {
+                        "*", "all", "global", "world", "reality",
+                        "entities", "entity", "characters", "character", "beings",
+                        "vessels", "vessel",
+                        "thực thể", "nhân vật", "thực tại", "vật chứa", "tất cả", "mọi thứ",
+                    }
+                    if eid_l:
+                        allowed_t.add(eid_l)
+                        allowed_t.add(f"entity:{eid_l}")
+                    if not (ts_raw in allowed_t or (ts_tokens & allowed_t)):
+                        return False
+                    ds_raw = str(perm_obj.get("domain_scope") or "").strip().lower()
+                    broad_d = {
+                        "", "*", "all", "global", "world", "reality", "omnipotent", "any",
+                        "tất cả", "mọi thứ", "toàn năng", "thực tại",
+                    }
+                    if ds_raw in broad_d:
+                        return True
+                    entity_domain_kws = (
+                        "*", "all", "reality", "existence", "entity", "entities", "character",
+                        "life", "death", "soul", "resurrection", "revival", "creation", "destruction",
+                        "vessel", "body", "fate", "causality", "timeline", "time",
+                        "thực tại", "tồn tại", "thực thể", "nhân vật", "sự sống", "sinh tử",
+                        "linh hồn", "hồi sinh", "tái sinh", "sáng tạo", "hủy diệt", "vật chứa",
+                        "vỏ rỗng", "nhân quả", "định mệnh", "thời gian", "dòng thời gian",
+                        "mọi", "toàn năng",
+                    )
+                    ds_parts = [p.strip() for p in re.split(r"[,;/|]+", ds_raw) if p.strip()]
+                    return any(
+                        any(kw in part for kw in entity_domain_kws)
+                        for part in ds_parts
+                    )
 
                 # Capture pre-commit state for deterministic delta tracking
                 before_state = self._capture_world_state(conn, world_id)
@@ -7242,7 +7511,9 @@ class SimEngineDB:
                         now=now,
                         context="entity_updates",
                         from_sim=True,
-                        has_reality_edit_perm=has_turn_reality_edit_perm,
+                        has_reality_edit_perm=_perm_covers_entity_reality(
+                            active_turn_reality_perm, str(e.get("entity_id") or "")
+                        ),
                         has_world_mechanism_basis=has_turn_world_mech,
                     )
                     for e in entity_list
