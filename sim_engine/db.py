@@ -1611,6 +1611,9 @@ class SimEngineDB:
     def _transaction(self, conn: sqlite3.Connection) -> Iterator[None]:
         conn.execute("BEGIN IMMEDIATE;")
         try:
+            ver_row = conn.execute("PRAGMA user_version").fetchone()
+            if (int(ver_row[0]) if ver_row else 0) < DB_SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {DB_SCHEMA_VERSION};")
             yield
         except Exception:
             if conn.in_transaction:

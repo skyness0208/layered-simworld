@@ -5,10 +5,10 @@
 **Layered SimWorld** là bộ công cụ vận hành **Hệ thống mô phỏng phân tầng (`[Out-chat]` / `[Sim-chat]`)** chạy hoàn toàn bằng **thư viện chuẩn Python** (`0 pip install`), lưu trữ mỗi cuộc trò chuyện vào 1 tệp SQLite cô lập (`WAL + FTS5`) và đi kèm giao diện web **Sổ tay Thế giới** tuyệt đối chỉ đọc.
 
 - **Cơ sở dữ liệu cô lập & rào chắn chặt trong khuôn khổ `[Out-chat]`**: mỗi cuộc trò chuyện `/sim` có tệp SQLite riêng trong `data/worlds/`, hỗ trợ:
-  - **Cây phiên bản kiểu Git**: Rollback đa tầng (kể cả tua ngược về trước `reset_world` hay `delete_entity`) + ký ức nghịch lý có chọn lọc + trigger khóa bất biến `outchat_audit_log`.
-  - **Phân tách trục khóa cứng vs. mặc định suy luận mở (§5, §11–§12)**: trục bản thể trong `locked_axes`, luật nền, tiền đề `outchat_premise` (tự đồng bộ, khóa tiêu đề & tự đóng mạch nhắc việc đi kèm) và ký ức cấy `T3` bị khóa trước sức mạnh tự nhiên — chỉ vượt qua khi `[Out-chat]` cấp `sim_reality_edit_granted` (kèm cảnh báo `sensitive_scope_warnings` khi cấp quyền rộng); trong khi các trục/luật mặc định suy luận (`inferred_defaults`) được quyền năng tự nhiên phù hợp thế giới thay đổi bằng `world_mechanism_basis`. `[Sim-chat]` bị chặn thao túng tem thẩm quyền `scope.origin` và không thể hồi sinh hay mượn danh thực thể `deleted` / `pruned_by_rollback`.
-  - **Chống bịa vật phẩm & tự suy luận năng lực (§15 & §17)**: cấm dùng đồ không tồn tại/hỏng/cạn/phong ấn (cấm lách sửa đồ hư hại/hỏng/cạn/phong ấn qua `item_usages`), chặn số lượng âm/`NaN`/`Infinity`, chặn tự gắn `deleted` hoặc gán chủ đồ cho thực thể `deleted`/`pruned_by_rollback`, đồng thời bắt buộc khai **cả `acquisition_basis` (4 nguồn chuẩn) VÀ `acquisition_reason`** (kèm câu nhắc tự suy luận năng lực thực tế & `rulebook_ref`) khi `[Sim-chat]` tạo đồ mới, sửa chữa/phục hồi/giải phong ấn đồ hư hại/hỏng/cạn/phong ấn (`damaged`/`broken`/`depleted`/`disabled`/`sealed`) hoặc tăng số lượng (`quantity`).
-  - **Cô lập ký ức chặt, phân tầng xóa ký ức & 4 tầng nhập thể (`T1`–`T4`) + Quan sát viên**: tách biệt sự thật thế giới và kiến thức từng nhân vật (`owner_entity_id`), chặn đổi trực tiếp chủ ký ức trong `[Sim-chat]` (đọc/đánh cắp ký ức ghi đúng bản ghi nhân quả), cho phép phép thuật tự nhiên khôi phục ký ức thường bị tẩy trong `[Sim-chat]` (với `alteration_reason`) trong khi khóa cứng ký ức bị xóa ở `[Out-chat]` và ký ức cấy `T3`; bảo toàn nhật ký xuyên xác `T2` (`t2_observer_memories`) khi xác cũ bị tẩy não; khóa cứng `T3` bền vững qua thoát thể; xóa ký ức thoát thể `T4` (tự chuyển vỏ rỗng gắn `is_empty_vessel: true` về `inanimate` và chặn tự hành động).
+  - **Cây phiên bản kiểu Git & An toàn dữ liệu**: Rollback đa tầng (kể cả tua ngược về trước `reset_world` hay `delete_entity`) + ký ức nghịch lý có chọn lọc + trigger khóa bất biến `outchat_audit_log`; tự tạo bản sao lưu vật lý vào `data/backups/` trước mỗi lần `reset_world`, hỗ trợ kiểm tra sức khỏe chỉ đọc & sao lưu/khôi phục WAL kèm SHA-256 (`python -m sim_engine.db health|backup|restore`), cùng GitHub Actions CI chạy tự động trên Linux/Windows/macOS (Python 3.10–3.13).
+  - **Phân tách trục khóa cứng vs. mặc định suy luận mở (§5, §11–§12)**: trục bản thể trong `locked_axes`, luật nền, tiền đề `outchat_premise` (tự đồng bộ, khóa tiêu đề & tự đóng mạch nhắc việc đi kèm) và ký ức cấy `T3` bị khóa trước sức mạnh tự nhiên — chỉ vượt qua khi `[Out-chat]` cấp `sim_reality_edit_granted` (kèm cảnh báo `sensitive_scope_warnings` khi cấp quyền rộng; gỡ khóa cứng từ `[Sim-chat]` chỉ được phép khi `[Out-chat]` bật rõ `can_unlock_outchat_locks=true`); trong khi các trục/luật mặc định suy luận (`inferred_defaults`) được quyền năng tự nhiên phù hợp thế giới thay đổi bằng `world_mechanism_basis`. `[Sim-chat]` bị chặn thao túng tem thẩm quyền `scope.origin`, chặn tự chèn khóa nội bộ bắt đầu bằng `_` trong JSON tự do và không thể hồi sinh hay mượn danh thực thể `deleted` / `pruned_by_rollback`.
+  - **Chống bịa vật phẩm, truy cập đồ xuyên phòng & đồng bộ vị trí (§13, §15 & §17)**: cấm dùng đồ không tồn tại/hỏng/cạn/phong ấn (cấm lách sửa đồ hư hại/hỏng/cạn/phong ấn qua `item_usages`), chặn dùng hoặc chuyển giao đồ xuyên phòng khi thiếu `access_basis` (vẫn cho phép tự nhiên *dùng/trao đồ rồi rời phòng trong cùng 1 lượt*), tự đồng bộ vị trí đồ mang theo khi nhân vật di chuyển (hiển thị *"Theo người giữ"* trên Sổ tay), chặn số lượng âm/`NaN`/`Infinity`, chặn tự gắn `deleted` hoặc gán chủ đồ cho thực thể `deleted`/`pruned_by_rollback`, đồng thời bắt buộc khai **cả `acquisition_basis` (4 nguồn chuẩn) VÀ `acquisition_reason`** (kèm câu nhắc tự suy luận năng lực thực tế & `rulebook_ref`) khi `[Sim-chat]` tạo đồ mới, sửa chữa/phục hồi/giải phong ấn đồ hư hại/hỏng/cạn/phong ấn hoặc tăng số lượng (`quantity`).
+  - **Cô lập ký ức, tầm nhìn sự kiện/cảnh & 4 tầng nhập thể (`T1`–`T4`) + Quan sát viên (Quản trị `(...)` luôn song hành)**: tách biệt sự thật thế giới và kiến thức từng nhân vật (`owner_entity_id`); mọi ký ức mới trong `[Sim-chat]` **bắt buộc** khai `source_basis` và chặn gắn `confirmed` cho nguồn tin đồn/nghe lỏm/suy đoán (phân tách rõ `epistemic_status` = độ xác thực nguồn khách quan vs. độ tin chủ quan theo tính cách ghi trong `content`/tags); sự kiện hỗ trợ `visibility_scope` (`colocated` mặc định | `witnesses_only` | `public` | `outchat_only`) + `witness_entity_ids` (chỉ nhân chứng thấy/nghe trọn vẹn; nghe lõm bõm/nhầm ghi ở `memories` riêng) giúp `load_turn_context(active_entity_ids=...)`, `scene_continuity`, mạch thường và `search_world_records(owner_entity_id=...)` không rò rỉ bí mật khác cảnh. Chặn đổi trực tiếp chủ ký ức trong `[Sim-chat]`, cho phép phép thuật tự nhiên khôi phục ký ức thường bị tẩy trong `[Sim-chat]` (với `alteration_reason`) trong khi khóa cứng ký ức bị xóa ở `[Out-chat]` và ký ức cấy `T3`; bảo toàn nhật ký xuyên xác `T2` (`t2_observer_memories`) khi xác cũ bị tẩy não; khóa cứng `T3` bền vững qua thoát thể; xóa ký ức thoát thể `T4` (tự chuyển vỏ rỗng gắn `is_empty_vessel: true` về `inanimate` và chặn tự hành động).
   - **Sẵn sàng chơi dài & sau `/compact`**: cửa sổ ký ức `memories_per_entity_limit` + FTS5 tiếng Việt, tự đóng dấu `world_time` lên sự kiện cho tính bù thời gian tuyến tính `scene_continuity` (tự tắt trên thế giới phi tuyến), và chỉ mục dòng `rulebook_ref` giúp AI sau `/compact` chỉ mở đọc lại đúng đoạn luật cần đối chiếu.
 - **Tích hợp đầy đủ cho Antigravity** (skill `/sim` < 5 KB + bộ hooks tự động Auto-GC / bơm UUID phiên / giữ kỷ luật commit) **và tương thích chuẩn MCP stdio** với Claude Desktop, Claude Code, Cursor.
 - **Sổ tay Thế giới (World Atlas)**: giao diện web tiếng Việt chỉ đọc tuyệt đối (`mode=ro`, chặn mọi phương thức ghi HTTP) hiển thị huy hiệu **Khóa Quản trị / Mặc định suy luận**, quyền Quan sát viên, nhật ký xuyên xác `T2`, dòng thời gian sạch sau `reset_world` — dùng mượt trên cả máy tính lẫn điện thoại qua LAN / Tailscale.
@@ -82,7 +82,16 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Đảm bảo toàn bộ **54 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
+   Đảm bảo toàn bộ **56 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
+
+### Tiện ích kiểm tra sức khỏe & sao lưu / khôi phục DB
+
+```bash
+python -m sim_engine.db health <conversation_id>
+python -m sim_engine.db backup <conversation_id>
+python -m sim_engine.db restore data/backups/<ten_file_sao_luu>.db <conversation_id_dich>
+```
+`health` chạy chỉ đọc tuyệt đối (`integrity_check`, `foreign_key_check`, `user_version` và đối khớp FTS5); `backup`/`restore` dùng API sao lưu trực tuyến an toàn WAL kèm SHA-256 manifest và tự sao lưu dự phòng trước khi ghi đè (`reset_world` cũng tự tạo bản sao lưu vật lý vào `data/backups/`).
 
 4. **Nhắc người dùng hoàn tất bước kích hoạt trên giao diện Antigravity**:
    - Mở thư mục `SimWorld` vừa cài làm **Project** (Workspace) trong Antigravity.
@@ -119,7 +128,7 @@ Lõi `sim_engine/mcp_server.py` chạy theo giao thức **MCP chuẩn (JSON-RPC 
 ## Sử dụng nhanh trong Antigravity
 
 - Gõ **`/sim`** trong một cuộc trò chuyện mới để khởi tạo phiên mô phỏng phân tầng và tạo tệp SQLite riêng cho phiên đó.
-- **`[Out-chat]`** — dùng ngoặc tròn `(...)` để thiết lập thế giới, nhân vật, luật, tiền đề, chuyển chế độ quan sát viên / quản trị, nhập thể (`T1`–`T4`), thoát thể, hoặc phủ nhận sự kiện (rollback).
+- **`[Out-chat]`** — dùng ngoặc tròn `(...)` để thiết lập thế giới, nhân vật, luật, tiền đề, vào/rời góc nhìn Quan sát viên (tầng Quản trị `(...)` luôn hoạt động song hành), nhập thể (`T1`–`T4`), thoát thể, hoặc phủ nhận sự kiện (rollback).
 - **`[Sim-chat]`** — nhập hành động tự nhiên, lời thoại `"..."`, suy nghĩ nội tâm `/.../` để diễn biến thế giới vận hành theo chu trình chuẩn `Load → Commit → Narrate`.
 - Khi phiên chat dài (30–60 lượt), bạn có thể gõ **`/compact`** để nén gọn khung chat mà **không ảnh hưởng dữ liệu trong SQLite** — lượt sau AI vẫn nạp lại đầy đủ World State chuẩn từ DB, và khi gặp cảnh báo/lỗi đặc thù sẽ dựa vào chỉ mục `rulebook_ref` để mở đối chiếu đúng đoạn dòng trong `luat_nen_goc.txt` (không cần đọc lại cả 628 dòng).
 
@@ -178,11 +187,12 @@ layered-simworld/
 │   └── skills/sim/                       # Skill /sim và bản sao nguyên văn luật nền
 ├── sim_engine/                           # Lõi SQLite (WAL + FTS5), MCP server & Auto-GC
 ├── viewer/                               # Máy chủ & giao diện web Sổ tay Thế giới (chỉ đọc)
-├── tests/                                # 53 bài kiểm thử tự động (unittest)
+├── tests/                                # 56 bài kiểm thử tự động (unittest)
+├── .github/workflows/ci.yml              # CI tự động (Linux/Windows/macOS × Python 3.10-3.13)
 └── data/
     ├── worlds/.gitkeep                   # Chứa tệp SQLite thế giới (được .gitignore bỏ qua)
     └── runtime/.gitkeep                  # Chứa trạng thái phiên tạm (được .gitignore bỏ qua)
 ```
 
-- **Bảo mật dữ liệu cá nhân**: `.gitignore` chặn tuyệt đối `data/worlds/*.db*`, `data/runtime/*.state.json`, `__pycache__/`, `*.pyc`, `*.bak`, và cấu hình mang đường dẫn cục bộ `.agents/mcp_config.json`, `.agents/hooks.json`.
+- **Bảo mật dữ liệu cá nhân**: `.gitignore` chặn tuyệt đối `data/worlds/*.db*`, `data/backups/`, `data/runtime/*.state.json`, `__pycache__/`, `*.pyc`, `*.bak`, và cấu hình mang đường dẫn cục bộ `.agents/mcp_config.json`, `.agents/hooks.json`.
 - **Giấy phép**: Mã nguồn phát hành theo **[MIT License](./LICENSE)**. Văn bản luật nền gốc (`mô phỏng phân tầng_bản chính.txt` và `.agents/skills/sim/references/luat_nen_goc.txt`) thuộc quyền tác giả `skyness0208`.

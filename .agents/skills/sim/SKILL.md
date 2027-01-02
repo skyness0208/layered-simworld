@@ -14,9 +14,9 @@ do hook `PreToolUse` tự bơm (truyền `"auto"`).
 ## 1. Khởi tạo & Sau `/compact`
 
 1. **Lượt `/sim` đầu:** Đọc [references/luat_nen_goc.txt](./references/luat_nen_goc.txt)
-   (1 lần, 628 dòng). Gọi `init_sim_session` (mô tả trục đặt cấp ngoài; `locked_axes`
-   / `inferred_defaults` là **mảng tên trục** `["time_model",...]`, Mục 11). Kèm
-   `(...)` → `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
+   (1 lần, 628 dòng). Gọi `init_sim_session` (mô tả trục đặt cấp ngoài; `locked_axes`/
+   `inferred_defaults` là mảng tên trục `["time_model",...]`, Mục 11). Kèm `(...)` →
+   `apply_outchat_command`; chỉ `/sim` → xác nhận gọn.
 2. **Sau `/compact`:** Dùng `SKILL.md` cho luật cố định. Gặp tình huống đặc thù
    / `rulebook_ref`, mở đúng đoạn `luat_nen_goc.txt` **1 lần** nếu chưa có trong
    ngữ cảnh (cấm đọc lặp):
@@ -31,9 +31,8 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
 
 ### `[Out-chat]` — Lệnh `(...)`
 
-- **Quản trị `(...)` luôn song hành** ở mọi trạng thái: `mode="admin"` chỉ là nhãn
-  nội bộ khi chưa vào góc nhìn `[Sim-chat]` nào (`observer`/`possessing` đi kèm song
-  song; cấm nói *"chuyển từ Quản trị sang..."* hay *"rời khỏi Quản trị"*).
+- **Quản trị `(...)` luôn song hành** ở mọi trạng thái (`mode="admin"` chỉ là nhãn
+  chưa vào góc nhìn `[Sim-chat]`; cấm nói *"chuyển từ Quản trị sang..."* / *"rời khỏi Quản trị"*).
 - Dùng đúng `command_type` của `apply_outchat_command`:
   `set_session_state`, `start_possession` (`T1` mặc định; `T3` kèm `implanted_memories`),
   `detach_possession`, `update_world`, `set_world_ontology`, `reset_world`,
@@ -42,17 +41,18 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
   kèm `sim_reality_edit_granted`), `grant_permission` (Quan sát viên: `"observer"`)/
   `revoke_permission`, `upsert_relationship`, `add/edit/refute/delete_memory`,
   `record_event`, `upsert_thread`, `batch_update`.
-- **Cấp quyền rộng / nhạy cảm:** Mơ hồ → hỏi rõ. Thấy `sensitive_scope_warnings`
-  (tiền đề, luật nền, vật chủ T3), cảnh báo đích danh để người dùng chốt *đè*
-  hay *miễn trừ* vào `conditions`/`limits`.
+- **Cấp quyền rộng/nhạy cảm:** Mơ hồ → hỏi rõ. Thấy `sensitive_scope_warnings`
+  (tiền đề/luật/T3), cảnh báo đích danh để người dùng chốt *đè* hay *miễn trừ*
+  vào `conditions`/`limits`.
 - Phủ nhận (Mục 21): `rollback_to_revision` (`inspect_revision_history` trước;
-  chỉ cấp `paradox_grants` khi người dùng xác lập).
+  chỉ cấp `paradox_grants` khi người dùng chốt).
 
 ### `[Sim-chat]` — `Load → Commit → Narrate`
 
-1. **Load:** `load_turn_context` lấy World State, `ontology_axis_authority`,
-   `colocated_entities`, ký ức theo chủ thể, `scene_continuity`, `active_threads`,
-   `active_rule_alerts` (`search_world_records` khi bị cắt).
+1. **Load:** `load_turn_context` (theo cảnh luôn truyền `active_entity_ids` nhóm
+   trong cảnh để lọc sự kiện/mạch; chỉ Quan sát viên/Out-chat bỏ trống;
+   `search_world_records` truyền `owner_entity_id` khi tra trong cảnh). Kiểm
+   `ontology_axis_authority`, `colocated_entities`, `scene_continuity`, `active_rule_alerts`.
 2. **Reason:** Luật gốc & khuôn khổ `[Out-chat]` là tuyệt đối — **AI tự suy
    luận, không ỷ lại tool**:
    - **Mục 4 & 17:** Tiền đề `[Out-chat]` vs xác suất tự nhiên (tự quyết 50/50,
@@ -76,5 +76,4 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
 4. **Narrate:** Kể `[Sim-chat]` tự nhiên, sống động.
 
 ## 3. Trình bày
-- **KHÔNG** lộ mã kỹ thuật (`ent_...`, `rev_...`, UUID), JSON hay tên tool MCP
-  trừ khi người dùng hỏi — chỉ dùng tên tự nhiên.
+- **KHÔNG** lộ mã kỹ thuật (`ent_...`, `rev_...`, UUID), JSON hay tên tool MCP (trừ khi người dùng hỏi).

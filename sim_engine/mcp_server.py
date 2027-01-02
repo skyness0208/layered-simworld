@@ -820,7 +820,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "active_entity_ids": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional entity IDs present in the current turn (omit to load all active entities); memories are strictly filtered per owner_entity_id.",
+                    "description": "Entity IDs present in the current scene. In scene-scoped Sim-chat turns, ALWAYS pass the current scene's entity IDs so off-scene secret events, scene_continuity, and entity-specific threads are strictly filtered (preventing leakage). Omit ONLY for full-world Observer or Out-chat panoramic views.",
                 },
                 "recent_events_limit": {
                     "type": "integer",
@@ -1093,7 +1093,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "owner_entity_id": {
                     "type": "string",
-                    "description": "Optional owner entity_id filter for memories (required when include_paradox=true).",
+                    "description": "Entity ID filter for BOTH memories AND event visibility (§10). In scene-scoped Sim-chat lookups, ALWAYS pass the acting/inquiring entity_id so off-scene secret events and other characters' memories cannot leak; omit ONLY for full-world Observer / Out-chat inspection (required when include_paradox=true).",
                 },
                 "include_paradox": {
                     "type": "boolean",
