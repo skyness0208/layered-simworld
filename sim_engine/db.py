@@ -9831,6 +9831,7 @@ class SimEngineDB:
                 memories_truncated_counts=memories_truncated_counts,
                 memories_per_entity_limit=memories_per_entity_limit,
                 rev_seq_map=rev_seq_map,
+                scene_continuity=scene_continuity,
             )
 
             t2_observer_memories: list[dict[str, Any]] = []
@@ -9886,6 +9887,7 @@ class SimEngineDB:
         memories_truncated_counts: dict[str, int] | None = None,
         memories_per_entity_limit: int | None = None,
         rev_seq_map: dict[str, int] | None = None,
+        scene_continuity: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         alerts: list[dict[str, Any]] = []
         seq_lookup = rev_seq_map or {}
@@ -10169,7 +10171,7 @@ class SimEngineDB:
                     "message": (
                         "Older non-core memories were omitted by memories_per_entity_limit "
                         "(core/foundational and newest memories are retained); call "
-                        "search_world_records(owner_entity_id=...) if deeper recall is needed."
+                        "search_world_records(owner_entity_id=... or owner_entity_ids=[...]) if deeper recall is needed."
                     ),
                     "rulebook_ref": "luat_nen_goc.txt#L280-L310",
                     "refs": {
@@ -10178,6 +10180,49 @@ class SimEngineDB:
                     },
                 }
             )
+
+        # 8. Conditional linear time-jump reminder when active threads have explicit due_trigger (§19-§20)
+        #    Strictly disabled on non-linear / timeless / time-loop worlds (§11) and silent when no time jump occurred.
+        if (
+            isinstance(scene_continuity, dict)
+            and scene_continuity.get("time_model_linear") is True
+        ):
+            has_time_jump = any(
+                isinstance(v, dict) and v.get("elapsed_world_time") is not None
+                for v in (scene_continuity.get("entities") or {}).values()
+            ) or any(
+                isinstance(v, dict) and v.get("elapsed_world_time") is not None
+                for v in (scene_continuity.get("locations") or {}).values()
+            )
+            if has_time_jump:
+                due_threads = [
+                    {
+                        "thread_id": th["thread_id"],
+                        "thread_kind": th.get("thread_kind", ""),
+                        "title": th.get("title", ""),
+                        "due_trigger": str(th.get("due_trigger") or "").strip(),
+                    }
+                    for th in active_threads
+                    if str(th.get("due_trigger") or "").strip()
+                ]
+                if due_threads:
+                    alerts.append(
+                        {
+                            "code": "TIME_JUMP_DUE_THREADS",
+                            "severity": "info",
+                            "message": (
+                                "Linear world_time advanced while active threads carry explicit due_trigger "
+                                "conditions. Self-check which pending consequences, plans, or premises have "
+                                "naturally matured during the elapsed time (§19-§20) — no rigid timer is forced."
+                            ),
+                            "rulebook_ref": "luat_nen_goc.txt#L483-L550",
+                            "refs": {
+                                "current_world_time": scene_continuity.get("current_world_time"),
+                                "due_thread_ids": [d["thread_id"] for d in due_threads[:8]],
+                                "due_threads": due_threads[:8],
+                            },
+                        }
+                    )
 
         return alerts
 
@@ -10229,6 +10274,7 @@ class SimEngineDB:
         query: str,
         record_scope: str = "all",
         owner_entity_id: str | None = None,
+        owner_entity_ids: list[str] | None = None,
         include_paradox: bool = False,
         limit: int = 20,
     ) -> dict[str, Any]:
@@ -10238,10 +10284,37 @@ class SimEngineDB:
             raise ValidationError(
                 "record_scope must be one of 'all', 'memories', or 'events'."
             )
-        if include_paradox and not owner_entity_id:
+        if owner_entity_id is not None and (
+            not isinstance(owner_entity_id, str) or not owner_entity_id.strip()
+        ):
+            raise ValidationError("owner_entity_id must be a non-empty string if provided.")
+        if owner_entity_ids is not None:
+            if not isinstance(owner_entity_ids, list) or not all(
+                isinstance(x, str) and x.strip() for x in owner_entity_ids
+            ):
+                raise ValidationError(
+                    "owner_entity_ids must be a list of non-empty entity_id strings."
+                )
+
+        effective_owner_ids: list[str] | None = None
+        if owner_entity_id is not None or owner_entity_ids is not None:
+            seen_oid: set[str] = set()
+            effective_owner_ids = []
+            if owner_entity_id is not None:
+                c_id = owner_entity_id.strip()
+                seen_oid.add(c_id)
+                effective_owner_ids.append(c_id)
+            if owner_entity_ids is not None:
+                for raw_oid in owner_entity_ids:
+                    c_id = raw_oid.strip()
+                    if c_id not in seen_oid:
+                        seen_oid.add(c_id)
+                        effective_owner_ids.append(c_id)
+
+        if include_paradox and not effective_owner_ids:
             raise ValidationError(
                 "search_world_records with include_paradox=True requires 'owner_entity_id' "
-                "to enforce strict per-entity paradox isolation."
+                "or non-empty 'owner_entity_ids' to enforce strict per-entity paradox isolation."
             )
         lim = max(1, min(200, int(limit)))
 
@@ -10263,28 +10336,32 @@ class SimEngineDB:
             paradox_out: list[dict[str, Any]] = []
 
             floor_seq = _get_reset_floor_seq(world)
-            if record_scope in ("all", "memories"):
+            empty_scene_filter = effective_owner_ids is not None and len(effective_owner_ids) == 0
+            viewer_set = set(effective_owner_ids) if effective_owner_ids is not None else None
+
+            if not empty_scene_filter and record_scope in ("all", "memories"):
                 memories_out = self._fts_search_memories(
                     conn,
                     world_id=world_id,
                     query=query,
-                    owner_entity_id=owner_entity_id,
+                    owner_entity_id=owner_entity_id.strip() if owner_entity_id else None,
+                    owner_entity_ids=effective_owner_ids,
                     limit=lim,
                     t3_cutoff_by_entity=t3_cutoff_by_entity,
                     active_t1_host_id=active_t1_host_id,
                     floor_seq=floor_seq,
                 )
-                if include_paradox and owner_entity_id:
+                if include_paradox and viewer_set:
                     paradox_out = self._search_paradox_memories(
                         conn,
                         world_id=world_id,
                         query=query,
-                        viewer_entity_id=owner_entity_id,
+                        viewer_entity_ids=viewer_set,
                         limit=lim,
                         floor_seq=floor_seq,
                     )
 
-            if record_scope in ("all", "events"):
+            if not empty_scene_filter and record_scope in ("all", "events"):
                 active_host_cutoff = (
                     t3_cutoff_by_entity.get(str(session.get("host_entity_id") or ""))
                     if session["mode"] == "possessing" and session["possession_mode"] == "T3"
@@ -10298,7 +10375,7 @@ class SimEngineDB:
                     floor_seq=floor_seq,
                     active_host_cutoff=active_host_cutoff,
                     active_t1_host_id=active_t1_host_id,
-                    viewer_entity_id=owner_entity_id,
+                    viewer_entity_ids=viewer_set,
                 )
 
             out_payload: dict[str, Any] = {
@@ -10310,13 +10387,16 @@ class SimEngineDB:
                 "events": events_out,
                 "paradox_memories": paradox_out,
             }
-            if owner_entity_id is None and memories_out:
+            if owner_entity_ids is not None:
+                out_payload["owner_entity_ids"] = effective_owner_ids
+            if (effective_owner_ids is None or len(effective_owner_ids) > 1) and memories_out:
                 grouped: dict[str, list[dict[str, Any]]] = {}
                 for m in memories_out:
                     grouped.setdefault(str(m["owner_entity_id"]), []).append(m)
                 out_payload["memories_by_owner"] = grouped
+                scope_lbl = "Global" if effective_owner_ids is None else "Scene-group"
                 out_payload["isolation_notice"] = (
-                    "Global memory search returned records grouped by owner_entity_id; "
+                    f"{scope_lbl} memory search returned records grouped by owner_entity_id; "
                     "enforce §10 knowledge isolation (do not leak one entity's memories to another "
                     "unless world law grants shared cognition)."
                 )
@@ -10328,7 +10408,8 @@ class SimEngineDB:
         *,
         world_id: str,
         query: str,
-        owner_entity_id: str | None,
+        owner_entity_id: str | None = None,
+        owner_entity_ids: list[str] | None = None,
         limit: int,
         t3_cutoff_by_entity: dict[str, int] | None = None,
         t3_host_id: str | None = None,
@@ -10336,10 +10417,17 @@ class SimEngineDB:
         active_t1_host_id: str | None = None,
         floor_seq: int = 0,
     ) -> list[dict[str, Any]]:
+        scoped_ids: list[str] | None = owner_entity_ids
+        if scoped_ids is None and owner_entity_id is not None:
+            scoped_ids = [owner_entity_id]
+
         def _run(fts_q: str) -> list[sqlite3.Row]:
-            if owner_entity_id is not None:
+            if scoped_ids is not None:
+                if not scoped_ids:
+                    return []
+                ph = ",".join("?" for _ in scoped_ids)
                 return conn.execute(
-                    """
+                    f"""
                     SELECT m.*, r.seq_no AS revision_seq_no, bm25(memories_fts) AS rank
                     FROM memories_fts
                     JOIN memories_and_knowledge m ON m.memory_id = memories_fts.memory_id
@@ -10347,14 +10435,14 @@ class SimEngineDB:
                     JOIN entities e ON e.entity_id = m.owner_entity_id AND e.world_id = m.world_id
                     WHERE memories_fts MATCH ?
                       AND m.world_id = ?
-                      AND m.owner_entity_id = ?
+                      AND m.owner_entity_id IN ({ph})
                       AND m.visibility_status = 'active'
                       AND r.status = 'active'
                       AND r.seq_no >= ?
                       AND e.status NOT IN ('pruned_by_rollback', 'deleted')
                     ORDER BY rank ASC
                     """,
-                    (fts_q, world_id, owner_entity_id, floor_seq),
+                    (fts_q, world_id, *scoped_ids, floor_seq),
                 ).fetchall()
             return conn.execute(
                 """
@@ -10423,6 +10511,7 @@ class SimEngineDB:
         active_host_cutoff: int | None = None,
         active_t1_host_id: str | None = None,
         viewer_entity_id: str | None = None,
+        viewer_entity_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         def _run(fts_q: str) -> list[sqlite3.Row]:
             return conn.execute(
@@ -10447,7 +10536,9 @@ class SimEngineDB:
             if not fallback:
                 return []
             rows = _run(fallback)
-        vis_set = {viewer_entity_id} if viewer_entity_id else None
+        vis_set = viewer_entity_ids
+        if vis_set is None and viewer_entity_id:
+            vis_set = {viewer_entity_id}
         out: list[dict[str, Any]] = []
         for r in rows:
             rd = dict(r)
@@ -10473,12 +10564,18 @@ class SimEngineDB:
         *,
         world_id: str,
         query: str,
-        viewer_entity_id: str,
+        viewer_entity_id: str | None = None,
+        viewer_entity_ids: set[str] | None = None,
         limit: int,
         floor_seq: int = 0,
     ) -> list[dict[str, Any]]:
         tokens = [t.lower() for t in _TOKEN_RE.findall(query)]
         if not tokens:
+            return []
+        v_set = viewer_entity_ids
+        if v_set is None and viewer_entity_id:
+            v_set = {viewer_entity_id}
+        if not v_set:
             return []
         rows = conn.execute(
             """
@@ -10495,7 +10592,7 @@ class SimEngineDB:
             if _is_erased_memory(row["tags_json"]):
                 continue
             vis_to = _loads(row["paradox_visible_to_json"], [])
-            if viewer_entity_id not in vis_to:
+            if not isinstance(vis_to, list) or not (set(vis_to) & v_set):
                 continue
             haystack = (
                 f"{row['content']} {row['source_basis']} {row['tags_json']}"

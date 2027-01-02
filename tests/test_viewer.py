@@ -1461,6 +1461,42 @@ class ViewerTestSuite(unittest.TestCase):
         )
         self.assertTrue(c1["revision_id"])
 
+        # Seed 45 active memories on e_linh (1 core + 44 regular) to verify read-only auto-window badges (40 in / 5 out)
+        mem_batch = [
+            {
+                "memory_id": "m_win_core_00",
+                "owner_entity_id": "e_linh",
+                "content": "Lời thề cốt lõi đầu đời của Linh",
+                "source_basis": "outchat_established",
+                "tags": ["core"],
+            }
+        ]
+        for idx in range(1, 45):
+            mem_batch.append(
+                {
+                    "memory_id": f"m_win_reg_{idx:02d}",
+                    "owner_entity_id": "e_linh",
+                    "content": f"Ký ức thường số {idx}",
+                    "epistemic_status": "unverified",
+                    "source_basis": "rumor",
+                }
+            )
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="batch_update",
+            payload={
+                "memories": mem_batch,
+                "thread_updates": [
+                    {
+                        "thread_id": "th_due_atlas",
+                        "thread_kind": "pending_consequence",
+                        "title": "Hẹn gặp lúc nửa đêm",
+                        "due_trigger": "Đêm nay lúc 0h",
+                    }
+                ],
+            },
+        )
+
         base_url = self._start_viewer_server()
         st, _, raw = self._http_get(f"{base_url}/api/world/{conv_id}")
         self.assertEqual(st, 200)
@@ -1476,9 +1512,30 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertEqual(set(ev["witness_entity_names"]), {"Linh", "Lan"})
         self.assertNotIn("_visibility_scope", ev["details"])
 
+        # Auto-context window metadata in Atlas (40 in auto window, 5 outside -> FTS5)
+        self.assertEqual(data["memory_summary"]["auto_window_limit"], 40)
+        self.assertEqual(data["memory_summary"]["in_auto_window"], 40)
+        self.assertEqual(data["memory_summary"]["outside_auto_window"], 5)
+        mem_map = {m["memory_id"]: m for m in data["memories_and_knowledge"]}
+        self.assertTrue(mem_map["m_win_core_00"]["in_auto_context_window"])
+        self.assertTrue(mem_map["m_win_reg_44"]["in_auto_context_window"])
+        self.assertEqual(
+            sum(1 for m in data["memories_and_knowledge"] if m["in_auto_context_window"]),
+            40,
+        )
+        self.assertEqual(
+            sum(1 for m in data["memories_and_knowledge"] if not m["in_auto_context_window"]),
+            5,
+        )
+
         _, _, html_bytes = self._http_get(f"{base_url}/")
         html_text = html_bytes.decode("utf-8")
         self.assertIn("Theo người giữ", html_text)
+        self.assertIn("Chỉ nhân chứng", html_text)
+        self.assertIn("Nhân chứng:", html_text)
+        self.assertIn("mạch sắp đến hạn", html_text)
+        self.assertIn("Ngoài cửa sổ (FTS5)", html_text)
+        self.assertIn("Đang nạp tự động", html_text)
 
 
 if __name__ == "__main__":

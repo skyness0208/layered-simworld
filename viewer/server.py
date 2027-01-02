@@ -46,6 +46,88 @@ _SAFE_WORLD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 VALID_MEMORY_STATUS_FILTERS = frozenset(
     {"active", "erased_by_T4_detach", "pruned_by_rollback", "paradox"}
 )
+DEFAULT_AUTO_MEMORY_WINDOW = 40
+_VIEWER_CORE_MEMORY_TAGS = frozenset(
+    {
+        "core",
+        "foundational",
+        "identity",
+        "origin",
+        "secret",
+        "premise",
+        "meta",
+        "t3_implanted",
+        "cốt lõi",
+        "nền tảng",
+        "bản ngã",
+    }
+)
+_VIEWER_CORE_SOURCE_PREFIXES = ("outchat", "t3_implanted", "core", "origin")
+_VIEWER_EPISTEMIC_RANK = {
+    "confirmed": 4,
+    "inferred": 3,
+    "unverified": 2,
+    "unknown": 1,
+    "refuted": 0,
+}
+
+
+def _compute_auto_window_memory_ids(
+    active_mems_asc: list[dict[str, Any]],
+    limit: int = DEFAULT_AUTO_MEMORY_WINDOW,
+) -> set[str]:
+    """Mirror SimEngineDB._select_entity_memories_window (read-only) for Atlas window badges."""
+    total = len(active_mems_asc)
+    if limit is None or total <= limit:
+        return {str(m["memory_id"]) for m in active_mems_asc}
+    if limit <= 0:
+        return set()
+    if limit == 1:
+        return {str(active_mems_asc[-1]["memory_id"])}
+
+    def _is_core(mem: dict[str, Any]) -> bool:
+        if mem.get("epistemic_status") == "refuted":
+            return False
+        tags = mem.get("tags") or []
+        if isinstance(tags, list):
+            for tag in tags:
+                if str(tag).strip().lower() in _VIEWER_CORE_MEMORY_TAGS:
+                    return True
+        src = str(mem.get("source_basis") or "").strip().lower()
+        return bool(src and src.startswith(_VIEWER_CORE_SOURCE_PREFIXES))
+
+    selected: set[int] = set()
+    core_indices = [i for i, m in enumerate(active_mems_asc) if _is_core(m)]
+    core_indices.sort(
+        key=lambda i: (active_mems_asc[i].get("epistemic_status") != "confirmed", i)
+    )
+    core_cap = max(1, limit // 2)
+    for idx in core_indices[:core_cap]:
+        selected.add(idx)
+
+    remaining_slots = limit - len(selected)
+    if remaining_slots > 0:
+        pool = [i for i in range(total) if i not in selected]
+        recent_cap = min(len(pool), (remaining_slots + 1) // 2)
+        for idx in pool[-recent_cap:]:
+            selected.add(idx)
+
+        slots_left = limit - len(selected)
+        if slots_left > 0:
+            pool2 = [i for i in pool if i not in selected]
+            pool2.sort(
+                key=lambda i: (
+                    _VIEWER_EPISTEMIC_RANK.get(
+                        str(active_mems_asc[i].get("epistemic_status") or ""), 1
+                    ),
+                    i,
+                ),
+                reverse=True,
+            )
+            for idx in pool2[:slots_left]:
+                selected.add(idx)
+
+    return {str(active_mems_asc[i]["memory_id"]) for i in selected}
 
 
 class ViewerError(Exception):
@@ -1644,7 +1726,7 @@ def load_world_snapshot(
                 FROM memories_and_knowledge m
                 LEFT JOIN revisions r ON r.revision_id = m.created_at_revision
                 WHERE m.world_id = ?
-                ORDER BY COALESCE(r.seq_no, 0) DESC, m.created_at DESC
+                ORDER BY COALESCE(r.seq_no, 0) DESC, m.created_at DESC, m.rowid DESC
                 """,
                 (selected_world_id,),
             ).fetchall()
@@ -1741,6 +1823,8 @@ def load_world_snapshot(
                         "erased_by_T4_detach": 0,
                         "pruned_by_rollback": 0,
                         "paradox": 0,
+                        "in_auto_window": 0,
+                        "outside_auto_window": 0,
                     },
                 )
                 owner_bucket["total"] += 1
@@ -1759,6 +1843,32 @@ def load_world_snapshot(
                         paradox_memories_by_viewer.setdefault(viewer_id, []).append(
                             mem_item
                         )
+
+            # Mark which active memories sit inside the default 40-memory auto-context window
+            # vs outside (requiring FTS5 search_world_records recall) — purely read-only Atlas metadata!
+            active_mems_by_owner_desc: dict[str, list[dict[str, Any]]] = {}
+            for m in all_memories:
+                m["in_auto_context_window"] = False
+                if (
+                    m["visibility_status"] == "active"
+                    and m.get("revision_status") == "active"
+                    and not m.get("t3_hidden_post_cutoff")
+                ):
+                    active_mems_by_owner_desc.setdefault(m["owner_entity_id"], []).append(m)
+            for oid, desc_list in active_mems_by_owner_desc.items():
+                asc_list = list(reversed(desc_list))
+                in_win_ids = _compute_auto_window_memory_ids(
+                    asc_list, limit=DEFAULT_AUTO_MEMORY_WINDOW
+                )
+                ob = mem_counts_by_owner.get(oid)
+                for m in desc_list:
+                    in_win = m["memory_id"] in in_win_ids
+                    m["in_auto_context_window"] = in_win
+                    if ob is not None:
+                        if in_win:
+                            ob["in_auto_window"] += 1
+                        else:
+                            ob["outside_auto_window"] += 1
 
             # Optional query filtering for API callers
             filtered_memories = all_memories
@@ -1810,6 +1920,20 @@ def load_world_snapshot(
                 "t3_hidden_post_cutoff": sum(
                     1 for m in all_memories if m["t3_hidden_post_cutoff"]
                 ),
+                "auto_window_limit": DEFAULT_AUTO_MEMORY_WINDOW,
+                "in_auto_window": sum(
+                    1
+                    for m in all_memories
+                    if m["visibility_status"] == "active" and m.get("in_auto_context_window")
+                ),
+                "outside_auto_window": sum(
+                    1
+                    for m in all_memories
+                    if m["visibility_status"] == "active"
+                    and m.get("revision_status") == "active"
+                    and not m.get("t3_hidden_post_cutoff")
+                    and not m.get("in_auto_context_window")
+                ),
             }
 
             # Enrich items with resolved location_name
@@ -1851,6 +1975,8 @@ def load_world_snapshot(
                             "erased_by_T4_detach": 0,
                             "pruned_by_rollback": 0,
                             "paradox": 0,
+                            "in_auto_window": 0,
+                            "outside_auto_window": 0,
                         },
                     ),
                 }

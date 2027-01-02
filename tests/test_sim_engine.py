@@ -7170,6 +7170,176 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertFalse(bad_health["healthy"])
         self.assertFalse(bad_health["fts_parity"]["ok"])
 
+        # === SCENE-GROUP SEARCH (owner_entity_ids) & CONDITIONAL TIME_JUMP_DUE_THREADS ===
+        c_grp = "conv_29_group_search_and_due_jump"
+        init_g = self.db.init_sim_session(
+            conversation_id=c_grp,
+            world_name="Thế Giới Nhóm Cảnh & Nhảy Thời Gian",
+            ontology_schema={"time_model": "tuyến tính", "space_model": "3D chuẩn"},
+            metadata={"world_time": "Ngày 1"},
+            initial_entities=[
+                {"entity_id": "e_linh", "name": "Linh", "location_ref": "hall"},
+                {"entity_id": "e_lan", "name": "Lan", "location_ref": "hall"},
+                {"entity_id": "e_minh", "name": "Minh", "location_ref": "dungeon"},
+            ],
+        )
+        hg = init_g["active_head_revision_id"]
+        # Turn 1 (Day 1): Linh, Lan, Minh each record a memory containing keyword 'NGỌC_TỶ' + separate secret events
+        cg1 = self.db.commit_sim_turn(
+            conversation_id=c_grp,
+            expected_parent_revision=hg,
+            actor_entity_id="e_linh",
+            memories=[
+                {
+                    "memory_id": "mg_linh",
+                    "owner_entity_id": "e_linh",
+                    "content": "Linh nhớ dấu ấn NGỌC_TỶ trên cánh cửa",
+                    "source_basis": "direct_experience",
+                },
+                {
+                    "memory_id": "mg_lan",
+                    "owner_entity_id": "e_lan",
+                    "content": "Lan nghe kể về NGỌC_TỶ trong thư viện",
+                    "source_basis": "told_by:scholar",
+                },
+                {
+                    "memory_id": "mg_minh",
+                    "owner_entity_id": "e_minh",
+                    "content": "Minh giấu NGỌC_TỶ thật dưới hầm tối",
+                    "source_basis": "direct_experience",
+                },
+            ],
+            events=[
+                {
+                    "event_id": "evg_hall",
+                    "summary": "Linh và Lan thảo luận manh mối NGỌC_TỶ ở đại sảnh",
+                    "location_ref": "hall",
+                    "actor_entity_ids": ["e_linh"],
+                },
+                {
+                    "event_id": "evg_dungeon",
+                    "summary": "Minh lén chôn NGỌC_TỶ dưới hầm tối",
+                    "location_ref": "dungeon",
+                    "actor_entity_ids": ["e_minh"],
+                },
+            ],
+            thread_updates=[
+                {
+                    "thread_id": "th_due_reinforce",
+                    "thread_kind": "pending_consequence",
+                    "title": "Quân tiếp viện tới cổng thành",
+                    "due_trigger": "Sau 3 ngày kể từ Ngày 1",
+                    "related_entity_ids": ["e_linh"],
+                }
+            ],
+        )
+        hg = cg1["revision_id"]
+
+        # Scene-group search for [e_linh, e_lan] returns ONLY Linh & Lan's memories (grouped) and ONLY hall event!
+        sg = self.db.search_world_records(
+            conversation_id=c_grp,
+            query="NGỌC_TỶ",
+            owner_entity_ids=["e_linh", "e_lan"],
+            record_scope="all",
+        )
+        self.assertEqual(set(sg["owner_entity_ids"]), {"e_linh", "e_lan"})
+        self.assertEqual({m["memory_id"] for m in sg["memories"]}, {"mg_linh", "mg_lan"})
+        self.assertEqual(set(sg["memories_by_owner"].keys()), {"e_linh", "e_lan"})
+        self.assertIn("isolation_notice", sg)
+        self.assertEqual([e["event_id"] for e in sg["events"]], ["evg_hall"])
+
+        # Empty owner_entity_ids=[] returns strictly empty (NEVER falls back to global leak!)
+        sg_empty = self.db.search_world_records(
+            conversation_id=c_grp,
+            query="NGỌC_TỶ",
+            owner_entity_ids=[],
+            record_scope="all",
+        )
+        self.assertEqual(sg_empty["memories"], [])
+        self.assertEqual(sg_empty["events"], [])
+
+        # Paradox search via owner_entity_ids works and stays isolated
+        cg_branch = self.db.commit_sim_turn(
+            conversation_id=c_grp,
+            expected_parent_revision=hg,
+            actor_entity_id="e_linh",
+            memories=[
+                {
+                    "memory_id": "mg_px",
+                    "owner_entity_id": "e_linh",
+                    "content": "Ký ức nghịch lý NGỌC_TỶ vỡ đôi",
+                    "source_basis": "direct_experience",
+                }
+            ],
+        )
+        self.assertTrue(cg_branch["revision_id"])
+        self.db.rollback_to_revision(
+            conversation_id=c_grp,
+            target_revision_id=hg,
+            reason="Tua ngược kiểm tra paradox owner_entity_ids",
+            paradox_grants=[{"entity_id": "e_linh", "scope": "own_memories"}],
+        )
+        sg_px = self.db.search_world_records(
+            conversation_id=c_grp,
+            query="vỡ đôi",
+            owner_entity_ids=["e_linh", "e_lan"],
+            include_paradox=True,
+        )
+        self.assertEqual([m["memory_id"] for m in sg_px["paradox_memories"]], ["mg_px"])
+        sg_px_other = self.db.search_world_records(
+            conversation_id=c_grp,
+            query="vỡ đôi",
+            owner_entity_ids=["e_lan"],
+            include_paradox=True,
+        )
+        self.assertEqual(sg_px_other["paradox_memories"], [])
+
+        # Before time jump (still Day 1): TIME_JUMP_DUE_THREADS MUST NOT fire!
+        ctx_no_jump = self.db.load_turn_context(
+            conversation_id=c_grp, active_entity_ids=["e_linh"]
+        )
+        self.assertNotIn(
+            "TIME_JUMP_DUE_THREADS",
+            {a["code"] for a in ctx_no_jump["active_rule_alerts"]},
+        )
+
+        # Advance world_time to Ngày 5 (linear jump!) -> TIME_JUMP_DUE_THREADS fires cleanly with due thread!
+        cg_jump = self.db.commit_sim_turn(
+            conversation_id=c_grp,
+            expected_parent_revision=hg,
+            actor_entity_id="e_minh",
+            world_time="Ngày 5",
+            summary="Bốn ngày trôi qua ngoài hầm",
+        )
+        hg = cg_jump["revision_id"]
+        ctx_jump = self.db.load_turn_context(
+            conversation_id=c_grp, active_entity_ids=["e_linh"]
+        )
+        due_alert = next(
+            (a for a in ctx_jump["active_rule_alerts"] if a["code"] == "TIME_JUMP_DUE_THREADS"),
+            None,
+        )
+        self.assertIsNotNone(due_alert)
+        assert due_alert is not None
+        self.assertEqual(due_alert["refs"]["due_thread_ids"], ["th_due_reinforce"])
+        self.assertEqual(due_alert["refs"]["current_world_time"], "Ngày 5")
+
+        # Switch world ontology to non-linear time_loop (§11) -> TIME_JUMP_DUE_THREADS MUST auto-silence!
+        r_nl_g = self.db.apply_outchat_command(
+            conversation_id=c_grp,
+            command_type="set_world_ontology",
+            payload={"ontology_schema": {"time_model": "time_loop"}, "replace_ontology": True},
+            expected_parent_revision=hg,
+        )
+        self.assertTrue(r_nl_g["revision_id"])
+        ctx_nl = self.db.load_turn_context(
+            conversation_id=c_grp, active_entity_ids=["e_linh"]
+        )
+        self.assertNotIn(
+            "TIME_JUMP_DUE_THREADS",
+            {a["code"] for a in ctx_nl["active_rule_alerts"]},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

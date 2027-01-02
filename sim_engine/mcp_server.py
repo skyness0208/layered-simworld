@@ -1093,7 +1093,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "owner_entity_id": {
                     "type": "string",
-                    "description": "Entity ID filter for BOTH memories AND event visibility (§10). In scene-scoped Sim-chat lookups, ALWAYS pass the acting/inquiring entity_id so off-scene secret events and other characters' memories cannot leak; omit ONLY for full-world Observer / Out-chat inspection (required when include_paradox=true).",
+                    "description": "Single entity_id filter for BOTH memories AND event visibility (§10). In single-character scene lookups, pass the acting/inquiring entity_id; for multi-character scenes prefer owner_entity_ids (omit both ONLY for full-world Observer / Out-chat inspection; at least one owner is required when include_paradox=true).",
+                },
+                "owner_entity_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Scene-group list of entity_ids for multi-character Sim-chat lookups (§10): strictly restricts BOTH memories (grouped in memories_by_owner) AND event visibility to entities in this scene so off-scene secrets cannot leak.",
                 },
                 "include_paradox": {
                     "type": "boolean",

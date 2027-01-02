@@ -1603,6 +1603,7 @@
         techMode: false, // Default strictly OFF
         // Space 1 options
         showHistoricalRules: false,
+        onlyDueThreads: false,
         // Space 2 Master-Detail options
         dossierSelection: null, // entity_id or '__ITEMS__'
         dossierSearch: "",
@@ -2438,6 +2439,13 @@
         outchat: "Thiết lập từ Quản trị",
         world_law: "Quy luật thế giới",
         logical_consequence: "Hệ quả tự nhiên",
+      };
+
+      const VISIBILITY_SCOPE_VI = {
+        colocated: { label: "Cùng phòng", cls: "badge-accent" },
+        witnesses_only: { label: "Chỉ nhân chứng", cls: "badge-ochre" },
+        public: { label: "Công khai", cls: "badge-jade" },
+        outchat_only: { label: "Ẩn Quản trị", cls: "badge-plum" },
       };
 
       const AUDIT_CMD_VI = {
@@ -3346,22 +3354,36 @@
         }
 
         // Background Threads (Hậu quả chưa giải quyết & Kế hoạch ngoài cảnh)
-        const pendingThreads = (d.active_threads || []).filter(
+        const allPendingThreads = (d.active_threads || []).filter(
           (t) => t.thread_kind === "pending_consequence"
         );
-        const planThreads = (d.active_threads || []).filter(
+        const allPlanThreads = (d.active_threads || []).filter(
           (t) => t.thread_kind === "entity_plan"
         );
+        const hasDueTrigger = (t) => Boolean(t.due_trigger && String(t.due_trigger).trim());
+        const dueBgCount =
+          allPendingThreads.filter(hasDueTrigger).length +
+          allPlanThreads.filter(hasDueTrigger).length;
+        const pendingThreads = state.onlyDueThreads
+          ? allPendingThreads.filter(hasDueTrigger)
+          : allPendingThreads;
+        const planThreads = state.onlyDueThreads
+          ? allPlanThreads.filter(hasDueTrigger)
+          : allPlanThreads;
 
         const bgThreadsHtml =
-          pendingThreads.length || planThreads.length
+          allPendingThreads.length || allPlanThreads.length
             ? `<div class="threads-2col">
                 <div>
                   <div class="rule-group-label"><span class="badge badge-ochre">${pendingThreads.length}</span> Hậu quả chưa giải quyết</div>
                   ${
                     pendingThreads.length
                       ? `<div class="entry-stack">${pendingThreads.map(renderThreadCard).join("")}</div>`
-                      : `<p class="muted" style="margin:0;font-size:13.2px;">Chưa có hậu quả tồn đọng nào.</p>`
+                      : `<p class="muted" style="margin:0;font-size:13.2px;">${
+                          state.onlyDueThreads
+                            ? "Không có hậu quả nào có điều kiện đến hạn."
+                            : "Chưa có hậu quả tồn đọng nào."
+                        }</p>`
                   }
                 </div>
                 <div>
@@ -3369,7 +3391,11 @@
                   ${
                     planThreads.length
                       ? `<div class="entry-stack">${planThreads.map(renderThreadCard).join("")}</div>`
-                      : `<p class="muted" style="margin:0;font-size:13.2px;">Chưa ghi nhận kế hoạch âm thầm nào.</p>`
+                      : `<p class="muted" style="margin:0;font-size:13.2px;">${
+                          state.onlyDueThreads
+                            ? "Không có kế hoạch nào có điều kiện đến hạn."
+                            : "Chưa ghi nhận kế hoạch âm thầm nào."
+                        }</p>`
                   }
                 </div>
               </div>`
@@ -3451,7 +3477,18 @@
           <div class="card">
             <div class="card-header">
               <h2 class="card-title">Diễn biến đang chạy ngầm</h2>
-              <span class="badge badge-ochre">${pendingThreads.length + planThreads.length} mạch đang mở</span>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                ${
+                  dueBgCount > 0
+                    ? `<label class="switch-label" style="font-size:12px;">
+                        <input id="toggleOnlyDueThreads" type="checkbox" ${state.onlyDueThreads ? "checked" : ""} />
+                        <span class="switch-track" aria-hidden="true"></span>
+                        <span>Chỉ xem ${dueBgCount} mạch sắp đến hạn</span>
+                      </label>`
+                    : ""
+                }
+                <span class="badge badge-ochre">${allPendingThreads.length + allPlanThreads.length} mạch đang mở</span>
+              </div>
             </div>
             ${bgThreadsHtml}
           </div>
@@ -3459,6 +3496,10 @@
 
         document.getElementById("toggleHistoricalRules")?.addEventListener("change", (ev) => {
           state.showHistoricalRules = ev.target.checked;
+          renderAtlasSpace();
+        });
+        document.getElementById("toggleOnlyDueThreads")?.addEventListener("change", (ev) => {
+          state.onlyDueThreads = ev.target.checked;
           renderAtlasSpace();
         });
         el.panes.atlas.querySelectorAll("[data-open-entity]").forEach((btn) => {
@@ -3494,7 +3535,7 @@
         return "remembered";
       }
 
-      function renderDossierMemoryCard(m, entityId) {
+      function renderDossierMemoryCard(m, entityId, hasOutsideWindow = false) {
         const bucket = classifyMemoryBucket(m, entityId);
         const cardKind =
           bucket === "paradox"
@@ -3525,6 +3566,17 @@
         } else {
           const ep = viEpistemic(m.epistemic_status);
           badges.push(`<span class="badge ${ep.cls}">${esc(ep.label)}</span>`);
+          if (m.visibility_status === "active" && !m.t3_hidden_post_cutoff) {
+            if (m.in_auto_context_window === false) {
+              badges.push(
+                `<span class="badge badge-ochre" title="Đã vượt cửa sổ tự động 40 ký ức — AI chỉ thấy khi tra cứu FTS5">Ngoài cửa sổ (FTS5)</span>`
+              );
+            } else if (m.in_auto_context_window === true && hasOutsideWindow) {
+              badges.push(
+                `<span class="badge badge-jade" title="Nằm trong cửa sổ tự động 40 ký ức AI nạp mỗi lượt">Đang nạp tự động</span>`
+              );
+            }
+          }
         }
 
         const extraNotes = [];
@@ -3762,9 +3814,19 @@
         const visibleInAll = pool.filter(
           (m) => state.techMode || classifyMemoryBucket(m, e.entity_id) !== "pruned_tech"
         );
+        const isOutsideWindowMem = (m) =>
+          m.visibility_status === "active" &&
+          !m.t3_hidden_post_cutoff &&
+          m.in_auto_context_window === false;
+        const outsideAutoCount = visibleInAll.filter(isOutsideWindowMem).length;
+        const inAutoCount = visibleInAll.filter(
+          (m) => m.visibility_status === "active" && !m.t3_hidden_post_cutoff && m.in_auto_context_window === true
+        ).length;
         const filteredMems =
           state.memFilter === "all"
             ? visibleInAll
+            : state.memFilter === "outside_window"
+            ? visibleInAll.filter(isOutsideWindowMem)
             : pool.filter((m) => classifyMemoryBucket(m, e.entity_id) === state.memFilter);
 
         const memPills = [
@@ -3775,6 +3837,13 @@
           { key: "t4_erased", label: "Đã quên sau T4", cnt: counts.t4_erased },
           { key: "paradox", label: "Ký ức nghịch lý", cnt: counts.paradox },
         ];
+        if (outsideAutoCount > 0) {
+          memPills.push({
+            key: "outside_window",
+            label: "Ngoài cửa sổ (FTS5)",
+            cnt: outsideAutoCount,
+          });
+        }
         if (state.techMode && counts.pruned_tech > 0) {
           memPills.push({
             key: "pruned_tech",
@@ -3785,7 +3854,7 @@
 
         const memListHtml = filteredMems.length
           ? `<div class="entry-stack">${filteredMems
-              .map((m) => renderDossierMemoryCard(m, e.entity_id))
+              .map((m) => renderDossierMemoryCard(m, e.entity_id, outsideAutoCount > 0))
               .join("")}</div>`
           : `<p class="muted" style="margin:0;font-size:13.5px;">Không có ký ức hay kiến thức nào thuộc nhóm lọc này.</p>`;
 
@@ -3864,7 +3933,14 @@
           <div class="card">
             <div class="card-header">
               <h3 class="card-title">Ký ức &amp; Kiến thức của ${esc(e.name)}</h3>
-              <span class="badge badge-accent">${visibleInAll.length} mục</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${
+                  outsideAutoCount > 0
+                    ? `<span class="badge badge-ochre" title="Mỗi lượt AI tự động nạp tối đa 40 ký ức ưu tiên; các ký ức cũ hơn chỉ được AI thấy khi tra cứu FTS5">${inAutoCount} nạp tự động • ${outsideAutoCount} ngoài cửa sổ</span>`
+                    : ""
+                }
+                <span class="badge badge-accent">${visibleInAll.length} mục</span>
+              </div>
             </div>
             <div class="filter-pills" role="group" aria-label="Lọc trạng thái ký ức">
               ${memPills
@@ -4045,22 +4121,33 @@
             return `<button type="button" class="link-chip" data-open-entity="${esc(aid)}">${esc(name)}</button>`;
           })
           .join(" ");
+        const visInfo = ev.visibility_scope ? VISIBILITY_SCOPE_VI[ev.visibility_scope] : null;
+        const witnessChips = (ev.witness_entity_ids || [])
+          .map((wid, idx) => {
+            const name = (ev.witness_entity_names && ev.witness_entity_names[idx]) || humanizeSlug(wid);
+            return `<button type="button" class="link-chip" data-open-entity="${esc(wid)}">${esc(name)}</button>`;
+          })
+          .join(" ");
 
         return `
           <div class="tl-event-item" data-anchor="evt:${esc(ev.event_id)}">
             <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;">
               <strong>${esc(ev.summary)}</strong>
-              <span class="badge">${esc(CAUSE_SOURCE_VI[ev.cause_source] || "Sự kiện")}</span>
+              <span style="display:inline-flex;gap:4px;flex-wrap:wrap;">
+                ${visInfo ? `<span class="badge ${visInfo.cls}">${esc(visInfo.label)}</span>` : ""}
+                <span class="badge">${esc(CAUSE_SOURCE_VI[ev.cause_source] || "Sự kiện")}</span>
+              </span>
             </div>
             <div class="entry-foot" style="margin-top:5px;">
               ${ev.location_ref ? `<span>⌖ ${esc(resolveLocation(ev.location_ref))}</span>` : ""}
               ${actorChips ? `<span>Nhân vật: ${actorChips}</span>` : ""}
+              ${witnessChips ? `<span>Nhân chứng: ${witnessChips}</span>` : ""}
             </div>
             ${
               state.techMode && ev.details && Object.keys(ev.details).length
                 ? techDetails(`Chi tiết sự kiện (${ev.event_id})`, ev.details)
                 : state.techMode
-                ? `<div class="tech-block">event_id=${esc(ev.event_id)} • cause_source=${esc(ev.cause_source)}</div>`
+                ? `<div class="tech-block">event_id=${esc(ev.event_id)} • cause_source=${esc(ev.cause_source)}${ev.visibility_scope ? ` • visibility=${esc(ev.visibility_scope)}` : ""}</div>`
                 : ""
             }
           </div>`;

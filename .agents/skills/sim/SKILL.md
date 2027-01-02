@@ -51,7 +51,7 @@ Thiếu dữ liệu cốt lõi (Mục 2.1/18): dừng hỏi thay vì đoán.
 
 1. **Load:** `load_turn_context` (theo cảnh luôn truyền `active_entity_ids` nhóm
    trong cảnh để lọc sự kiện/mạch; chỉ Quan sát viên/Out-chat bỏ trống;
-   `search_world_records` truyền `owner_entity_id` khi tra trong cảnh). Kiểm
+   `search_world_records` truyền `owner_entity_id`/`owner_entity_ids` khi tra cảnh). Kiểm
    `ontology_axis_authority`, `colocated_entities`, `scene_continuity`, `active_rule_alerts`.
 2. **Reason:** Luật gốc & khuôn khổ `[Out-chat]` là tuyệt đối — **AI tự suy
    luận, không ỷ lại tool**:
