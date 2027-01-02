@@ -9549,6 +9549,123 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertTrue(r_oc_bs["revision_id"])
 
+    def test_38_audit_v10_phantom_actor_observer_perm_lock_and_domain_tokens(self) -> None:
+        """Verify Audit V10 fixes: rejecting phantom non-existent actor_entity_id (V10-1a),
+        blocking __observer__ permissions while possessing in T1/T3 (V10-1b), and word-boundary
+        matching in _domains_match without breaking composite labels (V10-1c).
+        """
+        c1 = "conv_v10_hardening"
+        self.db.init_sim_session(
+            conversation_id=c1,
+            world_name="V10 Hardening",
+            ontology_schema={
+                "time_model": "Tuyến tính một chiều",
+                "space_model": "3D chuẩn",
+                "locked_axes": ["time_model", "space_model"],
+            },
+            initial_entities=[
+                {"entity_id": "e_mortal", "name": "Phàm Nhân", "location_ref": "hall"},
+                {"entity_id": "e_other", "name": "Kẻ Ở Vườn", "location_ref": "garden"},
+                {"entity_id": "e_del", "name": "Người Xóa", "location_ref": "hall"},
+            ],
+            initial_items=[
+                {"item_id": "i_garden_sw", "name": "Kiếm Vườn", "owner_or_holder": "e_other", "quantity": 2},
+            ],
+            initial_rules=[
+                {"rule_id": "r_magic", "rule_key": "no_magic", "rule_kind": "world_law", "title": "Không Phép", "content": "Cấm phép", "scope": {"origin": "locked_outchat", "domain": "magic"}},
+            ],
+        )
+        self.db.apply_outchat_command(conversation_id=c1, command_type="delete_entity", payload={"entity_id": "e_del"})
+
+        # 1. V10-1a: Phantom non-existent actor_entity_id rejected, while creating actor in same turn succeeds!
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_phantom_999",
+                item_updates=[{"item_id": "i_garden_sw", "owner_or_holder": None}],
+            )
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_phantom_999",
+                item_usages=[{"item_id": "i_garden_sw", "consume_quantity": 1}],
+            )
+        # Anti-false-block: creating a brand-new clone in entity_updates and acting as it in same turn SUCCEEDS!
+        r_clone = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="e_clone_ok",
+            entity_updates=[{"entity_id": "e_clone_ok", "name": "Phân Thân", "location_ref": "hall"}],
+        )
+        h = r_clone["revision_id"]
+
+        # 2. V10-1b: Observer permission blocked while possessing host in T1 or T3, works cleanly after detaching to observer!
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_obs_god", "holder_entity_id": "__observer__", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "*"},
+        )
+        for pmode, exp_err in (("T1", PermissionDeniedError), ("T3", T3GuardrailError)):
+            r_p = self.db.apply_outchat_command(
+                conversation_id=c1, command_type="start_possession",
+                payload={"host_entity_id": "e_mortal", "possession_mode": pmode},
+            )
+            with self.assertRaises(exp_err):
+                self.db.commit_sim_turn(
+                    conversation_id=c1, expected_parent_revision=r_p["revision_id"],
+                    actor_entity_id="observer", permission_id="p_obs_god",
+                    rule_updates=[{"rule_id": "r_magic", "content": "Phá luật"}],
+                )
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=c1, expected_parent_revision=r_p["revision_id"],
+                    actor_entity_id="observer", permission_id="p_obs_god",
+                    entity_updates=[{"entity_id": "e_del", "status": "active"}],
+                )
+            self.db.apply_outchat_command(conversation_id=c1, command_type="detach_possession", payload={"return_mode": "observer"})
+        # Back in genuine Observer mode -> observer permission works smoothly!
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        r_obs_ok = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="observer", permission_id="p_obs_god",
+            rule_updates=[{"rule_id": "r_magic", "content": "Quan sát viên mở phép"}],
+        )
+        h = r_obs_ok["revision_id"]
+
+        # 3. V10-1c: Word-boundary _domains_match blocks 'maritime'->'time', 'workspace'->'space', 'remind'->'mind',
+        #    while allowing valid composite labels ('time_manipulation'->'time', 'vật lý lượng tử'->'vật lý')!
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_maritime", "holder_entity_id": "e_other", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "maritime"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_workspace", "holder_entity_id": "e_other", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "workspace"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_time_comp", "holder_entity_id": "e_other", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "time_manipulation"},
+        )
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_other", permission_id="p_maritime",
+                ontology_patch={"time_model": "Thời gian hỗn loạn"},
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_other", permission_id="p_workspace",
+                ontology_patch={"space_model": "Không gian méo"},
+            )
+        # Valid composite domain_scope='time_manipulation' edits locked time_model cleanly!
+        r_tc_ok = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="e_other", permission_id="p_time_comp",
+            ontology_patch={"time_model": "Thời gian phân nhánh"},
+        )
+        self.assertTrue(r_tc_ok["revision_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

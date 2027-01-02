@@ -1144,7 +1144,9 @@ def _normalize_operational_state(
 
 def _domains_match(rule_domain: str, domain_scope: str) -> bool:
     """Match a rule domain against a comma-separated permission domain_scope,
-    handling case-insensitivity, Unicode NFC normalization, and Vietnamese/English equivalents.
+    handling case-insensitivity, Unicode NFC normalization, Vietnamese/English equivalents,
+    and word-boundary composite labels (e.g. 'gravity_physics' <-> 'physics') without
+    substring false-positives (e.g. 'maritime' != 'time', 'workspace' != 'space').
     """
     rd = unicodedata.normalize("NFC", rule_domain.strip()).lower()
     if not rd:
@@ -1161,9 +1163,36 @@ def _domains_match(rule_domain: str, domain_scope: str) -> bool:
     for group in _DOMAIN_SYNONYM_GROUPS:
         if rd in group and (allowed & group):
             return True
-    # Substring fallback for composite labels like "gravity_physics" vs "physics"
+
+    # Word-boundary token / multi-word phrase matching for composite labels
+    # (e.g. "gravity_physics" <-> "physics", "thời gian tuyến tính" <-> "thời gian")
+    rd_tokens = {t for t in re.split(r"[\s_,;/|:-]+", rd) if t}
+    allowed_tokens: set[str] = set()
     for dom in allowed:
-        if len(dom) >= 3 and (dom in rd or rd in dom):
+        allowed_tokens.update(t for t in re.split(r"[\s_,;/|:-]+", dom) if t)
+    if rd_tokens & allowed_tokens:
+        return True
+    for group in _DOMAIN_SYNONYM_GROUPS:
+        rd_hits_grp = bool((rd in group) or (rd_tokens & group) or any(
+            " " in term and re.search(rf"(?<!\w){re.escape(term)}(?!\w)", rd)
+            for term in group
+        ))
+        if not rd_hits_grp:
+            continue
+        dom_hits_grp = bool(
+            (allowed & group)
+            or (allowed_tokens & group)
+            or any(
+                " " in term and any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", dom) for dom in allowed)
+                for term in group
+            )
+        )
+        if dom_hits_grp:
+            return True
+    for dom in allowed:
+        if " " in dom and re.search(rf"(?<!\w){re.escape(dom)}(?!\w)", rd):
+            return True
+        if " " in rd and re.search(rf"(?<!\w){re.escape(rd)}(?!\w)", dom):
             return True
     return False
 
@@ -6178,6 +6207,21 @@ class SimEngineDB:
         actor_id = rule_update.get("actor_entity_id") or turn_actor_entity_id
         if is_observer_perm:
             sess = self._get_session_row(conn, world_id)
+            if sess["mode"] == "possessing":
+                pmode_obs = str(sess.get("possession_mode") or "T1")
+                err_cls = T3GuardrailError if pmode_obs == "T3" else PermissionDeniedError
+                raise err_cls(
+                    f"Observer permission '{perm_id}' cannot be invoked while actively possessing host "
+                    f"'{sess.get('host_entity_id')}' in mode '{pmode_obs}' (§7.3). "
+                    "Detach to Observer mode first or grant a permission directly to the host entity.",
+                    details={
+                        "permission_id": perm_id,
+                        "session_mode": sess["mode"],
+                        "possession_mode": pmode_obs,
+                        "host_entity_id": sess.get("host_entity_id"),
+                        "rulebook_ref": "luat_nen_goc.txt#L178-L212",
+                    },
+                )
             actor_norm = str(actor_id or "").strip().lower()
             if actor_norm:
                 if actor_norm not in OBSERVER_HOLDER_IDS:
@@ -6944,6 +6988,22 @@ class SimEngineDB:
                             "SELECT status, state_json FROM entities WHERE world_id = ? AND entity_id = ?",
                             (world_id, str(actor_entity_id)),
                         ).fetchone()
+                        if act_row is None:
+                            creating_actor_now = any(
+                                isinstance(ent, dict)
+                                and str(ent.get("entity_id") or "") == str(actor_entity_id)
+                                for ent in entity_list
+                            )
+                            if not creating_actor_now:
+                                raise NotFoundError(
+                                    f"actor_entity_id '{actor_entity_id}' does not exist in active world. "
+                                    "Pass an existing entity_id, create it in entity_updates in the same turn, "
+                                    "or omit actor_entity_id / use 'observer' when in Observer mode.",
+                                    details={
+                                        "actor_entity_id": actor_entity_id,
+                                        "rulebook_ref": "luat_nen_goc.txt#L297-L346,L349-L375",
+                                    },
+                                )
                         if act_row is not None and act_row["status"] in (
                             "deleted",
                             "pruned_by_rollback",
@@ -7341,8 +7401,9 @@ class SimEngineDB:
                     ):
                         if t_is_obs:
                             a_norm = str(actor_entity_id or "").strip().lower()
-                            if (a_norm in OBSERVER_HOLDER_IDS) or (
-                                not a_norm and session["mode"] == "observer"
+                            if session["mode"] != "possessing" and (
+                                (a_norm in OBSERVER_HOLDER_IDS)
+                                or (not a_norm and session["mode"] == "observer")
                             ):
                                 active_turn_reality_perm = t_perm
                         elif actor_entity_id and t_perm.get("holder_entity_id") == actor_entity_id:
