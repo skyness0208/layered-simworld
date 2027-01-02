@@ -1,0 +1,65 @@
+name: SimWorld CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.13"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js (for viewer/index.html syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run full unittest suite (warnings as default)
+        run: python -W default -m unittest discover -s tests -v
+
+      - name: Verify canonical rulebook integrity, SKILL.md size, and viewer JS syntax
+        shell: python
+        run: |
+          import hashlib, pathlib, re, subprocess, sys, tempfile
+
+          r1 = pathlib.Path("mô phỏng phân tầng_bản chính.txt").read_bytes()
+          r2 = pathlib.Path(".agents/skills/sim/references/luat_nen_goc.txt").read_bytes()
+          h1, h2 = hashlib.sha256(r1).hexdigest(), hashlib.sha256(r2).hexdigest()
+          expected = "2eb6950e8880a66859785f117b1acbb0bd8087aa177ec6f5770beafcfea4672e"
+          assert h1 == h2 == expected, f"Rulebook hash mismatch: {h1} vs {h2}"
+
+          skill_bytes = pathlib.Path(".agents/skills/sim/SKILL.md").stat().st_size
+          assert skill_bytes < 5120, f"SKILL.md too large: {skill_bytes} bytes (>= 5120)"
+
+          html = pathlib.Path("viewer/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+          assert scripts, "No <script> block found in viewer/index.html"
+          for idx, js in enumerate(scripts):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                  tf.write(js)
+                  tf_path = pathlib.Path(tf.name)
+              try:
+                  res = subprocess.run(["node", "--check", str(tf_path)], capture_output=True, text=True)
+                  assert res.returncode == 0, f"viewer/index.html script #{idx} syntax error: {res.stderr}"
+              finally:
+                  tf_path.unlink(missing_ok=True)
+          print(f"CI checks PASSED: rulebook SHA-256 OK, SKILL.md={skill_bytes}B, viewer JS OK")

@@ -3589,6 +3589,14 @@
             : `<span class="muted">Chưa có ai cầm giữ</span>`
           : "";
 
+        const itemLocDisplay = it.location_ref
+          ? resolveLocation(it.location_ref)
+          : it.owner_or_holder
+          ? it.holder_location_ref
+            ? `Theo người giữ (${resolveLocation(it.holder_location_ref)})`
+            : "Theo người giữ"
+          : resolveLocation("");
+
         return `
           <div class="item-tile" data-anchor="item:${esc(it.item_id)}">
             <div class="entry-top">
@@ -3601,7 +3609,7 @@
             </div>
             <div class="entry-foot" style="margin-top:6px;">
               ${holderHtml}
-              <span>Vị trí: <strong>${esc(resolveLocation(it.location_ref))}</strong></span>
+              <span>Vị trí: <strong>${esc(itemLocDisplay)}</strong></span>
               ${it.access_conditions ? `<span>Điều kiện tiếp cận: <strong>${esc(it.access_conditions)}</strong></span>` : ""}
               ${it.cost_or_depletion ? `<span>Tiêu hao: <strong>${esc(it.cost_or_depletion)}</strong></span>` : ""}
             </div>

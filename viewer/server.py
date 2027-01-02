@@ -1320,6 +1320,10 @@ def load_world_snapshot(
                 _get_depth(rid)
 
             # 4. Items & resources (loaded before location map so properties can aid location names)
+            entity_loc_map = {
+                str(e["entity_id"]): str(e.get("location_ref") or "")
+                for e in entities_raw
+            }
             item_rows = conn.execute(
                 "SELECT * FROM items_and_resources WHERE world_id = ? AND operational_state != 'deleted' ORDER BY name ASC, item_id ASC",
                 (selected_world_id,),
@@ -1329,6 +1333,7 @@ def load_world_snapshot(
             for r in item_rows:
                 itd = dict(r)
                 holder = itd["owner_or_holder"]
+                holder_loc_ref = entity_loc_map.get(holder, "") if holder else ""
                 item = {
                     "item_id": itd["item_id"],
                     "name": itd["name"],
@@ -1337,6 +1342,7 @@ def load_world_snapshot(
                     "owner_or_holder_name": entity_name_map.get(holder, holder)
                     if holder
                     else None,
+                    "holder_location_ref": holder_loc_ref,
                     "location_ref": itd["location_ref"],
                     "operational_state": itd["operational_state"],
                     "quantity": itd["quantity"],
@@ -1373,6 +1379,10 @@ def load_world_snapshot(
                 ed = dict(r)
                 actor_ids = _safe_json_loads(ed["actor_entity_ids_json"], [])
                 loc_ref = ed["location_ref"]
+                raw_ev_det = _safe_json_loads(ed["details_json"], {})
+                ev_det = dict(raw_ev_det) if isinstance(raw_ev_det, dict) else {}
+                ev_vis_scope = ev_det.pop("_visibility_scope", None)
+                ev_witness_ids = ev_det.pop("_witness_entity_ids", None)
                 formatted_evt = {
                     "event_id": ed["event_id"],
                     "revision_id": ed["revision_id"],
@@ -1380,7 +1390,7 @@ def load_world_snapshot(
                     "revision_status": ed["revision_status"],
                     "event_type": ed["event_type"],
                     "summary": ed["summary"],
-                    "details": _safe_json_loads(ed["details_json"], {}),
+                    "details": ev_det,
                     "actor_entity_ids": actor_ids,
                     "actor_entity_names": [
                         entity_name_map.get(aid, aid) for aid in actor_ids
@@ -1392,6 +1402,13 @@ def load_world_snapshot(
                     "cause_source": ed["cause_source"],
                     "created_at": ed["created_at"],
                 }
+                if ev_vis_scope is not None:
+                    formatted_evt["visibility_scope"] = ev_vis_scope
+                if isinstance(ev_witness_ids, list):
+                    formatted_evt["witness_entity_ids"] = ev_witness_ids
+                    formatted_evt["witness_entity_names"] = [
+                        entity_name_map.get(wid, wid) for wid in ev_witness_ids
+                    ]
                 ev_seq = ed["revision_seq_no"]
                 if reset_floor_seq > 0 and (
                     ev_seq is None or int(ev_seq) < reset_floor_seq

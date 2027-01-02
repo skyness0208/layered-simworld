@@ -38,6 +38,7 @@ from sim_engine.db import (
     VALID_CAUSE_SOURCES,
     VALID_DETACH_RETURN_MODES,
     VALID_EPISTEMIC_STATUSES,
+    VALID_EVENT_VISIBILITY_SCOPES,
     VALID_INIT_SESSION_MODES,
     VALID_ITEM_OPERATIONS,
     VALID_MEMORY_VISIBILITIES,
@@ -260,6 +261,10 @@ def _item_schema(
             "type": "string",
             "description": "REQUIRED (non-empty) alongside acquisition_basis when creating/restoring an item in Sim-chat: concise justification grounded in the character's real capabilities, state, or prior events (if implausible, do not create the item — narrate failure/empty inventory instead).",
         },
+        "access_basis": {
+            "type": "string",
+            "description": "REQUIRED when transferring/picking up or using an item across distinct known locations in Sim-chat (e.g. spatial ring, teleportation, summoned weapon; self-check character capabilities first).",
+        },
     }
     if allow_operation:
         props["operation"] = {
@@ -279,10 +284,6 @@ def _item_schema(
         props["override_reason"] = {
             "type": "string",
             "description": "Optional reason for non-consumptive physical reuse of a broken/depleted/sealed object (with consume_quantity=0).",
-        }
-        props["access_basis"] = {
-            "type": "string",
-            "description": "Optional in-world basis when accessing an item held elsewhere (e.g. remote summoning ability).",
         }
     schema: dict[str, Any] = {
         "type": "object",
@@ -414,7 +415,7 @@ def _memory_schema() -> dict[str, Any]:
             },
             "source_basis": {
                 "type": "string",
-                "description": "How the entity acquired this record (e.g. 'direct_experience', 'told_by_npc', 'outchat_meta').",
+                "description": "REQUIRED (non-empty) for new memories in Sim-chat: how the entity actually acquired this record (e.g. 'direct_experience', 'told_by:<entity>', 'read_document', 'inferred_from_clues', 'rumor', 'telepathy'). Rumors/hearsay/inferences CANNOT use epistemic_status='confirmed' (§10, luat_nen_goc.txt#L280-L310).",
             },
             "tags": {
                 "type": "array",
@@ -513,6 +514,16 @@ def _event_schema() -> dict[str, Any]:
                 "type": "string",
                 "enum": sorted(VALID_CAUSE_SOURCES),
                 "description": "Cause source: 'sim_action' (default in Sim-chat), 'world_law', 'logical_consequence', or 'outchat' (Out-chat only; rejected in commit_sim_turn).",
+            },
+            "visibility_scope": {
+                "type": "string",
+                "enum": sorted(VALID_EVENT_VISIBILITY_SCOPES),
+                "description": "Event visibility scope (§10): 'colocated' (default: start-of-turn entities at location_ref ∪ actors ∪ witness_entity_ids), 'witnesses_only' (strictly actors ∪ witness_entity_ids, excluding unaware/sleeping bystanders), 'public' (visible to all), or 'outchat_only' (Out-chat only).",
+            },
+            "witness_entity_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional extra entity_ids who witnessed/heard this event (e.g. eavesdropping through a door, camera, telepathy) or sole witnesses when visibility_scope='witnesses_only'.",
             },
         },
         "required": ["summary"],
@@ -697,6 +708,11 @@ def _outchat_payload_schema() -> dict[str, Any]:
             "event_id": {"type": "string"},
             "event_type": {"type": "string"},
             "summary": {"type": "string"},
+            "visibility_scope": {
+                "type": "string",
+                "enum": sorted(VALID_EVENT_VISIBILITY_SCOPES),
+            },
+            "witness_entity_ids": {"type": "array", "items": {"type": "string"}},
             "actor_entity_ids": {"type": "array", "items": {"type": "string"}},
             "cause_source": {"type": "string", "enum": sorted(VALID_CAUSE_SOURCES)},
             "thread_id": {"type": "string"},

@@ -1171,8 +1171,8 @@ class ViewerTestSuite(unittest.TestCase):
             conversation_id=conv_id,
             expected_parent_revision=r_t2["revision_id"],
             memories=[
-                {"memory_id": "m_keep", "owner_entity_id": "e1", "content": "Ký ức giữ lại"},
-                {"memory_id": "m_wipe", "owner_entity_id": "e1", "content": "Ký ức bị tẩy"},
+                {"memory_id": "m_keep", "owner_entity_id": "e1", "content": "Ký ức giữ lại", "source_basis": "direct_experience"},
+                {"memory_id": "m_wipe", "owner_entity_id": "e1", "content": "Ký ức bị tẩy", "source_basis": "direct_experience"},
             ],
             events=[{"summary": "Biến cố cũ trước khi reset", "actor_entity_ids": ["e1"]}],
         )
@@ -1423,6 +1423,62 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertIn("Quản trị (...) song hành", html_text)
         self.assertIn("Chưa vào thế giới", html_text)
         self.assertIn('set_session_state: "Đổi góc nhìn trong thế giới"', html_text)
+
+    def test_11_viewer_holder_location_and_event_visibility_fields(self) -> None:
+        conv_id = "atlas_wave1_holder_loc_and_vis"
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Atlas Wave 1",
+            initial_entities=[
+                {"entity_id": "e_linh", "name": "Linh", "location_ref": "vault"},
+                {"entity_id": "e_lan", "name": "Lan", "location_ref": "vault"},
+            ],
+            initial_items=[
+                {
+                    "item_id": "i_sword",
+                    "name": "Bảo Kiếm",
+                    "owner_or_holder": "e_linh",
+                    "location_ref": "vault",
+                }
+            ],
+        )
+        # Moving Linh normalizes carried i_sword location_ref="" (follows holder)
+        c1 = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=init["active_head_revision_id"],
+            actor_entity_id="e_linh",
+            entity_updates=[{"entity_id": "e_linh", "location_ref": "tower"}],
+            events=[
+                {
+                    "event_id": "ev_secret_atlas",
+                    "summary": "Linh bàn chuyện riêng với Lan",
+                    "location_ref": "vault",
+                    "actor_entity_ids": ["e_linh"],
+                    "visibility_scope": "witnesses_only",
+                    "witness_entity_ids": ["e_lan"],
+                }
+            ],
+        )
+        self.assertTrue(c1["revision_id"])
+
+        base_url = self._start_viewer_server()
+        st, _, raw = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st, 200)
+        data = json.loads(raw.decode("utf-8"))
+
+        sword = next(i for i in data["items_and_resources"] if i["item_id"] == "i_sword")
+        self.assertEqual(sword["location_ref"], "")
+        self.assertEqual(sword["holder_location_ref"], "tower")
+
+        ev = next(e for e in data["recent_events"] if e["event_id"] == "ev_secret_atlas")
+        self.assertEqual(ev["visibility_scope"], "witnesses_only")
+        self.assertEqual(set(ev["witness_entity_ids"]), {"e_linh", "e_lan"})
+        self.assertEqual(set(ev["witness_entity_names"]), {"Linh", "Lan"})
+        self.assertNotIn("_visibility_scope", ev["details"])
+
+        _, _, html_bytes = self._http_get(f"{base_url}/")
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("Theo người giữ", html_text)
 
 
 if __name__ == "__main__":

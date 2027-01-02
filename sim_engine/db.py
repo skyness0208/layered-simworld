@@ -9,8 +9,10 @@ Pure Python stdlib only. No LLM calls, no inference, no prose generation.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import uuid
@@ -19,7 +21,9 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+DB_SCHEMA_VERSION = 1
 DEFAULT_WORLDS_DIR = Path(__file__).resolve().parent.parent / "data" / "worlds"
+DEFAULT_BACKUPS_DIR = Path(__file__).resolve().parent.parent / "backups"
 DEFAULT_MEMORIES_PER_ENTITY_LIMIT = 40
 ERASED_MEMORY_TAG = "__erased__"
 ERASED_OUTCHAT_TAG = "__erased_outchat__"
@@ -28,11 +32,87 @@ _INTERNAL_ERASED_TAGS = frozenset(
     {ERASED_MEMORY_TAG, ERASED_OUTCHAT_TAG, ERASED_SIM_TAG}
 )
 INTERNAL_RESET_FLOOR_KEY = "_reset_floor_seq"
+INTERNAL_EVENT_VISIBILITY_KEY = "_visibility_scope"
+INTERNAL_EVENT_WITNESSES_KEY = "_witness_entity_ids"
+VALID_EVENT_VISIBILITY_SCOPES = frozenset(
+    {"colocated", "witnesses_only", "public", "outchat_only"}
+)
 
 _SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _PREFIXED_NUM_TIME_RE = re.compile(r"^\s*([^\d]+?)\s+(-?\d+(?:\.\d+)?)\s*$")
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_UNCERTAIN_SOURCE_BASIS_RE = re.compile(
+    r"(?:^|[\s,;:./_(-])(?:"
+    r"rumor|rumour|hearsay|gossip|speculat\w*|guess\w*|hypoth\w*|inferred|deduc\w*|unverified"
+    r"|overheard[_\s-]*partial|partial[_\s-]*overhear"
+    r"|tin\s*đồn|tin\s*don|đồn\s*đại|don\s*dai|đồn\s*thổi|don\s*thoi"
+    r"|nghe\s*đồn|nghe\s*don|nghe\s*phong\s*thanh|phong\s*thanh"
+    r"|nghe\s*lỏm\s*một\s*phần|nghe\s*lom\s*mot\s*phan|nghe\s*một\s*phần|nghe\s*mot\s*phan"
+    r"|suy\s*đoán|suy\s*doan|suy\s*luận|suy\s*luan|phỏng\s*đoán|phong\s*doan|đoán\s*mò|doan\s*mo|đoán|nghi\s*ngờ|nghi\s*ngo"
+    r")(?:$|[\s,;:./_)-])",
+    re.IGNORECASE,
+)
+
+
+def _reject_internal_underscore_keys(obj: Any, *, context: str, _path: str = "") -> None:
+    """Reject AI/user-supplied `_`-prefixed keys inside Sim-chat freeform JSON payloads
+    so Sim-chat cannot forge or overwrite internal engine metadata (_acquisition, _visibility_scope, etc.).
+    """
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            ks = str(k)
+            cur_path = f"{_path}.{ks}" if _path else ks
+            if ks.startswith("_"):
+                raise PermissionDeniedError(
+                    f"Sim-chat freeform JSON in {context} cannot set internal underscore-prefixed key '{cur_path}'.",
+                    details={
+                        "context": context,
+                        "forbidden_key": cur_path,
+                        "rulebook_ref": "luat_nen_goc.txt#L126-L165",
+                    },
+                )
+            _reject_internal_underscore_keys(v, context=context, _path=cur_path)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _reject_internal_underscore_keys(item, context=context, _path=f"{_path}[{idx}]")
+
+
+def _validate_sim_memory_epistemics(
+    *,
+    source_basis: str,
+    epistemic_status: str,
+    context: str,
+    require_source: bool = True,
+) -> None:
+    """Enforce strict §10 memory provenance & epistemic consistency in Sim-chat."""
+    src_clean = source_basis.strip()
+    if require_source and not src_clean:
+        raise ValidationError(
+            f"Creating a new memory in Sim-chat ({context}) requires a non-empty 'source_basis' "
+            "explaining how this entity genuinely acquired the knowledge "
+            "(e.g. 'direct_experience', 'told_by:<entity>', 'read_document', 'inferred_from_clues', 'rumor', 'telepathy'). "
+            "Self-check §10 before retrying: verify the entity truly witnessed, heard, read, deduced, or perceived this "
+            "(never fabricate or leak another entity's secret).",
+            details={
+                "context": context,
+                "field": "source_basis",
+                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+            },
+        )
+    if epistemic_status == "confirmed" and src_clean and _UNCERTAIN_SOURCE_BASIS_RE.search(src_clean):
+        raise ValidationError(
+            f"Rejected per §10 ({context}): memory with uncertain/indirect/inferential source_basis "
+            f"'{src_clean}' cannot use epistemic_status='confirmed'. Rumors, hearsay, partial overhearing, "
+            "and inferences must use 'unverified' or 'inferred' until directly verified.",
+            details={
+                "context": context,
+                "source_basis": src_clean,
+                "epistemic_status": epistemic_status,
+                "suggested_epistemic_statuses": ["unverified", "inferred"],
+                "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+            },
+        )
 
 CORE_MEMORY_TAGS = frozenset(
     {
@@ -476,6 +556,7 @@ ITEM_KEYS = frozenset(
         "properties_json",
         "acquisition_basis",
         "acquisition_reason",
+        "access_basis",
     }
 )
 ITEM_USAGE_KEYS = frozenset(
@@ -526,6 +607,8 @@ EVENT_KEYS = frozenset(
         "actor_entity_ids",
         "location_ref",
         "cause_source",
+        "visibility_scope",
+        "witness_entity_ids",
     }
 )
 THREAD_KEYS = frozenset(
@@ -1539,6 +1622,10 @@ class SimEngineDB:
         conn.executescript(SCHEMA_SQL)
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
+        ver_row = conn.execute("PRAGMA user_version").fetchone()
+        cur_ver = int(ver_row[0]) if ver_row else 0
+        if cur_ver < DB_SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {DB_SCHEMA_VERSION};")
 
     def _get_world_row(
         self, conn: sqlite3.Connection, conversation_id: str
@@ -1971,6 +2058,12 @@ class SimEngineDB:
             (world_id, floor_seq),
         ).fetchall()
         for row in active_events:
+            raw_det = _loads(row["details_json"], {})
+            if isinstance(raw_det, dict):
+                fts_det = {k: v for k, v in raw_det.items() if not str(k).startswith("_")}
+                details_text = _dumps(fts_det)
+            else:
+                details_text = row["details_json"]
             conn.execute(
                 """
                 INSERT INTO events_fts (
@@ -1982,7 +2075,7 @@ class SimEngineDB:
                     row["revision_id"],
                     row["cause_source"],
                     row["summary"],
-                    row["details_json"],
+                    details_text,
                     row["location_ref"],
                 ),
             )
@@ -2109,6 +2202,15 @@ class SimEngineDB:
                 f"{context} 'state_patch' must be a JSON object (dict).",
                 details={"context": context},
             )
+        if from_sim:
+            if data.get("state") is not None:
+                _reject_internal_underscore_keys(data["state"], context=f"{context}.state")
+            if data.get("state_patch") is not None:
+                _reject_internal_underscore_keys(data["state_patch"], context=f"{context}.state_patch")
+            if data.get("state_json") is not None:
+                _reject_internal_underscore_keys(
+                    _loads(data.get("state_json"), {}), context=f"{context}.state_json"
+                )
         entity_id = data.get("entity_id") or _new_id("ent")
         parent_identity_id = data.get("parent_identity_id")
         if parent_identity_id is not None:
@@ -2362,6 +2464,9 @@ class SimEngineDB:
                 new_state["t3_implanted_meta_cutoff_revision"] = cur_t3_cutoff
 
         new_status = _opt_str(data, "status", "active" if was_pruned else cur["status"])
+        old_loc_clean = str(cur["location_ref"] or "").strip()
+        new_loc_raw = _opt_str(data, "location_ref", cur["location_ref"])
+        new_loc_clean = new_loc_raw.strip()
         conn.execute(
             """
             UPDATE entities
@@ -2383,7 +2488,7 @@ class SimEngineDB:
                 if "parent_identity_id" in data
                 else cur["parent_identity_id"],
                 new_status,
-                _opt_str(data, "location_ref", cur["location_ref"]),
+                new_loc_raw,
                 _dumps(new_state),
                 revision_id if was_pruned else cur["created_at_revision"],
                 revision_id,
@@ -2392,6 +2497,20 @@ class SimEngineDB:
                 entity_id,
             ),
         )
+        if not was_pruned and old_loc_clean and new_loc_clean != old_loc_clean and new_status != "deleted":
+            # Carried items whose location_ref matched the holder's previous room follow the holder
+            # (normalized to '' = follows holder); items stored in a different vault stay untouched!
+            conn.execute(
+                """
+                UPDATE items_and_resources
+                SET location_ref = '', updated_at_revision = ?, updated_at = ?
+                WHERE world_id = ?
+                  AND owner_or_holder = ?
+                  AND operational_state != 'deleted'
+                  AND TRIM(COALESCE(location_ref, '')) = ?
+                """,
+                (revision_id, now, world_id, entity_id, old_loc_clean),
+            )
         if new_status == "deleted" and not was_deleted:
             self._finalize_entity_deletion(
                 conn,
@@ -2564,6 +2683,13 @@ class SimEngineDB:
                 f"{context} 'scope' must be a JSON object (dict).",
                 details={"context": context},
             )
+        if from_sim:
+            if data.get("scope") is not None:
+                _reject_internal_underscore_keys(data["scope"], context=f"{context}.scope")
+            if data.get("scope_json") is not None:
+                _reject_internal_underscore_keys(
+                    _loads(data.get("scope_json"), {}), context=f"{context}.scope_json"
+                )
         status = _opt_str(data, "status", "active")
         if status not in VALID_RULE_STATUSES:
             raise ValidationError(
@@ -3157,6 +3283,8 @@ class SimEngineDB:
         allowed_keys: frozenset[str] = ITEM_KEYS,
         context: str = "item_updates",
         from_sim: bool = False,
+        before_entity_locs: dict[str, str] | None = None,
+        before_item_states: dict[str, tuple[Any, str]] | None = None,
     ) -> str:
         _validate_dict_keys(data, allowed_keys, context=context)
         if data.get("properties") is not None and not isinstance(data["properties"], dict):
@@ -3164,6 +3292,13 @@ class SimEngineDB:
                 f"{context} 'properties' must be a JSON object (dict).",
                 details={"context": context},
             )
+        if from_sim:
+            if data.get("properties") is not None:
+                _reject_internal_underscore_keys(data["properties"], context=f"{context}.properties")
+            if data.get("properties_json") is not None:
+                _reject_internal_underscore_keys(
+                    _loads(data.get("properties_json"), {}), context=f"{context}.properties_json"
+                )
         acq_basis = data.get("acquisition_basis")
         acq_reason = data.get("acquisition_reason")
         if acq_basis is not None:
@@ -3193,19 +3328,20 @@ class SimEngineDB:
         acq_reason_clean = str(acq_reason or "").strip()
 
         req_holder = data.get("owner_or_holder")
+        req_holder_row = None
         if req_holder is not None and str(req_holder).strip():
-            holder_row = conn.execute(
-                "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+            req_holder_row = conn.execute(
+                "SELECT status, location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
                 (world_id, str(req_holder).strip()),
             ).fetchone()
-            if holder_row is not None and holder_row["status"] in ("deleted", "pruned_by_rollback"):
+            if req_holder_row is not None and req_holder_row["status"] in ("deleted", "pruned_by_rollback"):
                 raise NotFoundError(
                     f"Cannot assign item '{data.get('name') or data.get('item_id') or ''}' to entity "
-                    f"'{req_holder}' because its system status is '{holder_row['status']}' "
+                    f"'{req_holder}' because its system status is '{req_holder_row['status']}' "
                     "(deleted/pruned entities cannot hold items; freeform strings, None, or 'dead' corpses remain allowed).",
                     details={
                         "owner_or_holder": str(req_holder),
-                        "entity_status": holder_row["status"],
+                        "entity_status": req_holder_row["status"],
                         "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                     },
                 )
@@ -3399,17 +3535,118 @@ class SimEngineDB:
                     "rulebook_ref": "luat_nen_goc.txt#L414-L482",
                 },
             )
+        access_basis_clean = _opt_str(data, "access_basis", "").strip()
+        old_holder = cur["owner_or_holder"]
+        holder_changed = "owner_or_holder" in data and data["owner_or_holder"] != old_holder
+        new_holder = data["owner_or_holder"] if "owner_or_holder" in data else old_holder
+
+        old_holder_row = None
+        if old_holder is not None and str(old_holder).strip():
+            old_holder_row = conn.execute(
+                "SELECT status, location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, str(old_holder).strip()),
+            ).fetchone()
+
+        effective_holder_row = req_holder_row if "owner_or_holder" in data else old_holder_row
+
+        # Cross-location ownership transfer / pickup guard in Sim-chat (§13/§15):
+        # Allow naturally when colocated at EITHER start-of-turn (handover before leaving)
+        # OR end-of-turn (walked over then handed over). Reject only when both locations are
+        # known and distinct at BOTH start and end of turn without `access_basis`!
+        if from_sim and holder_changed and req_holder_row is not None:
+            new_holder_id = str(new_holder).strip()
+            recv_loc_now = str(req_holder_row["location_ref"] or "").strip()
+            recv_loc_before = (before_entity_locs or {}).get(new_holder_id, "")
+
+            item_loc_now = str(cur["location_ref"] or "").strip()
+            if not item_loc_now and old_holder_row is not None:
+                item_loc_now = str(old_holder_row["location_ref"] or "").strip()
+
+            b_holder, b_item_loc = (before_item_states or {}).get(
+                item_id, (old_holder, str(cur["location_ref"] or "").strip())
+            )
+            item_loc_before = b_item_loc
+            if not item_loc_before and b_holder is not None and str(b_holder).strip():
+                item_loc_before = (before_entity_locs or {}).get(str(b_holder).strip(), "")
+
+            colocated_before = bool(recv_loc_before and item_loc_before and recv_loc_before == item_loc_before)
+            colocated_now = bool(recv_loc_now and item_loc_now and recv_loc_now == item_loc_now)
+            distinct_known = bool(recv_loc_now and item_loc_now and recv_loc_now != item_loc_now)
+            if distinct_known and not colocated_before and not colocated_now and not access_basis_clean:
+                raise InvalidItemError(
+                    f"Cannot transfer/pick up item '{item_id}' ({cur['name']}) at '{item_loc_now}' "
+                    f"to entity '{new_holder_id}' at '{recv_loc_now}' in Sim-chat without 'access_basis' "
+                    "explaining the remote transfer mechanism (e.g. spatial ring, teleportation, summoning; "
+                    "or move both to the same location first).",
+                    details={
+                        "item_id": item_id,
+                        "name": cur["name"],
+                        "item_location_ref": item_loc_now,
+                        "target_holder": new_holder_id,
+                        "target_location_ref": recv_loc_now,
+                        "reason": "remote_transfer_without_access_basis",
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    },
+                )
+
+        # Unified location convention for held vs stored vs dropped items:
+        # 1) When assigned to a real entity, normalize location_ref='' (follows holder) unless
+        #    caller explicitly specifies a DIFFERENT storage location_ref (e.g. kept in a vault).
+        # 2) When dropped (owner_or_holder=None) from a real entity without explicit location_ref,
+        #    automatically stamp the dropping holder's current location_ref.
+        # 3) Freeform org holders (not in entities table) keep location_ref unchanged.
+        explicit_loc_supplied = "location_ref" in data and data.get("location_ref") is not None
+        explicit_loc_str = str(data.get("location_ref") or "").strip() if explicit_loc_supplied else ""
+        if holder_changed and new_holder is None and old_holder_row is not None:
+            if explicit_loc_supplied and explicit_loc_str:
+                final_loc = explicit_loc_str
+            else:
+                old_h_loc = str(old_holder_row["location_ref"] or "").strip()
+                if not old_h_loc and old_holder is not None:
+                    old_h_loc = (before_entity_locs or {}).get(str(old_holder).strip(), "")
+                final_loc = old_h_loc or str(cur["location_ref"] or "")
+        elif holder_changed and req_holder_row is not None:
+            holder_cur_loc = str(req_holder_row["location_ref"] or "").strip()
+            if explicit_loc_supplied and explicit_loc_str and explicit_loc_str != holder_cur_loc:
+                final_loc = explicit_loc_str
+            else:
+                final_loc = ""
+        elif explicit_loc_supplied:
+            if (
+                effective_holder_row is not None
+                and explicit_loc_str
+                and explicit_loc_str == str(effective_holder_row["location_ref"] or "").strip()
+            ):
+                final_loc = ""
+            else:
+                final_loc = explicit_loc_str
+        else:
+            final_loc = str(cur["location_ref"] or "")
+
+        cur_props_existing = _loads(cur["properties_json"], {})
+        if not isinstance(cur_props_existing, dict):
+            cur_props_existing = {}
         props = (
             dict(data["properties"])
             if data.get("properties") is not None
-            else _loads(data.get("properties_json"), _loads(cur["properties_json"], {}))
+            else _loads(data.get("properties_json"), dict(cur_props_existing))
         )
         if not isinstance(props, dict):
             props = {}
+        # Preserve existing internal system keys (e.g. _acquisition) across Sim-chat property updates
+        if from_sim:
+            for sys_k, sys_v in cur_props_existing.items():
+                if str(sys_k).startswith("_") and sys_k not in props:
+                    props[sys_k] = sys_v
         if acq_basis_str or acq_reason_clean:
             props["_acquisition"] = {
                 "basis": acq_basis_str or ("sim_unspecified" if from_sim else "outchat"),
                 "reason": acq_reason_clean,
+                "revision_id": revision_id,
+            }
+        if access_basis_clean:
+            props["_last_access_basis"] = {
+                "basis": access_basis_clean,
                 "revision_id": revision_id,
             }
         conn.execute(
@@ -3431,10 +3668,8 @@ class SimEngineDB:
             (
                 _opt_str(data, "name", cur["name"]),
                 _opt_str(data, "item_kind", cur["item_kind"]),
-                data["owner_or_holder"]
-                if "owner_or_holder" in data
-                else cur["owner_or_holder"],
-                _opt_str(data, "location_ref", cur["location_ref"]),
+                new_holder,
+                final_loc,
                 op_state,
                 new_qty,
                 _to_text_or_json(data["access_conditions"])
@@ -3463,6 +3698,8 @@ class SimEngineDB:
         allowed_keys: frozenset[str] = ITEM_USAGE_KEYS,
         context: str = "item_usages",
         actor_entity_id: str | None = None,
+        before_entity_locs: dict[str, str] | None = None,
+        before_item_states: dict[str, tuple[Any, str]] | None = None,
     ) -> dict[str, Any]:
         _validate_dict_keys(usage, allowed_keys, context=context)
         item_id = usage.get("item_id")
@@ -3578,28 +3815,64 @@ class SimEngineDB:
                 },
             )
 
-        # Transparent remote-access check (NEVER false-blocks undeclared world powers)
+        # Remote-access enforcement (§13/§15):
+        # - If actor and item have KNOWN distinct locations at BOTH start-of-turn and end-of-turn,
+        #   require explicit `access_basis` (e.g. summoned weapon, spatial ring, telekinesis).
+        # - If either location is unknown/empty (e.g. non-spatial worlds), never false-block.
         access_basis = _opt_str(usage, "access_basis", "").strip()
         remote_access_note: str | None = None
-        if actor_entity_id and cur.get("owner_or_holder") != actor_entity_id:
+        if actor_entity_id:
             actor_row = conn.execute(
                 "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
                 (world_id, actor_entity_id),
             ).fetchone()
-            actor_loc = str(actor_row["location_ref"] or "") if actor_row else ""
-            item_loc = str(cur.get("location_ref") or "")
+            actor_loc_now = str(actor_row["location_ref"] or "").strip() if actor_row else ""
+            actor_loc_before = (before_entity_locs or {}).get(str(actor_entity_id), "")
+
+            item_loc_now = str(cur.get("location_ref") or "").strip()
             holder_id = cur.get("owner_or_holder")
-            if not item_loc and holder_id:
+            if not item_loc_now and holder_id:
                 holder_row = conn.execute(
                     "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
                     (world_id, str(holder_id)),
                 ).fetchone()
                 if holder_row is not None:
-                    item_loc = str(holder_row["location_ref"] or "")
-            if actor_loc and item_loc and actor_loc != item_loc:
+                    item_loc_now = str(holder_row["location_ref"] or "").strip()
+
+            b_holder, b_item_loc = (before_item_states or {}).get(
+                item_id, (holder_id, str(cur.get("location_ref") or "").strip())
+            )
+            item_loc_before = b_item_loc
+            if not item_loc_before and b_holder is not None and str(b_holder).strip():
+                item_loc_before = (before_entity_locs or {}).get(str(b_holder).strip(), "")
+
+            colocated_before = bool(actor_loc_before and item_loc_before and actor_loc_before == item_loc_before)
+            colocated_now = bool(actor_loc_now and item_loc_now and actor_loc_now == item_loc_now)
+            if actor_loc_now and item_loc_now and actor_loc_now != item_loc_now:
                 remote_access_note = (
-                    f"Item '{item_id}' is at '{item_loc}' (holder={holder_id}) "
-                    f"while actor '{actor_entity_id}' is at '{actor_loc}'."
+                    f"Item '{item_id}' is at '{item_loc_now}' (holder={holder_id}) "
+                    f"while actor '{actor_entity_id}' is at '{actor_loc_now}'."
+                )
+                if not colocated_before and not colocated_now and not access_basis:
+                    raise InvalidItemError(
+                        f"Cannot use/consume item '{item_id}' ({cur['name']}) at '{item_loc_now}' "
+                        f"from actor '{actor_entity_id}' at '{actor_loc_now}' without 'access_basis' "
+                        "explaining the remote access mechanism (e.g. summoned weapon, spatial ring, telekinesis; "
+                        "self-check whether the character's actual capabilities allow remote access).",
+                        details={
+                            "item_id": item_id,
+                            "name": cur["name"],
+                            "item_location_ref": item_loc_now,
+                            "actor_entity_id": actor_entity_id,
+                            "actor_location_ref": actor_loc_now,
+                            "reason": "remote_use_without_access_basis",
+                            "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        },
+                    )
+            elif (not actor_loc_now or not item_loc_now) and holder_id and holder_id != actor_entity_id:
+                remote_access_note = (
+                    f"Item '{item_id}' is held by '{holder_id}' with unspecified location "
+                    f"(actor_loc={actor_loc_now!r}, item_loc={item_loc_now!r})."
                 )
 
         conn.execute(
@@ -3700,6 +3973,12 @@ class SimEngineDB:
                         "rulebook_ref": "luat_nen_goc.txt#L280-L310",
                     },
                 )
+            _validate_sim_memory_epistemics(
+                source_basis=source_basis,
+                epistemic_status=epistemic_status,
+                context=context,
+                require_source=True,
+            )
 
         conn.execute(
             """
@@ -3851,6 +4130,21 @@ class SimEngineDB:
             paradox_list = _loads(cur["paradox_visible_to_json"], [])
 
         if not allow_system_visibility:
+            if "source_basis" in data and data["source_basis"] is not None and not source_basis.strip():
+                raise ValidationError(
+                    f"Sim-chat ({context}) cannot clear 'source_basis' on existing memory '{memory_id}' to empty.",
+                    details={
+                        "memory_id": memory_id,
+                        "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                    },
+                )
+            if "source_basis" in data or "epistemic_status" in data:
+                _validate_sim_memory_epistemics(
+                    source_basis=source_basis,
+                    epistemic_status=epistemic_status,
+                    context=context,
+                    require_source=False,
+                )
             if owner_entity_id != cur["owner_entity_id"]:
                 raise PermissionDeniedError(
                     f"Sim-chat cannot directly reassign owner_entity_id of existing memory '{memory_id}' "
@@ -4116,6 +4410,7 @@ class SimEngineDB:
         data: dict[str, Any],
         now: str,
         context: str = "relationships",
+        from_sim: bool = False,
     ) -> str:
         _validate_dict_keys(data, RELATIONSHIP_KEYS, context=context)
         if data.get("details") is not None and not isinstance(data["details"], dict):
@@ -4123,6 +4418,13 @@ class SimEngineDB:
                 f"{context} 'details' must be a JSON object (dict).",
                 details={"context": context},
             )
+        if from_sim:
+            if data.get("details") is not None:
+                _reject_internal_underscore_keys(data["details"], context=f"{context}.details")
+            if data.get("details_json") is not None:
+                _reject_internal_underscore_keys(
+                    _loads(data.get("details_json"), {}), context=f"{context}.details_json"
+                )
         rel_id = data.get("relationship_id") or _new_id("rel")
         from_id = data.get("from_entity_id")
         to_id = data.get("to_entity_id")
@@ -4235,6 +4537,8 @@ class SimEngineDB:
         data: dict[str, Any],
         now: str,
         context: str = "events",
+        from_sim: bool = False,
+        before_entity_locs: dict[str, str] | None = None,
     ) -> str:
         _validate_dict_keys(data, EVENT_KEYS, context=context)
         if data.get("details") is not None and not isinstance(data["details"], dict):
@@ -4251,16 +4555,84 @@ class SimEngineDB:
             raise ValidationError(
                 f"Invalid cause_source '{cause_source}'. Must be one of {sorted(VALID_CAUSE_SOURCES)}."
             )
-        details = (
-            data["details"]
+        raw_details = (
+            dict(data["details"])
             if data.get("details") is not None
             else _loads(data.get("details_json"), {})
         )
+        details = dict(raw_details) if isinstance(raw_details, dict) else {}
+        if from_sim:
+            _reject_internal_underscore_keys(details, context=f"{context}.details")
         raw_actors = data.get("actor_entity_ids")
         actors = [] if raw_actors is None else raw_actors
         if not isinstance(actors, list):
             raise ValidationError("Event 'actor_entity_ids' must be a list.")
         location_ref = _opt_str(data, "location_ref", "")
+
+        raw_vis = data.get("visibility_scope")
+        vis_scope: str | None = None
+        if raw_vis is not None and str(raw_vis).strip():
+            vis_scope = str(raw_vis).strip().lower()
+            if vis_scope not in VALID_EVENT_VISIBILITY_SCOPES:
+                raise ValidationError(
+                    f"Invalid visibility_scope '{raw_vis}' in {context}. "
+                    f"Must be one of {sorted(VALID_EVENT_VISIBILITY_SCOPES)}.",
+                    details={
+                        "visibility_scope": raw_vis,
+                        "valid_visibility_scopes": sorted(VALID_EVENT_VISIBILITY_SCOPES),
+                    },
+                )
+            if from_sim and vis_scope == "outchat_only":
+                raise PermissionDeniedError(
+                    "Sim-chat cannot create events with visibility_scope='outchat_only'.",
+                    details={"visibility_scope": vis_scope},
+                )
+        elif from_sim or cause_source != "outchat":
+            vis_scope = "colocated"
+
+        raw_witnesses = data.get("witness_entity_ids")
+        if raw_witnesses is not None:
+            if not isinstance(raw_witnesses, list) or not all(
+                isinstance(w, str) and w.strip() for w in raw_witnesses
+            ):
+                raise ValidationError(
+                    f"{context} 'witness_entity_ids' must be a list of non-empty entity_id strings."
+                )
+            explicit_witnesses = [w.strip() for w in raw_witnesses]
+        else:
+            explicit_witnesses = []
+
+        # Build clean FTS details BEFORE attaching internal visibility metadata
+        fts_details = {
+            k: v for k, v in details.items() if not str(k).startswith("_")
+        }
+
+        if vis_scope is not None:
+            details[INTERNAL_EVENT_VISIBILITY_KEY] = vis_scope
+            loc_clean = location_ref.strip()
+            actor_strs = [str(a).strip() for a in actors if str(a).strip()]
+            if vis_scope == "colocated":
+                # Default (§10): entities present at location_ref at START of turn (before_state)
+                # ∪ actor_entity_ids ∪ explicit witness_entity_ids (e.g. eavesdropping / telepathy).
+                colocated_before = []
+                if loc_clean and before_entity_locs is not None:
+                    colocated_before = [
+                        eid for eid, eloc in before_entity_locs.items() if eloc == loc_clean
+                    ]
+                elif loc_clean:
+                    col_rows = conn.execute(
+                        "SELECT entity_id FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted') AND TRIM(COALESCE(location_ref, '')) = ?",
+                        (world_id, loc_clean),
+                    ).fetchall()
+                    colocated_before = [str(r["entity_id"]) for r in col_rows]
+                witnesses_final = sorted(set(colocated_before) | set(actor_strs) | set(explicit_witnesses))
+            elif vis_scope == "witnesses_only":
+                # Strictly actor_entity_ids ∪ explicit witness_entity_ids (excludes sleeping/unaware bystanders)
+                witnesses_final = sorted(set(actor_strs) | set(explicit_witnesses))
+            else:
+                witnesses_final = sorted(set(actor_strs) | set(explicit_witnesses))
+            details[INTERNAL_EVENT_WITNESSES_KEY] = witnesses_final
+
         conn.execute(
             """
             INSERT INTO sim_events (
@@ -4287,7 +4659,7 @@ class SimEngineDB:
             revision_id=revision_id,
             cause_source=cause_source,
             summary=str(summary),
-            details=details,
+            details=fts_details,
             location_ref=location_ref,
         )
         return event_id
@@ -5832,6 +6204,22 @@ class SimEngineDB:
                     )
                     world_meta_updated = True
 
+                # Pre-commit location maps (start-of-turn positions BEFORE entity_updates)
+                # Used for accurate default witness capture and preventing false blocks on
+                # same-turn "hand over / use item then leave room" turns.
+                before_entity_locs: dict[str, str] = {
+                    str(eid): str(ent_row.get("location_ref") or "").strip()
+                    for eid, ent_row in before_state["entities"].items()
+                    if ent_row.get("status") not in ("pruned_by_rollback", "deleted")
+                }
+                before_item_states: dict[str, tuple[Any, str]] = {
+                    str(iid): (
+                        it_row.get("owner_or_holder"),
+                        str(it_row.get("location_ref") or "").strip(),
+                    )
+                    for iid, it_row in before_state["items_and_resources"].items()
+                }
+
                 applied_entities = [
                     self._upsert_entity(
                         conn,
@@ -5859,6 +6247,8 @@ class SimEngineDB:
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_usages",
                             actor_entity_id=actor_entity_id,
+                            before_entity_locs=before_entity_locs,
+                            before_item_states=before_item_states,
                         )
                     )
                 for usage in consumption_list:
@@ -5872,6 +6262,8 @@ class SimEngineDB:
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_consumptions",
                             actor_entity_id=actor_entity_id,
+                            before_entity_locs=before_entity_locs,
+                            before_item_states=before_item_states,
                         )
                     )
 
@@ -5905,6 +6297,8 @@ class SimEngineDB:
                             allowed_keys=ITEM_USAGE_KEYS | {"operation"},
                             context="item_updates",
                             actor_entity_id=actor_entity_id,
+                            before_entity_locs=before_entity_locs,
+                            before_item_states=before_item_states,
                         )
                         applied_item_usages.append(res)
                         applied_items.append(res["item_id"])
@@ -5919,6 +6313,8 @@ class SimEngineDB:
                                 allowed_keys=ITEM_KEYS | {"operation"},
                                 context="item_updates",
                                 from_sim=True,
+                                before_entity_locs=before_entity_locs,
+                                before_item_states=before_item_states,
                             )
                         )
 
@@ -5961,6 +6357,7 @@ class SimEngineDB:
                         data=r,
                         now=now,
                         context="relationships",
+                        from_sim=True,
                     )
                     for r in rel_list
                 ]
@@ -6068,6 +6465,8 @@ class SimEngineDB:
                             data=ev_to_save,
                             now=now,
                             context="events",
+                            from_sim=True,
+                            before_entity_locs=before_entity_locs,
                         )
                     )
                 applied_threads = [
@@ -6791,8 +7190,23 @@ class SimEngineDB:
                     "session_updated": False,
                 }
 
-                # 0. Full world reset (reversible via rollback!)
+                # 0. Full world reset (reversible via rollback + automatic pre-reset physical backup!)
                 if reset_world_payload is not None:
+                    pre_reset_backup: str | None = None
+                    try:
+                        db_path_cur = self.get_db_path(conversation_id)
+                        if db_path_cur.is_file():
+                            auto_b_dir = self.worlds_dir.parent / "backups"
+                            ts_b = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                            b_dest = (
+                                auto_b_dir
+                                / f"{conversation_id}.pre-reset-{ts_b}-{uuid.uuid4().hex[:6]}.db"
+                            ).resolve()
+                            self._online_backup_file(db_path_cur, b_dest)
+                            pre_reset_backup = str(b_dest)
+                    except Exception:
+                        pre_reset_backup = None
+                    applied["pre_reset_backup_path"] = pre_reset_backup
                     new_name = _opt_str(reset_world_payload, "world_name", "Untitled World")
                     new_desc = _opt_str(reset_world_payload, "description", "")
                     new_ont = _canonicalize_ontology_schema(
@@ -8715,6 +9129,58 @@ class SimEngineDB:
 
         return None
 
+    @staticmethod
+    def _is_event_visible_to_entities(
+        row_or_dict: dict[str, Any],
+        selected_entity_set: set[str] | None,
+    ) -> bool:
+        """Determine whether an event is visible to `selected_entity_set` (§10 knowledge isolation).
+
+        - When `selected_entity_set` is None (Observer / Out-chat full view): always visible.
+        - `outchat_only`: hidden from filtered in-world scenes.
+        - `public`: visible to all scenes.
+        - `colocated` / `witnesses_only`: visible only if any selected entity is in actors ∪ witnesses.
+        - `cause_source == 'outchat'` (without `outchat_only`/`witnesses_only`): kept so T1/T3
+          `is_host_blind_spot` remains surfaced to the referee AI.
+        - Legacy `.db` events lacking `_visibility_scope`: visible only if a selected entity is in
+          `actor_entity_ids` (never leaked merely by matching `location_ref`).
+        """
+        if selected_entity_set is None:
+            return True
+        if "details_json" in row_or_dict:
+            details = _loads(row_or_dict["details_json"], {})
+        else:
+            details = row_or_dict.get("details")
+        if not isinstance(details, dict):
+            details = {}
+        vis_scope = details.get(INTERNAL_EVENT_VISIBILITY_KEY)
+        if isinstance(vis_scope, str):
+            vis_scope = vis_scope.strip().lower()
+        else:
+            vis_scope = None
+
+        raw_w = details.get(INTERNAL_EVENT_WITNESSES_KEY)
+        witnesses = {str(x) for x in raw_w if isinstance(x, str)} if isinstance(raw_w, list) else set()
+        if "actor_entity_ids_json" in row_or_dict:
+            raw_a = _loads(row_or_dict["actor_entity_ids_json"], [])
+        else:
+            raw_a = row_or_dict.get("actor_entity_ids")
+        actors = {str(x) for x in raw_a if isinstance(x, str)} if isinstance(raw_a, list) else set()
+        cause_source = str(row_or_dict.get("cause_source") or "")
+
+        if vis_scope == "outchat_only":
+            return False
+        if vis_scope == "public":
+            return True
+        if cause_source == "outchat":
+            if vis_scope == "witnesses_only":
+                return bool((actors | witnesses) & selected_entity_set)
+            return True
+        if vis_scope in ("colocated", "witnesses_only"):
+            return bool((actors | witnesses) & selected_entity_set)
+        # Legacy DB event without explicit visibility metadata: actor-only when scene-filtered
+        return bool(actors & selected_entity_set)
+
     def _build_scene_continuity(
         self,
         conn: sqlite3.Connection,
@@ -8722,6 +9188,7 @@ class SimEngineDB:
         world: dict[str, Any],
         entities: list[dict[str, Any]],
         active_threads: list[dict[str, Any]],
+        filter_by_selected: bool = False,
     ) -> dict[str, Any]:
         """Build concise, strictly neutral continuity data for active entities and locations."""
         world_id = world["world_id"]
@@ -8755,7 +9222,7 @@ class SimEngineDB:
             ev_rows = conn.execute(
                 """
                 SELECT e.summary, e.details_json, e.actor_entity_ids_json, e.location_ref,
-                       r.seq_no AS revision_seq_no
+                       e.cause_source, r.seq_no AS revision_seq_no
                 FROM sim_events e
                 JOIN revisions r ON r.revision_id = e.revision_id
                 WHERE e.world_id = ? AND r.status = 'active' AND r.seq_no >= ?
@@ -8763,27 +9230,33 @@ class SimEngineDB:
                 """,
                 (world_id, floor_seq),
             ).fetchall()
+            vis_filter_set = selected_set if filter_by_selected else None
             for row in ev_rows:
                 if len(last_evt_by_entity) == len(selected_set) and len(
                     last_evt_by_loc
                 ) == len(location_set):
                     break
-                seq = int(row["revision_seq_no"])
-                details = _loads(row["details_json"], {})
+                rd_ev = dict(row)
+                if vis_filter_set is not None and not self._is_event_visible_to_entities(
+                    rd_ev, vis_filter_set
+                ):
+                    continue
+                seq = int(rd_ev["revision_seq_no"])
+                details = _loads(rd_ev["details_json"], {})
                 ev_wt = self._extract_world_time(details)
-                summary = str(row["summary"] or "").strip()
+                summary = str(rd_ev["summary"] or "").strip()
                 if len(summary) > 120:
                     summary = summary[:117] + "..."
                 info = {"seq_no": seq, "summary": summary, "world_time": ev_wt}
 
-                actors = _loads(row["actor_entity_ids_json"], [])
+                actors = _loads(rd_ev["actor_entity_ids_json"], [])
                 if isinstance(actors, list):
                     for aid in actors:
                         aid_s = str(aid)
                         if aid_s in selected_set and aid_s not in last_evt_by_entity:
                             last_evt_by_entity[aid_s] = info
 
-                loc = str(row["location_ref"] or "")
+                loc = str(rd_ev["location_ref"] or "")
                 if loc in location_set and loc not in last_evt_by_loc:
                     last_evt_by_loc[loc] = info
 
@@ -9230,7 +9703,8 @@ class SimEngineDB:
                 ).fetchall()
             rules = [self._format_rule(dict(r)) for r in rule_rows]
 
-            # Active threads
+            # Active threads (always preserve outchat_premise & global threads; filter entity-specific
+            # normal threads when active_entity_ids is specified to prevent off-scene plot leakage)
             thread_rows = conn.execute(
                 """
                 SELECT * FROM active_threads
@@ -9239,20 +9713,53 @@ class SimEngineDB:
                 """,
                 (world_id,),
             ).fetchall()
-            active_threads = [self._format_thread(dict(r)) for r in thread_rows]
+            all_active_threads = [self._format_thread(dict(r)) for r in thread_rows]
+            if active_entity_ids is not None:
+                sel_thr_set = set(selected_entity_ids)
+                active_threads = [
+                    th
+                    for th in all_active_threads
+                    if th.get("thread_kind") == "outchat_premise"
+                    or not th.get("related_entity_ids")
+                    or bool(set(th.get("related_entity_ids") or []) & sel_thr_set)
+                ]
+            else:
+                active_threads = all_active_threads
 
-            # Recent active-branch events ONLY (post-reset; flag Out-chat blind spots during T3/T1)
-            event_rows = conn.execute(
-                """
-                SELECT e.*, r.seq_no AS revision_seq_no
-                FROM sim_events e
-                JOIN revisions r ON r.revision_id = e.revision_id
-                WHERE e.world_id = ? AND r.status = 'active' AND r.seq_no >= ?
-                ORDER BY r.seq_no DESC, e.created_at DESC
-                LIMIT ?
-                """,
-                (world_id, floor_seq, max(0, int(recent_events_limit))),
-            ).fetchall()
+            # Recent active-branch events ONLY (post-reset; visibility-filtered when active_entity_ids
+            # is specified; flag Out-chat blind spots during T3/T1)
+            ev_limit = max(0, int(recent_events_limit))
+            if active_entity_ids is not None:
+                ev_filter_set: set[str] | None = set(selected_entity_ids)
+                raw_event_rows = conn.execute(
+                    """
+                    SELECT e.*, r.seq_no AS revision_seq_no
+                    FROM sim_events e
+                    JOIN revisions r ON r.revision_id = e.revision_id
+                    WHERE e.world_id = ? AND r.status = 'active' AND r.seq_no >= ?
+                    ORDER BY r.seq_no DESC, e.created_at DESC
+                    """,
+                    (world_id, floor_seq),
+                ).fetchall()
+                event_rows = []
+                if ev_limit > 0:
+                    for er in raw_event_rows:
+                        if self._is_event_visible_to_entities(dict(er), ev_filter_set):
+                            event_rows.append(er)
+                            if len(event_rows) >= ev_limit:
+                                break
+            else:
+                event_rows = conn.execute(
+                    """
+                    SELECT e.*, r.seq_no AS revision_seq_no
+                    FROM sim_events e
+                    JOIN revisions r ON r.revision_id = e.revision_id
+                    WHERE e.world_id = ? AND r.status = 'active' AND r.seq_no >= ?
+                    ORDER BY r.seq_no DESC, e.created_at DESC
+                    LIMIT ?
+                    """,
+                    (world_id, floor_seq, ev_limit),
+                ).fetchall()
             active_host_cutoff = (
                 t3_cutoff_by_entity.get(str(session.get("host_entity_id") or ""))
                 if session["mode"] == "possessing" and session["possession_mode"] == "T3"
@@ -9272,12 +9779,13 @@ class SimEngineDB:
                         ev_obj["is_host_blind_spot"] = True
                 recent_events.append(ev_obj)
 
-            # Build compact, strictly neutral scene continuity hints
+            # Build compact, strictly neutral scene continuity hints (respecting event visibility!)
             scene_continuity = self._build_scene_continuity(
                 conn,
                 world=world,
                 entities=entities,
                 active_threads=active_threads,
+                filter_by_selected=(active_entity_ids is not None),
             )
 
             # Resolve revision seq_no map for chronological §5 comparison (permissions vs premises)
@@ -9784,6 +10292,7 @@ class SimEngineDB:
                     floor_seq=floor_seq,
                     active_host_cutoff=active_host_cutoff,
                     active_t1_host_id=active_t1_host_id,
+                    viewer_entity_id=owner_entity_id,
                 )
 
             out_payload: dict[str, Any] = {
@@ -9907,6 +10416,7 @@ class SimEngineDB:
         floor_seq: int = 0,
         active_host_cutoff: int | None = None,
         active_t1_host_id: str | None = None,
+        viewer_entity_id: str | None = None,
     ) -> list[dict[str, Any]]:
         def _run(fts_q: str) -> list[sqlite3.Row]:
             return conn.execute(
@@ -9920,9 +10430,8 @@ class SimEngineDB:
                   AND r.status = 'active'
                   AND r.seq_no >= ?
                 ORDER BY rank ASC
-                LIMIT ?
                 """,
-                (fts_q, world_id, floor_seq, limit),
+                (fts_q, world_id, floor_seq),
             ).fetchall()
 
         try:
@@ -9932,9 +10441,12 @@ class SimEngineDB:
             if not fallback:
                 return []
             rows = _run(fallback)
+        vis_set = {viewer_entity_id} if viewer_entity_id else None
         out: list[dict[str, Any]] = []
         for r in rows:
             rd = dict(r)
+            if vis_set is not None and not self._is_event_visible_to_entities(rd, vis_set):
+                continue
             ev_obj = self._format_event(rd)
             if ev_obj.get("cause_source") == "outchat":
                 ev_seq = rd.get("revision_seq_no")
@@ -9945,6 +10457,8 @@ class SimEngineDB:
                 ) or active_t1_host_id is not None:
                     ev_obj["is_host_blind_spot"] = True
             out.append(ev_obj)
+            if len(out) >= limit:
+                break
         return out
 
     def _search_paradox_memories(
@@ -10206,16 +10720,316 @@ class SimEngineDB:
 
     @staticmethod
     def _format_event(row: dict[str, Any]) -> dict[str, Any]:
-        return {
+        raw_det = _loads(row["details_json"], {})
+        det = dict(raw_det) if isinstance(raw_det, dict) else {}
+        vis_scope = det.pop(INTERNAL_EVENT_VISIBILITY_KEY, None)
+        witnesses = det.pop(INTERNAL_EVENT_WITNESSES_KEY, None)
+        out: dict[str, Any] = {
             "event_id": row["event_id"],
             "revision_id": row["revision_id"],
             "event_type": row["event_type"],
             "summary": row["summary"],
-            "details": _loads(row["details_json"], {}),
+            "details": det,
             "actor_entity_ids": _loads(row["actor_entity_ids_json"], []),
             "location_ref": row["location_ref"],
             "cause_source": row["cause_source"],
             "created_at": row["created_at"],
+        }
+        if vis_scope is not None:
+            out["visibility_scope"] = vis_scope
+        if witnesses is not None:
+            out["witness_entity_ids"] = witnesses
+        return out
+
+    # ------------------------------------------------------------------
+    # Wave-2 Data Safety Utilities (Read-only Health Check + WAL-safe Backup/Restore)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    @staticmethod
+    def _online_backup_file(src_db: Path, dest_db: Path) -> None:
+        """WAL-safe online SQLite backup via sqlite3.Connection.backup + integrity check + atomic replace."""
+        src_uri = f"{src_db.resolve().as_uri()}?mode=ro"
+        dest_db.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dest = dest_db.with_suffix(f"{dest_db.suffix}.{os.getpid()}.tmp")
+        src_conn = sqlite3.connect(src_uri, uri=True, timeout=5.0)
+        dst_conn = sqlite3.connect(str(tmp_dest))
+        try:
+            src_conn.execute("PRAGMA query_only = ON")
+            src_conn.backup(dst_conn)
+            chk = dst_conn.execute("PRAGMA integrity_check").fetchone()
+            if not chk or chk[0] != "ok":
+                raise ValidationError(f"Backup integrity_check failed: {chk}")
+        except Exception:
+            dst_conn.close()
+            src_conn.close()
+            if tmp_dest.exists():
+                try:
+                    tmp_dest.unlink()
+                except OSError:
+                    pass
+            raise
+        else:
+            dst_conn.close()
+            src_conn.close()
+            os.replace(tmp_dest, dest_db)
+
+    def check_world_health(self, *, conversation_id: str) -> dict[str, Any]:
+        """Strictly read-only health check: integrity_check, foreign_key_check, schema version & FTS5 parity."""
+        db_path = self.get_db_path(conversation_id)
+        if not db_path.is_file():
+            raise NotFoundError(
+                f"World DB for conversation '{conversation_id}' not found: {db_path}",
+                details={"conversation_id": conversation_id},
+            )
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA query_only = ON;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            issues: list[str] = []
+
+            ic_rows = [str(r[0]) for r in conn.execute("PRAGMA integrity_check").fetchall()]
+            integrity_ok = ic_rows == ["ok"]
+            if not integrity_ok:
+                issues.append(f"PRAGMA integrity_check failed: {ic_rows}")
+
+            fk_rows = conn.execute("PRAGMA foreign_key_check").fetchall()
+            fk_violations = len(fk_rows)
+            if fk_violations > 0:
+                issues.append(f"PRAGMA foreign_key_check found {fk_violations} violation(s).")
+
+            ver_row = conn.execute("PRAGMA user_version").fetchone()
+            schema_version = int(ver_row[0]) if ver_row else 0
+
+            # Verify FTS5 index parity against active non-erased memories and post-reset active events
+            world = conn.execute(
+                "SELECT * FROM worlds WHERE conversation_id = ?", (conversation_id,)
+            ).fetchone()
+            fts_parity: dict[str, Any] = {}
+            if world is not None:
+                wid = world["world_id"]
+                floor_seq = _get_reset_floor_seq(dict(world))
+                active_mem_rows = conn.execute(
+                    """
+                    SELECT m.memory_id, m.tags_json
+                    FROM memories_and_knowledge m
+                    JOIN revisions r ON r.revision_id = m.created_at_revision
+                    JOIN entities e ON e.entity_id = m.owner_entity_id AND e.world_id = m.world_id
+                    WHERE m.world_id = ?
+                      AND m.visibility_status = 'active'
+                      AND r.status = 'active'
+                      AND r.seq_no >= ?
+                      AND e.status NOT IN ('pruned_by_rollback', 'deleted')
+                    """,
+                    (wid, floor_seq),
+                ).fetchall()
+                expected_mem_ids = {
+                    str(r["memory_id"])
+                    for r in active_mem_rows
+                    if not _is_erased_memory(r["tags_json"])
+                }
+                fts_mem_ids = {
+                    str(r[0]) for r in conn.execute("SELECT memory_id FROM memories_fts").fetchall()
+                }
+                expected_evt_ids = {
+                    str(r[0])
+                    for r in conn.execute(
+                        """
+                        SELECT e.event_id
+                        FROM sim_events e
+                        JOIN revisions r ON r.revision_id = e.revision_id
+                        WHERE e.world_id = ? AND r.status = 'active' AND r.seq_no >= ?
+                        """,
+                        (wid, floor_seq),
+                    ).fetchall()
+                }
+                fts_evt_ids = {
+                    str(r[0]) for r in conn.execute("SELECT event_id FROM events_fts").fetchall()
+                }
+                mem_missing = sorted(expected_mem_ids - fts_mem_ids)
+                mem_extra = sorted(fts_mem_ids - expected_mem_ids)
+                evt_missing = sorted(expected_evt_ids - fts_evt_ids)
+                evt_extra = sorted(fts_evt_ids - expected_evt_ids)
+                fts_ok = not (mem_missing or mem_extra or evt_missing or evt_extra)
+                if not fts_ok:
+                    issues.append(
+                        f"FTS5 parity mismatch (mem_missing={len(mem_missing)}, mem_extra={len(mem_extra)}, "
+                        f"evt_missing={len(evt_missing)}, evt_extra={len(evt_extra)})."
+                    )
+                fts_parity = {
+                    "ok": fts_ok,
+                    "active_memories": len(expected_mem_ids),
+                    "memories_fts_rows": len(fts_mem_ids),
+                    "active_events": len(expected_evt_ids),
+                    "events_fts_rows": len(fts_evt_ids),
+                }
+            else:
+                issues.append(f"No world row found for conversation_id='{conversation_id}'.")
+
+            return {
+                "conversation_id": conversation_id,
+                "db_path": str(db_path),
+                "healthy": len(issues) == 0,
+                "schema_version": schema_version,
+                "expected_schema_version": DB_SCHEMA_VERSION,
+                "integrity_check": "ok" if integrity_ok else ic_rows,
+                "foreign_key_violations": fk_violations,
+                "fts_parity": fts_parity,
+                "issues": issues,
+            }
+        finally:
+            conn.close()
+
+    def backup_world(
+        self,
+        *,
+        conversation_id: str,
+        output_path: str | Path | None = None,
+        backups_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Create a WAL-safe online backup + SHA-256 manifest for a conversation world."""
+        src_db = self.get_db_path(conversation_id)
+        if not src_db.is_file():
+            raise NotFoundError(
+                f"World DB for conversation '{conversation_id}' not found: {src_db}",
+                details={"conversation_id": conversation_id},
+            )
+        b_dir = Path(backups_dir) if backups_dir is not None else (self.worlds_dir.parent / "backups")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dest_db = (
+            Path(output_path).resolve()
+            if output_path is not None
+            else (b_dir / f"{conversation_id}-{ts}.db").resolve()
+        )
+        self._online_backup_file(src_db, dest_db)
+        digest = self._sha256_file(dest_db)
+        health = self.check_world_health(conversation_id=conversation_id)
+        manifest = {
+            "conversation_id": conversation_id,
+            "backup_file": dest_db.name,
+            "created_at": _utc_now(),
+            "sha256": digest,
+            "size_bytes": dest_db.stat().st_size,
+            "schema_version": health.get("schema_version", 0),
+        }
+        manifest_path = Path(f"{dest_db}.manifest.json")
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return {
+            "backup_path": str(dest_db),
+            "manifest_path": str(manifest_path),
+            **manifest,
+        }
+
+    def restore_world(
+        self,
+        *,
+        input_path: str | Path,
+        target_conversation_id: str,
+        manifest_path: str | Path | None = None,
+        no_safety_backup: bool = False,
+        backups_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Restore a backup `.db` safely with SHA-256 verification, integrity check & safety backup."""
+        src_db = Path(input_path).resolve()
+        if not src_db.is_file():
+            raise NotFoundError(f"Backup file not found: {src_db}")
+        dest_db = self.get_db_path(target_conversation_id)
+
+        m_path = Path(manifest_path).resolve() if manifest_path else Path(f"{src_db}.manifest.json")
+        manifest_verified = False
+        manifest_conv_id: str | None = None
+        if m_path.is_file():
+            try:
+                manifest = json.loads(m_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise ValidationError(f"Cannot parse manifest '{m_path}': {exc}") from exc
+            expected_sha = manifest.get("sha256")
+            if not isinstance(expected_sha, str) or not expected_sha.strip():
+                raise ValidationError(f"Manifest missing valid 'sha256': {m_path}")
+            if self._sha256_file(src_db).lower() != expected_sha.strip().lower():
+                raise ValidationError(
+                    "Backup SHA-256 checksum mismatch — file may be corrupted or tampered."
+                )
+            if isinstance(manifest.get("conversation_id"), str):
+                manifest_conv_id = manifest["conversation_id"].strip()
+            manifest_verified = True
+        elif manifest_path:
+            raise NotFoundError(f"Specified manifest not found: {m_path}")
+
+        chk_uri = f"{src_db.as_uri()}?mode=ro"
+        chk_conn = sqlite3.connect(chk_uri, uri=True, timeout=5.0)
+        try:
+            chk_conn.execute("PRAGMA query_only = ON;")
+            chk = chk_conn.execute("PRAGMA integrity_check").fetchone()
+            if not chk or chk[0] != "ok":
+                raise ValidationError(f"Backup SQLite integrity_check failed: {chk}")
+            has_worlds = chk_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worlds'"
+            ).fetchone()
+            if not has_worlds:
+                raise ValidationError("Backup SQLite file is not a valid SimWorld DB (missing 'worlds' table).")
+        finally:
+            chk_conn.close()
+
+        safety_backup_path: str | None = None
+        if dest_db.is_file() and not no_safety_backup:
+            b_dir = Path(backups_dir) if backups_dir is not None else (self.worlds_dir.parent / "backups")
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            s_dest = (b_dir / f"{target_conversation_id}.pre-restore-{ts}.db").resolve()
+            self._online_backup_file(dest_db, s_dest)
+            safety_backup_path = str(s_dest)
+
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{dest_db}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink()
+
+        self._online_backup_file(src_db, dest_db)
+        rebound_from: str | None = None
+        align_conn = sqlite3.connect(str(dest_db), timeout=5.0)
+        try:
+            existing_target = align_conn.execute(
+                "SELECT world_id FROM worlds WHERE conversation_id = ?",
+                (target_conversation_id,),
+            ).fetchone()
+            if existing_target is None:
+                rows = align_conn.execute(
+                    "SELECT world_id, conversation_id FROM worlds ORDER BY updated_at DESC, created_at DESC"
+                ).fetchall()
+                target_row = None
+                if manifest_conv_id:
+                    target_row = next((r for r in rows if r[1] == manifest_conv_id), None)
+                if target_row is None and rows:
+                    target_row = rows[0]
+                if target_row is not None:
+                    rebound_from = str(target_row[1])
+                    with align_conn:
+                        align_conn.execute(
+                            "UPDATE worlds SET conversation_id = ? WHERE world_id = ?",
+                            (target_conversation_id, target_row[0]),
+                        )
+        finally:
+            align_conn.close()
+
+        health = self.check_world_health(conversation_id=target_conversation_id)
+        return {
+            "conversation_id": target_conversation_id,
+            "rebound_from_conversation_id": rebound_from,
+            "restored_to": str(dest_db),
+            "manifest_verified": manifest_verified,
+            "safety_backup_path": safety_backup_path,
+            "health": health,
         }
 
     @staticmethod
@@ -10232,3 +11046,60 @@ class SimEngineDB:
             "created_at_revision": row["created_at_revision"],
             "updated_at_revision": row["updated_at_revision"],
         }
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    """Minimal stdlib maintenance CLI for PC & Mobile: health / backup / restore."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        prog="python -m sim_engine.db",
+        description="SimWorld SQLite maintenance utilities (health / backup / restore).",
+    )
+    parser.add_argument("--worlds-dir", default=None, help="Directory holding *.db world files.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_h = sub.add_parser("health", help="Read-only DB health & FTS5 parity check.")
+    p_h.add_argument("conversation_id", help="Conversation/world session ID.")
+
+    p_b = sub.add_parser("backup", help="Create WAL-safe online backup + SHA-256 manifest.")
+    p_b.add_argument("conversation_id", help="Conversation/world session ID.")
+    p_b.add_argument("--output", default=None, help="Optional output .db path.")
+
+    p_r = sub.add_parser("restore", help="Restore a verified backup .db into a session ID.")
+    p_r.add_argument("input_path", help="Path to backup .db file.")
+    p_r.add_argument("conversation_id", help="Target conversation/world session ID.")
+    p_r.add_argument("--manifest", default=None, help="Optional manifest JSON path.")
+    p_r.add_argument("--no-safety-backup", action="store_true")
+
+    args = parser.parse_args(argv)
+    db = SimEngineDB(worlds_dir=Path(args.worlds_dir) if args.worlds_dir else None)
+    try:
+        if args.cmd == "health":
+            res = db.check_world_health(conversation_id=args.conversation_id)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("healthy") else 2
+        if args.cmd == "backup":
+            res = db.backup_world(
+                conversation_id=args.conversation_id,
+                output_path=args.output,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.cmd == "restore":
+            res = db.restore_world(
+                input_path=args.input_path,
+                target_conversation_id=args.conversation_id,
+                manifest_path=args.manifest,
+                no_safety_backup=bool(args.no_safety_backup),
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+    except SimEngineError as exc:
+        print(json.dumps(exc.to_dict(), ensure_ascii=False, indent=2))
+        return 2
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())
