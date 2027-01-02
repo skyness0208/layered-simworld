@@ -82,7 +82,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Đảm bảo toàn bộ **56 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
+   Đảm bảo toàn bộ **57 bài test** trả về `OK` (0 warning, 0 error; bộ test hoàn toàn hermetic nên chạy xanh ngay cả trước khi chạy `setup.py`. Khi muốn đo sức bền 1.000 lượt tùy chọn mà không làm chậm `setup.py`, chạy riêng `python tests/stress_soak.py --turns 1000`).
 
 ### Tiện ích kiểm tra sức khỏe & sao lưu / khôi phục DB
 
@@ -187,7 +187,7 @@ layered-simworld/
 │   └── skills/sim/                       # Skill /sim và bản sao nguyên văn luật nền
 ├── sim_engine/                           # Lõi SQLite (WAL + FTS5), MCP server & Auto-GC
 ├── viewer/                               # Máy chủ & giao diện web Sổ tay Thế giới (chỉ đọc)
-├── tests/                                # 56 bài kiểm thử tự động (unittest)
+├── tests/                                # 57 bài kiểm thử tự động (unittest)
 ├── .github/workflows/ci.yml              # CI tự động (Linux/Windows/macOS × Python 3.10-3.13)
 └── data/
     ├── worlds/.gitkeep                   # Chứa tệp SQLite thế giới (được .gitignore bỏ qua)

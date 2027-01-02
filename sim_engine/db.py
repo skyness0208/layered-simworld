@@ -44,11 +44,13 @@ _PREFIXED_NUM_TIME_RE = re.compile(r"^\s*([^\d]+?)\s+(-?\d+(?:\.\d+)?)\s*$")
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UNCERTAIN_SOURCE_BASIS_RE = re.compile(
     r"(?:^|[\s,;:./_(-])(?:"
-    r"rumor|rumour|hearsay|gossip|speculat\w*|guess\w*|hypoth\w*|inferred|deduc\w*|unverified"
-    r"|overheard[_\s-]*partial|partial[_\s-]*overhear"
-    r"|tin\s*đồn|tin\s*don|đồn\s*đại|don\s*dai|đồn\s*thổi|don\s*thoi"
+    r"rumor|rumour|hearsay|gossip|speculat\w*|guess\w*|hypoth\w*|inferred|deduc\w*|unverified|unconfirmed|secondhand|alleged\w*|misheard"
+    r"|overheard[_\s-]*partial|partial[_\s-]*overhear|overheard[_\s-]*fragment|fragment[_\s-]*overhear"
+    r"|tin\s*đồn|tin\s*don|đồn\s*đại|don\s*dai|đồn\s*thổi|don\s*thoi|đồn\s*rằng|don\s*rang"
+    r"|truyền\s*tai|truyen\s*tai|bán\s*tín\s*bán\s*nghi|ban\s*tin\s*ban\s*nghi"
     r"|nghe\s*đồn|nghe\s*don|nghe\s*phong\s*thanh|phong\s*thanh"
     r"|nghe\s*lỏm\s*một\s*phần|nghe\s*lom\s*mot\s*phan|nghe\s*một\s*phần|nghe\s*mot\s*phan"
+    r"|nghe\s*lõm\s*bõm|nghe\s*lom\s*bom|nghe\s*nhầm|nghe\s*nham|nghe\s*loáng\s*thoáng|nghe\s*loang\s*thoang"
     r"|suy\s*đoán|suy\s*doan|suy\s*luận|suy\s*luan|phỏng\s*đoán|phong\s*doan|đoán\s*mò|doan\s*mo|đoán|nghi\s*ngờ|nghi\s*ngo"
     r")(?:$|[\s,;:./_)-])",
     re.IGNORECASE,
@@ -2468,6 +2470,9 @@ class SimEngineDB:
                 new_state["t3_implanted"] = True
             if cur_t3_cutoff:
                 new_state["t3_implanted_meta_cutoff_revision"] = cur_t3_cutoff
+        # Auto-preserve is_empty_vessel flag across Sim-chat full state replacements (Mục 7.3 [T4])
+        if from_sim and cur_state.get("is_empty_vessel") is True and "is_empty_vessel" not in new_state:
+            new_state["is_empty_vessel"] = True
 
         new_status = _opt_str(data, "status", "active" if was_pruned else cur["status"])
         old_loc_clean = str(cur["location_ref"] or "").strip()
@@ -3175,6 +3180,19 @@ class SimEngineDB:
         )
 
         if from_sim:
+            h_stat_row = conn.execute(
+                "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, holder_str),
+            ).fetchone()
+            if h_stat_row is not None and str(h_stat_row["status"] or "").lower() == "inanimate":
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot grant or evolve permissions for collapsed inanimate empty vessel '{holder_str}' (§7.3 [T4]).",
+                    details={
+                        "holder_entity_id": holder_str,
+                        "status": "inanimate",
+                        "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                    },
+                )
             sess_perm_chk = self._get_session_row(conn, world_id)
             smeta_perm_chk = _loads(sess_perm_chk["session_meta_json"], {})
             obs_perms_chk = (
@@ -3289,6 +3307,8 @@ class SimEngineDB:
         allowed_keys: frozenset[str] = ITEM_KEYS,
         context: str = "item_updates",
         from_sim: bool = False,
+        actor_entity_id: str | None = None,
+        event_actor_ids: set[str] | None = None,
         before_entity_locs: dict[str, str] | None = None,
         before_item_states: dict[str, tuple[Any, str]] | None = None,
     ) -> str:
@@ -3555,25 +3575,25 @@ class SimEngineDB:
 
         effective_holder_row = req_holder_row if "owner_or_holder" in data else old_holder_row
 
-        # Cross-location ownership transfer / pickup guard in Sim-chat (§13/§15):
+        # Cross-location ownership transfer / pickup / relocation / forced-drop guard in Sim-chat (§13/§15):
         # Allow naturally when colocated at EITHER start-of-turn (handover before leaving)
-        # OR end-of-turn (walked over then handed over). Reject only when both locations are
-        # known and distinct at BOTH start and end of turn without `access_basis`!
+        # OR end-of-turn (walked over then handed over). Reject only when locations are known
+        # and distinct across BOTH start and end of turn without `access_basis`!
+        item_loc_now = str(cur["location_ref"] or "").strip()
+        if not item_loc_now and old_holder_row is not None:
+            item_loc_now = str(old_holder_row["location_ref"] or "").strip()
+
+        b_holder, b_item_loc = (before_item_states or {}).get(
+            item_id, (old_holder, str(cur["location_ref"] or "").strip())
+        )
+        item_loc_before = b_item_loc
+        if not item_loc_before and b_holder is not None and str(b_holder).strip():
+            item_loc_before = (before_entity_locs or {}).get(str(b_holder).strip(), "")
+
         if from_sim and holder_changed and req_holder_row is not None:
             new_holder_id = str(new_holder).strip()
             recv_loc_now = str(req_holder_row["location_ref"] or "").strip()
             recv_loc_before = (before_entity_locs or {}).get(new_holder_id, "")
-
-            item_loc_now = str(cur["location_ref"] or "").strip()
-            if not item_loc_now and old_holder_row is not None:
-                item_loc_now = str(old_holder_row["location_ref"] or "").strip()
-
-            b_holder, b_item_loc = (before_item_states or {}).get(
-                item_id, (old_holder, str(cur["location_ref"] or "").strip())
-            )
-            item_loc_before = b_item_loc
-            if not item_loc_before and b_holder is not None and str(b_holder).strip():
-                item_loc_before = (before_entity_locs or {}).get(str(b_holder).strip(), "")
 
             colocated_before = bool(recv_loc_before and item_loc_before and recv_loc_before == item_loc_before)
             colocated_now = bool(recv_loc_now and item_loc_now and recv_loc_now == item_loc_now)
@@ -3595,14 +3615,110 @@ class SimEngineDB:
                     },
                 )
 
+        # Also guard against remote relocation (pulling an item from another room) and remote stripping
+        # (setting owner_or_holder=None or a freeform holder string on a remote entity's item) without access_basis!
+        explicit_loc_supplied = "location_ref" in data and data.get("location_ref") is not None
+        explicit_loc_str = str(data.get("location_ref") or "").strip() if explicit_loc_supplied else ""
+        if (
+            from_sim
+            and not access_basis_clean
+            and actor_entity_id
+            and str(actor_entity_id).strip().lower() not in OBSERVER_HOLDER_IDS
+        ):
+            act_id = str(actor_entity_id).strip()
+            act_row = conn.execute(
+                "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, act_id),
+            ).fetchone()
+            act_loc_now = str(act_row["location_ref"] or "").strip() if act_row else ""
+            act_loc_before = (before_entity_locs or {}).get(act_id, "")
+            actor_coloc_before = bool(act_loc_before and item_loc_before and act_loc_before == item_loc_before)
+            actor_coloc_now = bool(act_loc_now and item_loc_now and act_loc_now == item_loc_now)
+            actor_distinct_known = bool(act_loc_now and item_loc_now and act_loc_now != item_loc_now)
+            old_holder_str = str(old_holder).strip() if old_holder is not None else ""
+            old_holder_acted = bool(
+                old_holder_str and event_actor_ids and old_holder_str in event_actor_ids
+            )
+
+            # 1) Remote stripping / forced drop (owner_or_holder -> None or freeform string)
+            if (
+                holder_changed
+                and req_holder_row is None
+                and actor_distinct_known
+                and not actor_coloc_before
+                and not actor_coloc_now
+                and old_holder_str != act_id
+                and not old_holder_acted
+            ):
+                raise InvalidItemError(
+                    f"Cannot strip or reassign holder of remote item '{item_id}' ({cur['name']}) at "
+                    f"'{item_loc_now}' from actor '{act_id}' at '{act_loc_now}' in Sim-chat without "
+                    "'access_basis' explaining the remote mechanism (or having the colocated holder act).",
+                    details={
+                        "item_id": item_id,
+                        "name": cur["name"],
+                        "item_location_ref": item_loc_now,
+                        "actor_entity_id": act_id,
+                        "actor_location_ref": act_loc_now,
+                        "reason": "remote_strip_without_access_basis",
+                        "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                    },
+                )
+
+            # 2) Remote teleportation via location_ref change (e.g. pulling item from 'vault' -> 'tower')
+            if (
+                explicit_loc_supplied
+                and explicit_loc_str
+                and explicit_loc_str != item_loc_now
+                and actor_distinct_known
+                and not actor_coloc_before
+                and not actor_coloc_now
+                and not old_holder_acted
+            ):
+                # Allow naturally if ANY living entity moved from item_loc_before -> explicit_loc_str this turn (courier/holder carried it)
+                carrier_moved = False
+                if before_entity_locs and item_loc_before:
+                    cur_ent_rows = conn.execute(
+                        "SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND status NOT IN ('pruned_by_rollback', 'deleted')",
+                        (world_id,),
+                    ).fetchall()
+                    for cer in cur_ent_rows:
+                        ceid = str(cer["entity_id"])
+                        if (
+                            before_entity_locs.get(ceid, "") == item_loc_before
+                            and str(cer["location_ref"] or "").strip() == explicit_loc_str
+                        ):
+                            carrier_moved = True
+                            break
+                if not carrier_moved and (
+                    explicit_loc_str == act_loc_now
+                    or not old_holder_str
+                    or old_holder_str == act_id
+                    or old_holder_row is not None
+                ):
+                    raise InvalidItemError(
+                        f"Cannot relocate remote item '{item_id}' ({cur['name']}) from '{item_loc_now}' "
+                        f"to '{explicit_loc_str}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat "
+                        "without 'access_basis' explaining the remote transport/telekinesis mechanism "
+                        "(or moving a carrier from that location).",
+                        details={
+                            "item_id": item_id,
+                            "name": cur["name"],
+                            "item_location_ref": item_loc_now,
+                            "requested_location_ref": explicit_loc_str,
+                            "actor_entity_id": act_id,
+                            "actor_location_ref": act_loc_now,
+                            "reason": "remote_relocation_without_access_basis",
+                            "rulebook_ref": "luat_nen_goc.txt#L414-L482",
+                        },
+                    )
+
         # Unified location convention for held vs stored vs dropped items:
         # 1) When assigned to a real entity, normalize location_ref='' (follows holder) unless
         #    caller explicitly specifies a DIFFERENT storage location_ref (e.g. kept in a vault).
         # 2) When dropped (owner_or_holder=None) from a real entity without explicit location_ref,
         #    automatically stamp the dropping holder's current location_ref.
         # 3) Freeform org holders (not in entities table) keep location_ref unchanged.
-        explicit_loc_supplied = "location_ref" in data and data.get("location_ref") is not None
-        explicit_loc_str = str(data.get("location_ref") or "").strip() if explicit_loc_supplied else ""
         if holder_changed and new_holder is None and old_holder_row is not None:
             if explicit_loc_supplied and explicit_loc_str:
                 final_loc = explicit_loc_str
@@ -3958,6 +4074,19 @@ class SimEngineDB:
         if not isinstance(paradox_list, list):
             raise ValidationError("'paradox_visible_to' must be a list of entity IDs.")
         if not allow_system_visibility:
+            own_stat_row = conn.execute(
+                "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+                (world_id, owner_entity_id),
+            ).fetchone()
+            if own_stat_row is not None and str(own_stat_row["status"] or "").lower() == "inanimate":
+                raise PermissionDeniedError(
+                    f"Sim-chat cannot create new memories for collapsed inanimate empty vessel '{owner_entity_id}' (§7.3 [T4]).",
+                    details={
+                        "owner_entity_id": owner_entity_id,
+                        "status": "inanimate",
+                        "rulebook_ref": "luat_nen_goc.txt#L211-L214",
+                    },
+                )
             if visibility_status != "active":
                 raise PermissionDeniedError(
                     f"Sim-chat cannot directly assign system memory visibility_status "
@@ -3977,6 +4106,16 @@ class SimEngineDB:
                     details={
                         "tags": tags,
                         "rulebook_ref": "luat_nen_goc.txt#L280-L310",
+                    },
+                )
+            if _is_t3_implanted_memory(tags, source_basis) or _is_meta_memory(tags, source_basis):
+                raise PermissionDeniedError(
+                    "Sim-chat cannot forge Out-chat-reserved memory tags or source_basis "
+                    "('t3_implanted', 'meta', 'outchat_meta', 'system_meta', etc.); only Out-chat may create meta/T3 records (§5/§7.3/§22).",
+                    details={
+                        "tags": tags,
+                        "source_basis": source_basis,
+                        "rulebook_ref": "luat_nen_goc.txt#L126-L210",
                     },
                 )
             _validate_sim_memory_epistemics(
@@ -4314,6 +4453,53 @@ class SimEngineDB:
                         "explaining how the Out-chat-granted power alters/erases this memory.",
                         details={"memory_id": memory_id, "owner_entity_id": cur["owner_entity_id"]},
                     )
+            else:
+                # 3) Prevent Sim-chat from promoting a normal memory into Out-chat-reserved t3_implanted / meta tier!
+                was_meta_any = _is_meta_memory(cur_tags, cur.get("source_basis"))
+                now_meta_any = _is_meta_memory(tags, source_basis)
+                if _is_t3_implanted_memory(tags, source_basis) or (not was_meta_any and now_meta_any):
+                    raise PermissionDeniedError(
+                        f"Sim-chat cannot promote normal memory '{memory_id}' into Out-chat-reserved "
+                        "'t3_implanted' or 'meta' memory tier (§5/§7.3/§22).",
+                        details={
+                            "memory_id": memory_id,
+                            "tags": tags,
+                            "source_basis": source_basis,
+                            "rulebook_ref": "luat_nen_goc.txt#L126-L210",
+                        },
+                    )
+                # 4) Protect Out-chat meta memories (especially on T1/T3 hosts!) from casual unmasking/tampering in Sim-chat!
+                if was_meta_any:
+                    meta_perm_id = data.get("permission_id") or turn_permission_id
+                    if not meta_perm_id:
+                        raise PermissionDeniedError(
+                            f"Rejected: Memory '{memory_id}' is an Out-chat 'meta' memory and cannot be "
+                            "unmasked, edited, or erased in Sim-chat (prevents leaking meta knowledge to T1/T3 hosts per §7.3) "
+                            "without an active Out-chat-granted 'sim_reality_edit_granted' permission + 'alteration_reason'.",
+                            details={
+                                "memory_id": memory_id,
+                                "owner_entity_id": cur["owner_entity_id"],
+                                "rulebook_ref": "luat_nen_goc.txt#L176-L214",
+                            },
+                        )
+                    self._validate_sim_rule_permission(
+                        conn,
+                        world_id=world_id,
+                        rule_update=data,
+                        turn_permission_id=turn_permission_id,
+                        turn_actor_entity_id=turn_actor_entity_id,
+                        for_memory=True,
+                    )
+                    if not alteration_reason:
+                        raise PermissionDeniedError(
+                            f"Rejected: Modifying Out-chat 'meta' memory '{memory_id}' in Sim-chat requires "
+                            "'alteration_reason' explaining the authorized power.",
+                            details={
+                                "memory_id": memory_id,
+                                "owner_entity_id": cur["owner_entity_id"],
+                                "rulebook_ref": "luat_nen_goc.txt#L176-L214",
+                            },
+                        )
 
         conn.execute(
             """
@@ -4605,6 +4791,19 @@ class SimEngineDB:
                     f"{context} 'witness_entity_ids' must be a list of non-empty entity_id strings."
                 )
             explicit_witnesses = [w.strip() for w in raw_witnesses]
+            if from_sim and explicit_witnesses:
+                for w_eid in explicit_witnesses:
+                    if w_eid.lower() in OBSERVER_HOLDER_IDS:
+                        continue
+                    w_row = conn.execute(
+                        "SELECT status FROM entities WHERE world_id = ? AND entity_id = ?",
+                        (world_id, w_eid),
+                    ).fetchone()
+                    if w_row is not None and str(w_row["status"] or "") in ("deleted", "pruned_by_rollback"):
+                        raise NotFoundError(
+                            f"Event witness_entity_ids cannot reference {w_row['status']} entity '{w_eid}' in Sim-chat.",
+                            details={"entity_id": w_eid, "status": w_row["status"]},
+                        )
         else:
             explicit_witnesses = []
 
@@ -5978,6 +6177,10 @@ class SimEngineDB:
                 ont_mech_basis_used = ""
                 ont_can_unlock = False
                 if ontology_patch:
+                    _reject_internal_underscore_keys(
+                        {k: v for k, v in ontology_patch.items() if k not in _ONTOLOGY_CONTROL_KEYS},
+                        context="ontology_patch",
+                    )
                     ont_perm_id = ontology_patch.get("permission_id") or permission_id
                     ont_mech_basis = (
                         _opt_str(ontology_patch, "world_mechanism_basis", "").strip()
@@ -6070,9 +6273,9 @@ class SimEngineDB:
                                     raise PermissionDeniedError(
                                         f"Sim-chat cannot casually {action_lbl} Out-chat premise thread '{th_id}'; "
                                         "only progress notes (description/related_entity_ids/due_trigger) or "
-                                        "status='resolved' (when fulfilled) are allowed unless an Out-chat-granted "
-                                        "'sim_reality_edit_granted' permission authorizes overriding this premise "
-                                        "with 'premise_override_basis'."
+                                        "status='resolved' (with non-empty 'description' explaining fulfillment) are allowed "
+                                        "unless an Out-chat-granted 'sim_reality_edit_granted' permission authorizes overriding "
+                                        "this premise with 'premise_override_basis'."
                                     )
                                 self._validate_sim_rule_permission(
                                     conn,
@@ -6082,6 +6285,28 @@ class SimEngineDB:
                                     turn_actor_entity_id=actor_entity_id,
                                     for_thread=True,
                                 )
+                            elif th_status == "resolved":
+                                has_fulfill_desc = bool(_opt_str(th, "description", "").strip())
+                                has_override_basis = bool(_opt_str(th, "premise_override_basis", "").strip())
+                                if not has_fulfill_desc and not has_override_basis:
+                                    raise PermissionDeniedError(
+                                        f"Resolving Out-chat premise thread '{th_id}' in Sim-chat requires a non-empty "
+                                        "'description' explaining how the Out-chat premise was fulfilled in-world "
+                                        "(or an Out-chat-granted 'sim_reality_edit_granted' permission with 'premise_override_basis').",
+                                        details={
+                                            "thread_id": th_id,
+                                            "rulebook_ref": "luat_nen_goc.txt#L126-L152",
+                                        },
+                                    )
+                                if has_override_basis and not has_fulfill_desc:
+                                    self._validate_sim_rule_permission(
+                                        conn,
+                                        world_id=world_id,
+                                        rule_update=th,
+                                        turn_permission_id=permission_id,
+                                        turn_actor_entity_id=actor_entity_id,
+                                        for_thread=True,
+                                    )
                             if th_kind is not None and th_kind != "outchat_premise":
                                 raise PermissionDeniedError(
                                     f"Sim-chat cannot change thread_kind of Out-chat premise thread '{th_id}'."
@@ -6125,13 +6350,9 @@ class SimEngineDB:
                 world_meta_updated = False
                 if world_time is not None or world_metadata_patch or ontology_patch:
                     if world_metadata_patch:
-                        forbidden_meta_keys = [
-                            k for k in world_metadata_patch.keys() if str(k).startswith("_")
-                        ]
-                        if forbidden_meta_keys:
-                            raise PermissionDeniedError(
-                                f"Sim-chat world_metadata_patch cannot alter internal system keys: {forbidden_meta_keys}."
-                            )
+                        _reject_internal_underscore_keys(
+                            world_metadata_patch, context="world_metadata_patch"
+                        )
                     cur_meta = _loads(world["metadata_json"], {})
                     if not isinstance(cur_meta, dict):
                         cur_meta = {}
@@ -6240,6 +6461,54 @@ class SimEngineDB:
                     for e in entity_list
                 ]
 
+                # Infer effective turn actor cleanly when top-level actor_entity_id is omitted
+                # (prevents bypassing remote-item checks simply by omitting actor_entity_id!).
+                event_actor_ids_set: set[str] = set()
+                for ev in event_list:
+                    raw_ev_a = ev.get("actor_entity_ids")
+                    if isinstance(raw_ev_a, list):
+                        for a_id in raw_ev_a:
+                            if isinstance(a_id, str) and a_id.strip():
+                                event_actor_ids_set.add(a_id.strip())
+                effective_turn_actor: str | None = actor_entity_id
+                if effective_turn_actor:
+                    event_actor_ids_set.add(str(effective_turn_actor).strip())
+                else:
+                    non_obs_ev_actors = [
+                        a for a in sorted(event_actor_ids_set) if a.lower() not in OBSERVER_HOLDER_IDS
+                    ]
+                    if len(non_obs_ev_actors) == 1:
+                        effective_turn_actor = non_obs_ev_actors[0]
+                    elif not non_obs_ev_actors:
+                        if session["mode"] == "possessing" and session.get("host_entity_id"):
+                            effective_turn_actor = str(session["host_entity_id"])
+                    else:
+                        # Multiple living event actors: infer only if all actors share one location
+                        # (so parallel multi-location scenes are never false-blocked, while same-room
+                        # bystander padding cannot bypass remote-item guards!).
+                        ph = ",".join("?" for _ in non_obs_ev_actors)
+                        loc_rows = conn.execute(
+                            f"SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND entity_id IN ({ph})",
+                            (world_id, *non_obs_ev_actors),
+                        ).fetchall()
+                        distinct_now = {
+                            str(r["location_ref"] or "").strip()
+                            for r in loc_rows
+                            if str(r["location_ref"] or "").strip()
+                        }
+                        distinct_before = {
+                            before_entity_locs.get(a, "")
+                            for a in non_obs_ev_actors
+                            if before_entity_locs.get(a, "")
+                        }
+                        if len(loc_rows) == len(non_obs_ev_actors) and len(distinct_now) == 1 and len(distinct_before) <= 1:
+                            host_id_s = str(session.get("host_entity_id") or "")
+                            effective_turn_actor = (
+                                host_id_s
+                                if session["mode"] == "possessing" and host_id_s in non_obs_ev_actors
+                                else non_obs_ev_actors[0]
+                            )
+
                 # Guardrail 3: Strict item existence & operational_state check on usages/consumptions
                 applied_item_usages: list[dict[str, Any]] = []
                 for usage in usage_list:
@@ -6252,7 +6521,7 @@ class SimEngineDB:
                             now=now,
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_usages",
-                            actor_entity_id=actor_entity_id,
+                            actor_entity_id=effective_turn_actor,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
@@ -6267,7 +6536,7 @@ class SimEngineDB:
                             now=now,
                             allowed_keys=ITEM_USAGE_KEYS,
                             context="item_consumptions",
-                            actor_entity_id=actor_entity_id,
+                            actor_entity_id=effective_turn_actor,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
@@ -6302,7 +6571,7 @@ class SimEngineDB:
                             now=now,
                             allowed_keys=ITEM_USAGE_KEYS | {"operation"},
                             context="item_updates",
-                            actor_entity_id=actor_entity_id,
+                            actor_entity_id=effective_turn_actor,
                             before_entity_locs=before_entity_locs,
                             before_item_states=before_item_states,
                         )
@@ -6319,6 +6588,8 @@ class SimEngineDB:
                                 allowed_keys=ITEM_KEYS | {"operation"},
                                 context="item_updates",
                                 from_sim=True,
+                                actor_entity_id=effective_turn_actor,
+                                event_actor_ids=event_actor_ids_set,
                                 before_entity_locs=before_entity_locs,
                                 before_item_states=before_item_states,
                             )
@@ -9179,7 +9450,7 @@ class SimEngineDB:
         if vis_scope == "public":
             return True
         if cause_source == "outchat":
-            if vis_scope == "witnesses_only":
+            if vis_scope in ("colocated", "witnesses_only"):
                 return bool((actors | witnesses) & selected_entity_set)
             return True
         if vis_scope in ("colocated", "witnesses_only"):
@@ -9301,6 +9572,24 @@ class SimEngineDB:
                     if eid_s in selected_set:
                         threads_by_entity.setdefault(eid_s, []).append(th["thread_id"])
 
+        # Fallback baseline world_time from the root/post-reset snapshot (for Out-chat time skips before any events)
+        root_world_time: Any = None
+        if time_model_linear and current_world_time is not None:
+            root_snap_row = conn.execute(
+                """
+                SELECT snapshot_json FROM revisions
+                WHERE world_id = ? AND status = 'active' AND seq_no >= ? AND snapshot_json IS NOT NULL
+                ORDER BY seq_no ASC LIMIT 1
+                """,
+                (world_id, floor_seq),
+            ).fetchone()
+            if root_snap_row is not None:
+                snap_obj = _loads(root_snap_row["snapshot_json"], {})
+                snap_w = snap_obj.get("world") if isinstance(snap_obj, dict) else None
+                if isinstance(snap_w, dict):
+                    snap_meta = _loads(snap_w.get("metadata_json"), {})
+                    root_world_time = self._extract_world_time(snap_meta)
+
         entities_out: dict[str, dict[str, Any]] = {}
         for e in entities:
             eid = e["entity_id"]
@@ -9321,6 +9610,8 @@ class SimEngineDB:
                 if ev_info is not None and ev_info.get("world_time") is not None
                 else self._extract_world_time(e.get("state"), allow_last_seen=True)
             )
+            if last_wt is None and ev_info is None and root_world_time is not None:
+                last_wt = root_world_time
             elapsed_wt = (
                 self._compute_linear_time_delta(last_wt, current_world_time)
                 if time_model_linear
@@ -10940,9 +11231,20 @@ class SimEngineDB:
                     for r in active_mem_rows
                     if not _is_erased_memory(r["tags_json"])
                 }
-                fts_mem_ids = {
+                # Scope FTS5 comparison strictly to this world_id (so multi-world DBs never false-fail)
+                # while STILL catching orphan FTS rows pointing to deleted/nonexistent records!
+                all_fts_mem_ids = {
                     str(r[0]) for r in conn.execute("SELECT memory_id FROM memories_fts").fetchall()
                 }
+                other_world_mem_ids = {
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT memory_id FROM memories_and_knowledge WHERE world_id != ?",
+                        (wid,),
+                    ).fetchall()
+                }
+                fts_mem_ids = all_fts_mem_ids - other_world_mem_ids
+
                 expected_evt_ids = {
                     str(r[0])
                     for r in conn.execute(
@@ -10955,9 +11257,17 @@ class SimEngineDB:
                         (wid, floor_seq),
                     ).fetchall()
                 }
-                fts_evt_ids = {
+                all_fts_evt_ids = {
                     str(r[0]) for r in conn.execute("SELECT event_id FROM events_fts").fetchall()
                 }
+                other_world_evt_ids = {
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT event_id FROM sim_events WHERE world_id != ?",
+                        (wid,),
+                    ).fetchall()
+                }
+                fts_evt_ids = all_fts_evt_ids - other_world_evt_ids
                 mem_missing = sorted(expected_mem_ids - fts_mem_ids)
                 mem_extra = sorted(fts_mem_ids - expected_mem_ids)
                 evt_missing = sorted(expected_evt_ids - fts_evt_ids)

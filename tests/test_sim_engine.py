@@ -2090,10 +2090,23 @@ class SimEngineTestSuite(unittest.TestCase):
             },
             expected_parent_revision=post_meta_1["revision_id"],
         )
+        post_meta_aria = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "mem_aria_note",
+                "owner_entity_id": "ent_aria",
+                "record_type": "knowledge",
+                "content": "Zephyr chart noted by Aria",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=post_meta_2["revision_id"],
+        )
         # Post-cutoff normal in-world memory for Kael + meta memory for Aria remain visible
         sim_turn = self.db.commit_sim_turn(
             conversation_id=conv_id,
-            expected_parent_revision=post_meta_2["revision_id"],
+            expected_parent_revision=post_meta_aria["revision_id"],
             actor_entity_id="ent_kael",
             memories=[
                 {
@@ -2102,14 +2115,6 @@ class SimEngineTestSuite(unittest.TestCase):
                     "record_type": "memory",
                     "content": "Zephyr wind blew through the north gate",
                     "source_basis": "direct_experience",
-                },
-                {
-                    "memory_id": "mem_aria_note",
-                    "owner_entity_id": "ent_aria",
-                    "record_type": "knowledge",
-                    "content": "Zephyr chart noted by Aria",
-                    "source_basis": "outchat_meta",
-                    "tags": ["meta"],
                 },
             ],
         )
@@ -7339,6 +7344,462 @@ class SimEngineTestSuite(unittest.TestCase):
             "TIME_JUMP_DUE_THREADS",
             {a["code"] for a in ctx_nl["active_rule_alerts"]},
         )
+
+    def test_30_redteam_round4_stratification_and_remote_item_hardening(self) -> None:
+        """Regression suite for all 12 super-chained red-team hardening fixes + anti-false-block checks."""
+        conv_id = "wave8_redteam_12_fixes"
+        init = self.db.init_sim_session(
+            conversation_id=conv_id,
+            world_name="Red-Team Round 4 World",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3d chuẩn",
+                "causality_model": "thông thường",
+                "locked_axes": ["time_model", "space_model", "causality_model"],
+            },
+            metadata={"world_time": "Ngày 1"},
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "tower"},
+                {"entity_id": "e_a2", "name": "Ánh", "location_ref": "tower"},
+                {"entity_id": "e_b", "name": "Bình", "location_ref": "vault"},
+                {"entity_id": "e_del", "name": "Bóng Mờ", "location_ref": "vault"},
+                {
+                    "entity_id": "v_empty",
+                    "name": "Hình Nhân",
+                    "location_ref": "tower",
+                    "state": {"is_empty_vessel": True},
+                },
+            ],
+            initial_items=[
+                {
+                    "item_id": "i_vault",
+                    "name": "Rương Cổ",
+                    "location_ref": "vault",
+                    "operational_state": "operational",
+                    "quantity": 3,
+                },
+                {
+                    "item_id": "i_b_sword",
+                    "name": "Kiếm Của Bình",
+                    "owner_or_holder": "e_b",
+                    "operational_state": "operational",
+                    "quantity": 1,
+                },
+            ],
+            initial_threads=[
+                {
+                    "thread_id": "th_due_0",
+                    "thread_kind": "pending_consequence",
+                    "title": "Hẹn công thành",
+                    "due_trigger": "Ngày 5",
+                }
+            ],
+        )
+        head = init["active_head_revision_id"]
+
+        # 1. A6a: Immediate Out-chat time skip (0 prior events!) computes elapsed time & fires TIME_JUMP_DUE_THREADS
+        r_skip = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="update_world",
+            payload={"metadata_patch": {"world_time": "Ngày 6"}},
+            expected_parent_revision=head,
+        )
+        head = r_skip["revision_id"]
+        ctx_skip = self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e_a"])
+        self.assertEqual(
+            ctx_skip["scene_continuity"]["entities"]["e_a"]["elapsed_world_time"],
+            {"value": 5, "unit": "Ngày"},
+        )
+        self.assertIn("TIME_JUMP_DUE_THREADS", {a["code"] for a in ctx_skip["active_rule_alerts"]})
+
+        # 2. A1: Out-chat event with explicit visibility_scope='colocated' respects scene isolation,
+        #    while default Out-chat event (no visibility_scope) stays globally visible.
+        r_ev_coloc = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="record_event",
+            payload={
+                "event_id": "ev_oc_vault_coloc",
+                "summary": "Hộp mật mở trong hầm kín",
+                "location_ref": "vault",
+                "actor_entity_ids": ["e_b"],
+                "visibility_scope": "colocated",
+            },
+            expected_parent_revision=head,
+        )
+        r_ev_glob = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="record_event",
+            payload={
+                "event_id": "ev_oc_global",
+                "summary": "Biến cố toàn thế giới từ Out-chat",
+                "location_ref": "vault",
+                "actor_entity_ids": ["e_b"],
+            },
+            expected_parent_revision=r_ev_coloc["revision_id"],
+        )
+        head = r_ev_glob["revision_id"]
+        ctx_a_ev = {
+            e["event_id"]
+            for e in self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e_a"])["recent_events"]
+        }
+        ctx_b_ev = {
+            e["event_id"]
+            for e in self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["e_b"])["recent_events"]
+        }
+        self.assertNotIn("ev_oc_vault_coloc", ctx_a_ev)
+        self.assertIn("ev_oc_vault_coloc", ctx_b_ev)
+        self.assertIn("ev_oc_global", ctx_a_ev)
+
+        # 3. A9b + A8a/C5/C6: Out-chat meta memory protected from Sim-chat unmasking; Sim-chat cannot forge/promote meta/T3
+        r_meta = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="add_memory",
+            payload={
+                "memory_id": "m_t1_meta",
+                "owner_entity_id": "e_a",
+                "content": "Bí mật hậu trường Out-chat",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=head,
+        )
+        r_t1 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_a", "possession_mode": "T1"},
+            expected_parent_revision=r_meta["revision_id"],
+        )
+        head = r_t1["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                memory_updates=[
+                    {
+                        "memory_id": "m_t1_meta",
+                        "tags": [],
+                        "source_basis": "direct_experience",
+                        "alteration_reason": "Tự gỡ nhãn meta",
+                    }
+                ],
+            )
+        # Forging new t3_implanted or meta memory in Sim-chat is blocked!
+        for bad_mem in (
+            {"owner_entity_id": "e_a", "content": "Giả T3", "source_basis": "direct_experience", "tags": ["t3_implanted"]},
+            {"owner_entity_id": "e_a", "content": "Giả meta", "source_basis": "outchat_meta", "tags": ["meta"]},
+        ):
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=conv_id,
+                    expected_parent_revision=head,
+                    actor_entity_id="e_a",
+                    memories=[bad_mem],
+                )
+        # Promoting an existing normal memory into t3_implanted / meta is blocked!
+        c_norm = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_a",
+            memories=[{"memory_id": "m_norm", "owner_entity_id": "e_a", "content": "Thấy gió thổi", "source_basis": "direct_experience"}],
+        )
+        head = c_norm["revision_id"]
+        for bad_upd in (
+            {"memory_id": "m_norm", "tags": ["t3_implanted"], "alteration_reason": "Ép nâng hạng T3"},
+            {"memory_id": "m_norm", "source_basis": "outchat_meta", "alteration_reason": "Ép nâng hạng meta"},
+        ):
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=conv_id,
+                    expected_parent_revision=head,
+                    actor_entity_id="e_a",
+                    memory_updates=[bad_upd],
+                )
+
+        # 4. A7a/A7b/A7c/A7d: Remote item relocation, forced drop, omitted-actor & 2-step teleport blocked,
+        #    while off-screen acting holder, courier transport, and explicit access_basis succeed (ZERO false blocks)!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                item_updates=[{"item_id": "i_vault", "location_ref": "tower"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                item_updates=[{"item_id": "i_b_sword", "location_ref": "river"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                item_updates=[{"item_id": "i_b_sword", "owner_or_holder": None}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                item_updates=[{"item_id": "i_b_sword", "owner_or_holder": "Tên trộm vô danh"}],
+            )
+        # A7c: Omitted actor_entity_id while possessing e_a (empty events OR same-room bystander padding) STILL blocked!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                item_usages=[{"item_id": "i_vault", "consume_quantity": 1}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                events=[{"summary": "An và Ánh bàn chuyện ở tháp", "actor_entity_ids": ["e_a", "e_a2"], "location_ref": "tower"}],
+                item_usages=[{"item_id": "i_vault", "consume_quantity": 1}],
+            )
+        # A7d: Same-turn 2-step relocate + pickup blocked!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                item_updates=[
+                    {"item_id": "i_vault", "location_ref": "tower"},
+                    {"item_id": "i_vault", "owner_or_holder": "e_a"},
+                ],
+            )
+        # Zero false block #1: Off-screen e_b acting in vault uses/drops e_b's own sword even while player possesses e_a!
+        c_off_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            events=[{"summary": "Bình đặt kiếm xuống hầm", "actor_entity_ids": ["e_b"], "location_ref": "vault"}],
+            item_updates=[{"item_id": "i_b_sword", "owner_or_holder": None}],
+        )
+        head = c_off_ok["revision_id"]
+        # Zero false block #2: Courier e_b walks vault -> tower carrying i_vault succeeds without access_basis!
+        c_courier = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_a",
+            entity_updates=[{"entity_id": "e_b", "location_ref": "tower"}],
+            item_updates=[{"item_id": "i_vault", "location_ref": "tower"}],
+        )
+        head = c_courier["revision_id"]
+        # Zero false block #3: Explicit remote access_basis succeeds!
+        c_telek = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_a",
+            item_updates=[
+                {
+                    "item_id": "i_b_sword",
+                    "owner_or_holder": "e_a",
+                    "access_basis": "An thi triển cách không thủ vật kéo kiếm từ hầm lên tháp",
+                }
+            ],
+        )
+        head = c_telek["revision_id"]
+
+        # 5. A8d: Recursive underscore internal keys blocked in world_metadata_patch & ontology_patch
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                world_metadata_patch={"nested": {"_internal_hack": True}},
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                ontology_patch={"notes": {"_internal_hack": True}},
+            )
+
+        # 6. A8c: Expanded uncertain Vietnamese/English source_basis rejected with confirmed, accepted with unverified
+        for u_src in ("nghe lõm bõm qua cửa", "nghe nhầm vài chữ", "đồn rằng trong quán", "secondhand", "misheard"):
+            with self.assertRaises(ValidationError):
+                self.db.commit_sim_turn(
+                    conversation_id=conv_id,
+                    expected_parent_revision=head,
+                    actor_entity_id="e_a",
+                    memories=[
+                        {
+                            "owner_entity_id": "e_a",
+                            "content": "Tin nghe loáng thoáng",
+                            "source_basis": u_src,
+                            "epistemic_status": "confirmed",
+                        }
+                    ],
+                )
+        c_unv = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_a",
+            memories=[
+                {
+                    "owner_entity_id": "e_a",
+                    "content": "Nghe lõm bõm ngoài cửa và tin sái cổ",
+                    "source_basis": "nghe lõm bõm qua cửa",
+                    "epistemic_status": "unverified",
+                }
+            ],
+        )
+        head = c_unv["revision_id"]
+
+        # 7. B9: Bare silent status='resolved' on outchat_premise thread blocked; fulfillment description allowed!
+        r_prem = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_outchat_premise",
+            payload={
+                "rule_key": "r_bond",
+                "title": "An và Bình sẽ hội ngộ tại tháp",
+                "content": "Cả hai chắc chắn gặp nhau tại tháp.",
+                "create_thread": True,
+            },
+            expected_parent_revision=head,
+        )
+        head = r_prem["revision_id"]
+        prem_tid = r_prem["applied"]["threads"][0]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                thread_updates=[{"thread_id": prem_tid, "status": "resolved"}],
+            )
+        c_res_ok = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_a",
+            thread_updates=[
+                {
+                    "thread_id": prem_tid,
+                    "status": "resolved",
+                    "description": "Bình đã mang rương lên tháp và hội ngộ cùng An.",
+                }
+            ],
+        )
+        head = c_res_ok["revision_id"]
+
+        # 8. C8 + A9d + B5: Sim-chat full state replacement auto-preserves is_empty_vessel; T4 detach collapses
+        #    vessel to inanimate, blocking new Sim-chat memories AND permissions on it!
+        c_v_state = self.db.commit_sim_turn(
+            conversation_id=conv_id,
+            expected_parent_revision=head,
+            actor_entity_id="e_a",
+            entity_updates=[{"entity_id": "v_empty", "state": {"outfit": "áo choàng xám"}}],
+        )
+        r_v4 = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="start_possession",
+            payload={"host_entity_id": "v_empty", "possession_mode": "T4"},
+            expected_parent_revision=c_v_state["revision_id"],
+        )
+        r_v4d = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=r_v4["revision_id"],
+        )
+        head = r_v4d["revision_id"]
+        ctx_v = self.db.load_turn_context(conversation_id=conv_id, active_entity_ids=["v_empty"])
+        self.assertEqual(ctx_v["entities"][0]["status"], "inanimate")
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                memories=[{"owner_entity_id": "v_empty", "content": "Vỏ rỗng tự nhớ", "source_basis": "direct_experience"}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                permission_updates=[
+                    {
+                        "holder_entity_id": "v_empty",
+                        "target_scope": "local",
+                        "domain_scope": "sword",
+                        "effective_layer": "sim_only",
+                    }
+                ],
+            )
+
+        # 9. A2: Deleted entity rejected in event witness_entity_ids in Sim-chat
+        r_del = self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="delete_entity",
+            payload={"entity_id": "e_del"},
+            expected_parent_revision=head,
+        )
+        head = r_del["revision_id"]
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=conv_id,
+                expected_parent_revision=head,
+                actor_entity_id="e_a",
+                events=[
+                    {
+                        "summary": "Thử nhét nhân chứng đã xóa",
+                        "location_ref": "tower",
+                        "actor_entity_ids": ["e_a"],
+                        "witness_entity_ids": ["e_del"],
+                    }
+                ],
+            )
+
+        # 10. A10d/A10e: Multi-world DB stays healthy in check_world_health, while genuine orphan FTS row is caught!
+        db_file = self.db.get_db_path(conv_id)
+        raw_conn = sqlite3.connect(str(db_file))
+        try:
+            raw_conn.execute(
+                """
+                INSERT INTO worlds (world_id, conversation_id, name, description, ontology_schema_json, active_head_revision_id, active_branch_id, snapshot_interval, metadata_json, created_at, updated_at)
+                VALUES ('w_second', 'other_conv_mw', 'Vũ Trụ 2', '', '{}', 'rev_w2', 'main', 5, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+                """
+            )
+            raw_conn.execute(
+                """
+                INSERT INTO revisions (revision_id, world_id, seq_no, parent_revision_id, branch_id, status, turn_kind, summary, payload_json, created_at)
+                VALUES ('rev_w2', 'w_second', 9999, NULL, 'main', 'active', 'outchat', 'Init W2', '{}', '2026-01-01T00:00:00Z')
+                """
+            )
+            raw_conn.execute(
+                """
+                INSERT INTO entities (entity_id, world_id, name, entity_kind, status, location_ref, state_json, created_at_revision, updated_at_revision, created_at, updated_at)
+                VALUES ('e_w2', 'w_second', 'NPC W2', 'biological', 'active', 'loc2', '{}', 'rev_w2', 'rev_w2', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+                """
+            )
+            raw_conn.execute(
+                """
+                INSERT INTO memories_and_knowledge (memory_id, world_id, owner_entity_id, record_type, content, epistemic_status, source_basis, tags_json, created_at_revision, visibility_status, paradox_visible_to_json, created_at, updated_at)
+                VALUES ('m_w2', 'w_second', 'e_w2', 'memory', 'Ký ức W2', 'confirmed', 'direct_experience', '[]', 'rev_w2', 'active', '[]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+                """
+            )
+            raw_conn.execute(
+                "INSERT INTO memories_fts (memory_id, owner_entity_id, record_type, content, source_basis, tags_text) VALUES ('m_w2', 'e_w2', 'memory', 'Ký ức W2', 'direct_experience', '')"
+            )
+            raw_conn.commit()
+        finally:
+            raw_conn.close()
+        h_mw = self.db.check_world_health(conversation_id=conv_id)
+        self.assertTrue(h_mw["healthy"], h_mw)
+
+        raw_conn2 = sqlite3.connect(str(db_file))
+        try:
+            raw_conn2.execute(
+                "INSERT INTO memories_fts (memory_id, owner_entity_id, record_type, content, source_basis, tags_text) VALUES ('m_true_orphan', 'e_ghost', 'memory', 'Orphan FTS', 'direct', '')"
+            )
+            raw_conn2.commit()
+        finally:
+            raw_conn2.close()
+        h_orph = self.db.check_world_health(conversation_id=conv_id)
+        self.assertFalse(h_orph["healthy"])
 
 
 if __name__ == "__main__":

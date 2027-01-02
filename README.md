@@ -8,7 +8,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-0%20(Stdlib%20Only)-2ea44f)
 ![SQLite WAL + FTS5](https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-003B57?logo=sqlite&logoColor=white)
 ![MCP stdio](https://img.shields.io/badge/Protocol-MCP%20(JSON--RPC%202.0%20stdio)-6f42c1)
-![Tests](https://img.shields.io/badge/Tests-56%20Unit%20%26%20E2E%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-57%20Unit%20%26%20E2E%20Passing-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 ---
@@ -113,7 +113,7 @@ flowchart TD
      ```bash
      python3 -W default -m unittest discover -s tests -v
      ```
-   Confirm all **56 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
+   Confirm all **57 tests** report `OK` with zero warnings or errors. (The test suite is fully hermetic and also passes on a fresh clone prior to running `setup.py`. For an optional 1,000-turn soak & rollback benchmark, run `python tests/stress_soak.py --turns 1000`.)
 
 ### Maintenance CLI (Health Check & WAL-Safe Backup / Restore)
 
@@ -225,7 +225,7 @@ layered-simworld/
 │   └── skills/sim/                       # Antigravity /sim skill + verbatim rulebook copy
 ├── sim_engine/                           # SQLite (WAL + FTS5) core, MCP stdio server, Auto-GC
 ├── viewer/                               # Strictly read-only World Atlas HTTP server & UI
-├── tests/                                # 56 unit, E2E, soak, wiring, viewer & portability tests
+├── tests/                                # 57 unit, E2E, soak, wiring, viewer & portability tests
 ├── .github/workflows/ci.yml              # Automated CI (Linux/Windows/macOS × Python 3.10-3.13)
 └── data/
     ├── worlds/.gitkeep                   # Personal *.db files (strictly gitignored)
