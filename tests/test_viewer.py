@@ -1569,6 +1569,26 @@ class ViewerTestSuite(unittest.TestCase):
         self.assertEqual(eng_t1_ids, atlas_t1_ids)
         self.assertNotIn("m_t1_meta_locked", atlas_t1_ids)
 
+        # NFD-decomposed Vietnamese linear ontology MUST NOT false-trigger NONLINEAR_WORLD_ONTOLOGY in Viewer!
+        import unicodedata
+
+        self.db.apply_outchat_command(
+            conversation_id=conv_id,
+            command_type="set_world_ontology",
+            payload={
+                "ontology_schema": {
+                    "time_model": unicodedata.normalize("NFD", "Tuyến tính một chiều"),
+                    "space_model": unicodedata.normalize("NFD", "3 chiều chuẩn"),
+                    "causality_model": unicodedata.normalize("NFD", "Nhân quả thông thường"),
+                },
+                "replace_ontology": True,
+            },
+        )
+        st_nfd, _, raw_nfd = self._http_get(f"{base_url}/api/world/{conv_id}")
+        self.assertEqual(st_nfd, 200)
+        d_nfd = json.loads(raw_nfd.decode("utf-8"))
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in d_nfd["active_rule_alerts"]})
+
 
 if __name__ == "__main__":
     unittest.main()

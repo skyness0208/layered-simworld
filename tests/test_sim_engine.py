@@ -8061,7 +8061,208 @@ class SimEngineTestSuite(unittest.TestCase):
             world_mechanism_basis="Tử linh sư truyền linh hồn mới vào hình nhân gỗ theo cấm thuật thế giới",
             entity_updates=[{"entity_id": "v_doll", "status": "active", "state": {"is_empty_vessel": False}}],
         )
-        self.assertTrue(c_necro["revision_id"])
+        head = c_necro["revision_id"]
+        self.assertTrue(head)
+
+        # 4. Unicode NFC vs NFD normalization (iOS/macOS Vietnamese keyboards):
+        #    locations, linear ontology, domain_scope, and uncertain source_basis MUST match identically!
+        import unicodedata
+
+        c_nfd = "wave10_nfd_remote_and_t3_detached"
+        loc_nfc = unicodedata.normalize("NFC", "Quán Trà Cổ")
+        loc_nfd = unicodedata.normalize("NFD", "Quán Trà Cổ")
+        init_nfd = self.db.init_sim_session(
+            conversation_id=c_nfd,
+            world_name="Unicode & Deep Hardening World",
+            ontology_schema={
+                "time_model": unicodedata.normalize("NFD", "Tuyến tính một chiều"),
+                "space_model": unicodedata.normalize("NFD", "3 chiều chuẩn"),
+                "causality_model": unicodedata.normalize("NFD", "Nhân quả thông thường"),
+                "locked_axes": ["time_model"],
+            },
+            initial_entities=[
+                {"entity_id": "e_nfc", "name": "An", "location_ref": loc_nfc},
+                {"entity_id": "e_nfd", "name": "Bình", "location_ref": loc_nfd},
+                {"entity_id": "e_far", "name": "Chi", "location_ref": "Hầm Đá"},
+            ],
+            initial_rules=[
+                {
+                    "rule_id": "r_amend_me",
+                    "rule_key": "wind_law",
+                    "title": "Luật gió",
+                    "content": "Gió thổi nhẹ.",
+                    "scope": {"origin": "inferred_default"},
+                }
+            ],
+            initial_items=[
+                {"item_id": "i_nfd_cup", "name": "Tách trà", "location_ref": loc_nfd, "quantity": 1},
+                {"item_id": "i_far_sword", "name": "Kiếm của Chi", "owner_or_holder": "e_far", "quantity": 2},
+            ],
+        )
+        hn = init_nfd["active_head_revision_id"]
+        ctx_nfd = self.db.load_turn_context(conversation_id=c_nfd, active_entity_ids=["e_nfc"])
+        self.assertNotIn("NONLINEAR_WORLD_ONTOLOGY", {a["code"] for a in ctx_nfd["active_rule_alerts"]})
+        self.assertIn("e_nfd", {c["entity_id"] for c in ctx_nfd["colocated_entities"]})
+
+        # NFC entity picks up NFD-location item seamlessly!
+        r_pick_nfd = self.db.commit_sim_turn(
+            conversation_id=c_nfd,
+            expected_parent_revision=hn,
+            actor_entity_id="e_nfc",
+            item_updates=[{"item_id": "i_nfd_cup", "owner_or_holder": "e_nfc"}],
+        )
+        hn = r_pick_nfd["revision_id"]
+
+        # NFD uncertain Vietnamese source_basis rejected with confirmed
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=c_nfd,
+                expected_parent_revision=hn,
+                actor_entity_id="e_nfc",
+                memories=[
+                    {
+                        "owner_entity_id": "e_nfc",
+                        "content": "Tin NFD",
+                        "source_basis": unicodedata.normalize("NFD", "nghe lõm bõm qua cửa"),
+                        "epistemic_status": "confirmed",
+                    }
+                ],
+            )
+
+        # NFC permission domain_scope matches NFD Sim-chat domain seamlessly
+        r_pnfd = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_time_nfc",
+                "holder_entity_id": "e_nfc",
+                "target_scope": "ontology",
+                "domain_scope": unicodedata.normalize("NFC", "thời gian"),
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=hn,
+        )
+        r_use_nfd = self.db.commit_sim_turn(
+            conversation_id=c_nfd,
+            expected_parent_revision=r_pnfd["revision_id"],
+            actor_entity_id="e_nfc",
+            permission_id="p_time_nfc",
+            ontology_patch={"domain": unicodedata.normalize("NFD", "thời gian"), "time_model": "branching_time"},
+        )
+        hn = r_use_nfd["revision_id"]
+
+        # 5. Remote item destruction/draining/planting blocked without access_basis,
+        #    while parallel scene where remote holder acts in events succeeds!
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c_nfd,
+                expected_parent_revision=hn,
+                actor_entity_id="e_nfc",
+                item_updates=[{"item_id": "i_far_sword", "operational_state": "broken"}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c_nfd,
+                expected_parent_revision=hn,
+                actor_entity_id="e_nfc",
+                item_updates=[{"item_id": "i_far_sword", "quantity": 0}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c_nfd,
+                expected_parent_revision=hn,
+                actor_entity_id="e_nfc",
+                item_updates=[
+                    {
+                        "name": "Bùa Ẩn",
+                        "owner_or_holder": "e_far",
+                        "acquisition_basis": "crafted_or_manifested",
+                        "acquisition_reason": "thử nhét đồ từ xa",
+                    }
+                ],
+            )
+        # Parallel scene: e_far acts in events -> e_far can break own sword & craft own item!
+        r_par_ok = self.db.commit_sim_turn(
+            conversation_id=c_nfd,
+            expected_parent_revision=hn,
+            actor_entity_id="e_nfc",
+            events=[{"summary": "Chi rèn mũi tên và làm mẻ kiếm trong hầm", "location_ref": "Hầm Đá", "actor_entity_ids": ["e_far"]}],
+            item_updates=[
+                {"item_id": "i_far_sword", "operational_state": "damaged"},
+                {
+                    "name": "Mũi tên sắt",
+                    "owner_or_holder": "e_far",
+                    "acquisition_basis": "crafted_or_manifested",
+                    "acquisition_reason": "Chi tự rèn mũi tên trong hầm",
+                },
+            ],
+        )
+        hn = r_par_ok["revision_id"]
+
+        # 6. Out-chat amend_rule & upsert_rule by rule_id (omitting rule_key) work cleanly +
+        #    Sim-chat cannot resurrect pruned outchat_premise thread!
+        r_am = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="amend_rule",
+            payload={"rule_id": "r_amend_me", "content": "Gió thổi mạnh hơn."},
+            expected_parent_revision=hn,
+        )
+        r_pr = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="set_outchat_premise",
+            payload={"rule_key": "pk_by_id", "title": "Tiền đề thử", "content": "Cũ", "create_thread": True},
+            expected_parent_revision=r_am["revision_id"],
+        )
+        pr_rid = r_pr["applied"]["rules"][0]
+        pr_tid = r_pr["applied"]["threads"][0]
+        r_rev_id = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="upsert_rule",
+            payload={"rule_id": pr_rid, "status": "revoked"},
+            expected_parent_revision=r_pr["revision_id"],
+        )
+        hn = r_rev_id["revision_id"]
+        self.assertNotIn(
+            pr_tid,
+            {t["thread_id"] for t in self.db.load_turn_context(conversation_id=c_nfd)["active_threads"]},
+        )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c_nfd,
+                expected_parent_revision=hn,
+                actor_entity_id="e_nfc",
+                thread_updates=[{"thread_id": pr_tid, "status": "active", "description": "Cố bật lại"}],
+            )
+
+        # 7. Detached T3 host retains is_host_blind_spot on post-cutoff Out-chat events in load AND search!
+        r_t3s = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_nfd", "possession_mode": "T3"},
+            expected_parent_revision=hn,
+        )
+        r_t3d = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=r_t3s["revision_id"],
+        )
+        r_t3ev = self.db.apply_outchat_command(
+            conversation_id=c_nfd,
+            command_type="record_event",
+            payload={"event_id": "ev_det_t3_blind", "summary": "Lệnh ngầm sau thoát T3 zzz888"},
+            expected_parent_revision=r_t3d["revision_id"],
+        )
+        self.assertTrue(r_t3ev["revision_id"])
+        ctx_t3d = self.db.load_turn_context(conversation_id=c_nfd, active_entity_ids=["e_nfd"])
+        ev_c = next(e for e in ctx_t3d["recent_events"] if e["event_id"] == "ev_det_t3_blind")
+        self.assertTrue(ev_c.get("is_host_blind_spot"))
+        self.assertIn("e_nfd", ev_c.get("blind_spot_for_entity_ids") or [])
+        sr_t3d = self.db.search_world_records(
+            conversation_id=c_nfd, query="zzz888", record_scope="events", owner_entity_id="e_nfd"
+        )
+        self.assertEqual(len(sr_t3d["events"]), 1)
+        self.assertTrue(sr_t3d["events"][0].get("is_host_blind_spot"))
 
 
 if __name__ == "__main__":

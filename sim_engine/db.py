@@ -15,6 +15,7 @@ import math
 import os
 import re
 import sqlite3
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -50,10 +51,10 @@ _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _norm_loc(val: Any) -> str:
-    """Case- and whitespace-insensitive canonical location key (preserves display casing separately)."""
+    """Case-, whitespace-, and Unicode-NFC-normalized canonical location key."""
     if val is None:
         return ""
-    return re.sub(r"\s+", " ", str(val).strip()).casefold()
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", str(val).strip())).casefold()
 _UNCERTAIN_SOURCE_BASIS_RE = re.compile(
     r"(?:^|[\s,;:./_(-])(?:"
     r"rumor|rumour|hearsay|gossip|speculat\w*|guess\w*|hypoth\w*|inferred|deduc\w*|unverified|unconfirmed|secondhand|alleged\w*|misheard"
@@ -100,7 +101,7 @@ def _validate_sim_memory_epistemics(
     require_source: bool = True,
 ) -> None:
     """Enforce strict §10 memory provenance & epistemic consistency in Sim-chat."""
-    src_clean = source_basis.strip()
+    src_clean = unicodedata.normalize("NFC", source_basis.strip())
     if require_source and not src_clean:
         raise ValidationError(
             f"Creating a new memory in Sim-chat ({context}) requires a non-empty 'source_basis' "
@@ -1101,7 +1102,7 @@ def _normalize_operational_state(
 ) -> str:
     if raw_value is None:
         return default
-    text = str(raw_value).strip()
+    text = unicodedata.normalize("NFC", str(raw_value).strip())
     if not text:
         return default
     lower = text.lower()
@@ -1122,12 +1123,16 @@ def _normalize_operational_state(
 
 def _domains_match(rule_domain: str, domain_scope: str) -> bool:
     """Match a rule domain against a comma-separated permission domain_scope,
-    handling case-insensitivity and common Vietnamese/English domain equivalents.
+    handling case-insensitivity, Unicode NFC normalization, and Vietnamese/English equivalents.
     """
-    rd = rule_domain.strip().lower()
+    rd = unicodedata.normalize("NFC", rule_domain.strip()).lower()
     if not rd:
         return False
-    allowed = {d.strip().lower() for d in domain_scope.split(",") if d.strip()}
+    allowed = {
+        unicodedata.normalize("NFC", d.strip()).lower()
+        for d in domain_scope.split(",")
+        if d.strip()
+    }
     if not allowed or allowed & {"*", "all", "global", "tất cả", "toàn bộ"}:
         return True
     if rd in allowed:
@@ -1293,7 +1298,7 @@ def _contains_unnegated_marker(text: str, marker: str) -> bool:
 
 def _is_standard_ontology_axis_value(axis_group: str, val: str, exact_defaults: frozenset[str]) -> bool:
     """Return True if a string ontology axis value describes a standard linear/real-world model."""
-    low = val.strip().lower()
+    low = unicodedata.normalize("NFC", val.strip()).lower()
     if low in exact_defaults:
         return True
     if any(_contains_unnegated_marker(low, marker) for marker in _NONSTANDARD_AXIS_MARKERS):
@@ -1309,7 +1314,7 @@ def _collect_ontology_value_texts_and_true_flags(obj: Any) -> tuple[list[str], l
 
     def _walk(node: Any) -> None:
         if isinstance(node, str):
-            texts.append(node.lower())
+            texts.append(unicodedata.normalize("NFC", node).lower())
         elif isinstance(node, dict):
             for k, v in node.items():
                 if k in _ONTOLOGY_META_KEYS or k in ("nonlinear", "non_linear"):
@@ -2793,6 +2798,15 @@ class SimEngineDB:
                 """,
                 (world_id, rule_key),
             ).fetchone()
+            if prev_row is None and data.get("rule_id"):
+                by_id_row = conn.execute(
+                    "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
+                    (world_id, str(data["rule_id"])),
+                ).fetchone()
+                if by_id_row is not None:
+                    prev_row = by_id_row
+                    if not data.get("rule_key"):
+                        rule_key = str(by_id_row["rule_key"])
 
         if data.get("rule_kind") is not None:
             rule_kind = str(data["rule_kind"])
@@ -3415,6 +3429,7 @@ class SimEngineDB:
         else:
             acq_basis_str = None
         acq_reason_clean = str(acq_reason or "").strip()
+        access_basis_clean = _opt_str(data, "access_basis", "").strip()
 
         req_holder = data.get("owner_or_holder")
         req_holder_row = None
@@ -3496,13 +3511,56 @@ class SimEngineDB:
                 }
             create_loc_raw = _opt_str(data, "location_ref", "")
             create_holder = data.get("owner_or_holder")
-            if create_holder is not None and str(create_holder).strip() and create_loc_raw.strip():
-                ch_row = conn.execute(
+            ch_row = (
+                conn.execute(
                     "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
                     (world_id, str(create_holder).strip()),
                 ).fetchone()
-                if ch_row is not None and _norm_loc(ch_row["location_ref"]) and _norm_loc(create_loc_raw) != _norm_loc(ch_row["location_ref"]):
+                if create_holder is not None and str(create_holder).strip()
+                else None
+            )
+            if ch_row is not None and create_loc_raw.strip():
+                if _norm_loc(ch_row["location_ref"]) and _norm_loc(create_loc_raw) != _norm_loc(ch_row["location_ref"]):
                     props["_stored_at_location"] = True
+            # Remote planting guard on Sim-chat creation (§13/§15):
+            # Prevent actor at room A from spawning a new item directly into a non-acting entity's
+            # inventory in room B without `access_basis` (parallel scenes where holder acts in `events` stay allowed!).
+            if (
+                from_sim
+                and not access_basis_clean
+                and ch_row is not None
+                and actor_entity_id
+                and str(actor_entity_id).strip().lower() not in OBSERVER_HOLDER_IDS
+            ):
+                act_id_c = str(actor_entity_id).strip()
+                ch_id_c = str(create_holder).strip()
+                if ch_id_c != act_id_c and not (event_actor_ids and ch_id_c in event_actor_ids):
+                    act_row_c = conn.execute(
+                        "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
+                        (world_id, act_id_c),
+                    ).fetchone()
+                    act_loc_c_now = str(act_row_c["location_ref"] or "").strip() if act_row_c else ""
+                    act_loc_c_before = (before_entity_locs or {}).get(act_id_c, "")
+                    ch_loc_c_now = str(ch_row["location_ref"] or "").strip()
+                    ch_loc_c_before = (before_entity_locs or {}).get(ch_id_c, "")
+                    c_coloc_now = bool(act_loc_c_now and ch_loc_c_now and _norm_loc(act_loc_c_now) == _norm_loc(ch_loc_c_now))
+                    c_coloc_before = bool(act_loc_c_before and ch_loc_c_before and _norm_loc(act_loc_c_before) == _norm_loc(ch_loc_c_before))
+                    if act_loc_c_now and ch_loc_c_now and not c_coloc_now and not c_coloc_before:
+                        raise InvalidItemError(
+                            f"Cannot create new item '{name}' directly in remote entity '{ch_id_c}'s inventory "
+                            f"at '{ch_loc_c_now}' while actor '{act_id_c}' is at '{act_loc_c_now}' in Sim-chat "
+                            "without 'access_basis' explaining the remote mechanism (or having that entity act in 'events').",
+                            details={
+                                "item_id": item_id,
+                                "name": str(name),
+                                "target_holder": ch_id_c,
+                                "target_location_ref": ch_loc_c_now,
+                                "actor_entity_id": act_id_c,
+                                "actor_location_ref": act_loc_c_now,
+                                "reason": "remote_create_without_access_basis",
+                                "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                            },
+                        )
             conn.execute(
                 """
                 INSERT INTO items_and_resources (
@@ -3826,6 +3884,54 @@ class SimEngineDB:
                             "actor_entity_id": act_id,
                             "actor_location_ref": act_loc_now,
                             "reason": "remote_relocation_without_access_basis",
+                            "rulebook_ref": "luat_nen_goc.txt#L349-L375",
+                        },
+                    )
+
+            # 3) Remote physical alteration (breaking, depleting, draining quantity, mutating properties)
+            #    of an item located in a different room without access_basis or a colocated actor in events!
+            state_changed_rem = "operational_state" in data and op_state != cur["operational_state"]
+            qty_changed_rem = "quantity" in data and abs(new_qty - float(cur["quantity"])) > 1e-9
+            props_changed_rem = (
+                data.get("properties") is not None or data.get("properties_json") is not None
+            )
+            if (
+                (state_changed_rem or qty_changed_rem or props_changed_rem)
+                and actor_distinct_known
+                and not actor_coloc_before
+                and not actor_coloc_now
+                and not old_holder_acted_colocated
+            ):
+                any_coloc_ev_actor = False
+                if event_actor_ids:
+                    il_now_n = _norm_loc(item_loc_now)
+                    il_bef_n = _norm_loc(item_loc_before)
+                    ev_a_list = sorted(a for a in event_actor_ids if a.lower() not in OBSERVER_HOLDER_IDS)
+                    if ev_a_list:
+                        ph_ev = ",".join("?" for _ in ev_a_list)
+                        ev_a_rows = conn.execute(
+                            f"SELECT entity_id, location_ref FROM entities WHERE world_id = ? AND entity_id IN ({ph_ev})",
+                            (world_id, *ev_a_list),
+                        ).fetchall()
+                        for ear in ev_a_rows:
+                            ea_id = str(ear["entity_id"])
+                            ea_now = _norm_loc(ear["location_ref"])
+                            ea_bef = _norm_loc((before_entity_locs or {}).get(ea_id, ""))
+                            if (il_now_n and ea_now == il_now_n) or (il_bef_n and ea_bef == il_bef_n):
+                                any_coloc_ev_actor = True
+                                break
+                if not any_coloc_ev_actor:
+                    raise InvalidItemError(
+                        f"Cannot modify state/quantity/properties of remote item '{item_id}' ({cur['name']}) at "
+                        f"'{item_loc_now}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat without "
+                        "'access_basis' explaining the remote mechanism (or having a colocated entity act in 'events').",
+                        details={
+                            "item_id": item_id,
+                            "name": cur["name"],
+                            "item_location_ref": item_loc_now,
+                            "actor_entity_id": act_id,
+                            "actor_location_ref": act_loc_now,
+                            "reason": "remote_modify_without_access_basis",
                             "rulebook_ref": "luat_nen_goc.txt#L349-L375",
                         },
                     )
@@ -6421,10 +6527,18 @@ class SimEngineDB:
                                 th.get("title") is not None
                                 and str(th["title"]).strip() != str(existing_th["title"]).strip()
                             )
-                            if th_status == "pruned" or title_tampered:
+                            is_resurrecting = (
+                                str(existing_th["status"] or "").lower() in ("pruned", "resolved")
+                                and th_status == "active"
+                            )
+                            if th_status == "pruned" or title_tampered or is_resurrecting:
                                 basis = _opt_str(th, "premise_override_basis", "").strip()
                                 if not basis:
-                                    action_lbl = "prune" if th_status == "pruned" else "rename/alter the title of"
+                                    action_lbl = (
+                                        "prune"
+                                        if th_status == "pruned"
+                                        else ("reactivate" if is_resurrecting else "rename/alter the title of")
+                                    )
                                     raise PermissionDeniedError(
                                         f"Sim-chat cannot casually {action_lbl} Out-chat premise thread '{th_id}'; "
                                         "only progress notes (description/related_entity_ids/due_trigger) or "
@@ -10222,17 +10336,33 @@ class SimEngineDB:
                 else None
             )
             recent_events: list[dict[str, Any]] = []
+            scene_t3_cutoffs = {
+                eid: t3_cutoff_by_entity[eid]
+                for eid in selected_entity_ids
+                if eid in t3_cutoff_by_entity
+            }
             for r in reversed(event_rows):
                 rd = dict(r)
                 ev_obj = self._format_event(rd)
                 if ev_obj.get("cause_source") == "outchat":
                     ev_seq = rd.get("revision_seq_no")
+                    blind_t3_eids = (
+                        sorted(eid for eid, c_seq in scene_t3_cutoffs.items() if int(ev_seq) > c_seq)
+                        if ev_seq is not None
+                        else []
+                    )
                     if (
-                        active_host_cutoff is not None
-                        and ev_seq is not None
-                        and int(ev_seq) > active_host_cutoff
-                    ) or active_t1_host_id is not None:
+                        (
+                            active_host_cutoff is not None
+                            and ev_seq is not None
+                            and int(ev_seq) > active_host_cutoff
+                        )
+                        or bool(blind_t3_eids)
+                        or active_t1_host_id is not None
+                    ):
                         ev_obj["is_host_blind_spot"] = True
+                        if blind_t3_eids:
+                            ev_obj["blind_spot_for_entity_ids"] = blind_t3_eids
                 recent_events.append(ev_obj)
 
             # Build compact, strictly neutral scene continuity hints (respecting event visibility!)
@@ -10824,6 +10954,7 @@ class SimEngineDB:
                     limit=lim,
                     floor_seq=floor_seq,
                     active_host_cutoff=active_host_cutoff,
+                    t3_cutoff_by_entity=t3_cutoff_by_entity,
                     active_t1_host_id=active_t1_host_id,
                     viewer_entity_ids=viewer_set,
                 )
@@ -10959,6 +11090,7 @@ class SimEngineDB:
         limit: int,
         floor_seq: int = 0,
         active_host_cutoff: int | None = None,
+        t3_cutoff_by_entity: dict[str, int] | None = None,
         active_t1_host_id: str | None = None,
         viewer_entity_id: str | None = None,
         viewer_entity_ids: set[str] | None = None,
@@ -10989,6 +11121,12 @@ class SimEngineDB:
         vis_set = viewer_entity_ids
         if vis_set is None and viewer_entity_id:
             vis_set = {viewer_entity_id}
+        t3_map = t3_cutoff_by_entity or {}
+        scoped_t3_cutoffs = (
+            {eid: t3_map[eid] for eid in vis_set if eid in t3_map}
+            if vis_set is not None
+            else dict(t3_map)
+        )
         out: list[dict[str, Any]] = []
         for r in rows:
             rd = dict(r)
@@ -10997,12 +11135,23 @@ class SimEngineDB:
             ev_obj = self._format_event(rd)
             if ev_obj.get("cause_source") == "outchat":
                 ev_seq = rd.get("revision_seq_no")
+                blind_t3_eids = (
+                    sorted(eid for eid, c_seq in scoped_t3_cutoffs.items() if int(ev_seq) > c_seq)
+                    if ev_seq is not None
+                    else []
+                )
                 if (
-                    active_host_cutoff is not None
-                    and ev_seq is not None
-                    and int(ev_seq) > active_host_cutoff
-                ) or active_t1_host_id is not None:
+                    (
+                        active_host_cutoff is not None
+                        and ev_seq is not None
+                        and int(ev_seq) > active_host_cutoff
+                    )
+                    or bool(blind_t3_eids)
+                    or active_t1_host_id is not None
+                ):
                     ev_obj["is_host_blind_spot"] = True
+                    if blind_t3_eids:
+                        ev_obj["blind_spot_for_entity_ids"] = blind_t3_eids
             out.append(ev_obj)
             if len(out) >= limit:
                 break

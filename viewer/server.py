@@ -23,6 +23,7 @@ import re
 import sqlite3
 import sys
 import threading
+import unicodedata
 import urllib.parse
 import webbrowser
 from datetime import datetime, timezone
@@ -474,7 +475,7 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
     }
 
     def _is_std_axis(axis_group: str, raw_val: str, exact_set: set[str]) -> bool:
-        low = raw_val.strip().lower()
+        low = unicodedata.normalize("NFC", raw_val.strip()).lower()
         if low in exact_set:
             return True
         if any(_contains_unnegated_marker(low, m) for m in nonstandard_axis_markers):
@@ -510,7 +511,7 @@ def _detect_nonstandard_ontology(ontology: Any) -> list[str]:
 
     def _walk(node: Any) -> None:
         if isinstance(node, str):
-            val_texts.append(node.lower())
+            val_texts.append(unicodedata.normalize("NFC", node).lower())
         elif isinstance(node, dict):
             for k, v in node.items():
                 if k in skip_keys:
