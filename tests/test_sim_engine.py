@@ -9666,6 +9666,201 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertTrue(r_tc_ok["revision_id"])
 
+    def test_39_audit_v11_phantom_event_actors_combo_fallback_scope_and_guardrail0_spoof(self) -> None:
+        """Verify Audit V11 fixes:
+        1) Reject non-existent phantom entity IDs in events[].actor_entity_ids (item & T4 vessel bypasses),
+           while allowing entities created in entity_updates in the same turn.
+        2) Prevent combo-turn false-blocks when top-level narrow permission_id accompanies open
+           inferred_default rules/ontology + world_mechanism_basis (including mixed locked+open ontology),
+           while strictly blocking locked edits, missing world_mechanism_basis, and invalid/revoked perms.
+        3) Block composite 'all_weather' / 'tất cả thời tiết' from matching broad entity-reality perms
+           while keeping standalone 'all' / 'tất cả' / '*, weather' working.
+        4) Block spoofed 'observer' in Guardrail 0 while mode='possessing' a dead host from animating
+           a collapsed 'inanimate' T4 vessel, while preserving genuine Observer mode interaction.
+        """
+        c1 = "conv_v11_fixes"
+        init = self.db.init_sim_session(
+            conversation_id=c1,
+            world_name="V11 Hardening World",
+            ontology_schema={
+                "time_model": "Tuyến tính",
+                "space_model": "3D chuẩn",
+                "causality_model": "Nhân quả tự nhiên",
+                "locked_axes": ["time_model"],
+                "inferred_defaults": ["space_model", "causality_model"],
+            },
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "hall"},
+                {"entity_id": "e_b", "name": "Bình", "location_ref": "garden"},
+                {"entity_id": "e_del", "name": "Người Xóa", "location_ref": "hall"},
+                {"entity_id": "e_dead_host", "name": "Vật Chủ Chết", "location_ref": "hall"},
+                {"entity_id": "e_vessel", "name": "Vỏ Rỗng T4", "location_ref": "hall", "state": {"is_empty_vessel": True}},
+            ],
+            initial_items=[
+                {"item_id": "i_b_sw", "name": "Kiếm Bình", "owner_or_holder": "e_b", "quantity": 2},
+            ],
+            initial_rules=[
+                {"rule_id": "r_lock_magic", "rule_key": "magic_law", "rule_kind": "world_law", "title": "Luật Phép", "content": "Sơ cấp", "scope": {"origin": "locked_outchat", "domain": "magic"}},
+                {"rule_id": "r_open_grav", "rule_key": "grav_law", "rule_kind": "world_law", "title": "Trọng lực", "content": "1G", "scope": {"origin": "inferred_default", "domain": "gravity"}},
+            ],
+        )
+        # Collapse T4 empty vessel and Out-chat delete e_del
+        self.db.apply_outchat_command(conversation_id=c1, command_type="start_possession", payload={"host_entity_id": "e_vessel", "possession_mode": "T4"})
+        self.db.apply_outchat_command(conversation_id=c1, command_type="detach_possession", payload={"return_mode": "observer"})
+        self.db.apply_outchat_command(conversation_id=c1, command_type="delete_entity", payload={"entity_id": "e_del"})
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+
+        # 1. Phantom entity IDs in events[].actor_entity_ids MUST be rejected (items & T4 vessel)!
+        with self.assertRaises(NotFoundError) as ctx_p1:
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h, actor_entity_id=None,
+                events=[{"summary": "Bóng ma lột kiếm", "actor_entity_ids": ["e_phantom_999"]}],
+                item_updates=[{"item_id": "i_b_sw", "owner_or_holder": None}],
+            )
+        self.assertIn("rulebook_ref", ctx_p1.exception.details)
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h, actor_entity_id=None,
+                events=[{"summary": "Bóng ma dùng kiếm", "actor_entity_ids": ["e_phantom_999"]}],
+                item_usages=[{"item_id": "i_b_sw", "consume_quantity": 1}],
+            )
+        with self.assertRaises(NotFoundError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h, actor_entity_id=None,
+                events=[{"summary": "Vỏ rỗng cùng bóng ma", "actor_entity_ids": ["e_vessel", "e_phantom_999"]}],
+            )
+        # Anti-false-block: newly created entity in entity_updates CAN act in events[].actor_entity_ids same turn!
+        r_new_ev = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h, actor_entity_id=None,
+            entity_updates=[{"entity_id": "e_newcomer", "name": "Người Mới", "location_ref": "hall"}],
+            events=[{"summary": "Người mới bước vào sảnh", "actor_entity_ids": ["e_newcomer"]}],
+        )
+        h = r_new_ev["revision_id"]
+
+        # 2. Combo-turn narrow permission_id + open inferred_default rule/ontology + world_mechanism_basis!
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_magic", "holder_entity_id": "e_a", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "magic"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_time", "holder_entity_id": "e_a", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "time"},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_revoked", "holder_entity_id": "e_a", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "magic"},
+        )
+        self.db.apply_outchat_command(conversation_id=c1, command_type="revoke_permission", payload={"permission_id": "p_revoked"})
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+
+        # 2a. Combo: top-level p_magic + locked magic rule + open grav rule + open space_model + world_mechanism_basis -> PASS!
+        r_combo = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="e_a", permission_id="p_magic",
+            world_mechanism_basis="Cường giả vận linh lực bẻ cong trọng lực và không gian cục bộ",
+            ontology_patch={"space_model": "Không gian gấp khúc cục bộ"},
+            rule_updates=[
+                {"rule_id": "r_lock_magic", "content": "Trung cấp"},
+                {"rule_id": "r_open_grav", "content": "0.5G trong kết giới"},
+            ],
+        )
+        h = r_combo["revision_id"]
+        ont_after_combo = self.db.load_turn_context(conversation_id=c1)["world"]["ontology_schema"]
+        self.assertEqual(ont_after_combo.get("space_model"), "Không gian gấp khúc cục bộ")
+        self.assertIn("space_model", ont_after_combo.get("inferred_defaults", []))
+        self.assertIn("time_model", ont_after_combo.get("locked_axes", []))
+
+        # 2b. Mixed ontology_patch: locked time_model (covered by p_time) + open space_model (+ world_mechanism_basis) -> PASS!
+        r_mixed_ont = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="e_a", permission_id="p_time",
+            world_mechanism_basis="Mở rộng không gian không khóa song song với sửa trục thời gian",
+            ontology_patch={"time_model": "Thời gian phân nhánh", "space_model": "Không gian đa tầng"},
+        )
+        h = r_mixed_ont["revision_id"]
+        ont_after_mix = self.db.load_turn_context(conversation_id=c1)["world"]["ontology_schema"]
+        self.assertEqual(ont_after_mix.get("time_model"), "Thời gian phân nhánh")
+        self.assertEqual(ont_after_mix.get("space_model"), "Không gian đa tầng")
+        self.assertIn("time_model", ont_after_mix.get("locked_axes", []))
+        self.assertIn("space_model", ont_after_mix.get("inferred_defaults", []))
+
+        # 2c. Symmetric counter-attacks MUST STILL BLOCK:
+        # - p_magic + locked time_model + world_mechanism_basis -> BLOCKED!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_a", permission_id="p_magic",
+                world_mechanism_basis="Thử vượt quyền sửa trục khóa",
+                ontology_patch={"time_model": "Đảo ngược trái phép"},
+            )
+        # - p_magic + open space_model WITHOUT world_mechanism_basis -> BLOCKED!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_a", permission_id="p_magic",
+                ontology_patch={"space_model": "Sửa không căn cứ"},
+            )
+        # - Revoked top-level permission + open rule + world_mechanism_basis -> BLOCKED!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_a", permission_id="p_revoked",
+                world_mechanism_basis="Có căn cứ nhưng truyền quyền đã thu hồi",
+                rule_updates=[{"rule_id": "r_open_grav", "content": "0.1G"}],
+            )
+
+        # 3. Composite 'all_weather' & 'tất cả thời tiết' MUST NOT revive deleted entity; standalone 'all' / '*, weather' still works!
+        for pid_bad, dscope_bad in [("p_all_wx", "all_weather"), ("p_vi_wx", "tất cả thời tiết")]:
+            self.db.apply_outchat_command(
+                conversation_id=c1, command_type="grant_permission",
+                payload={"permission_id": pid_bad, "holder_entity_id": "e_a", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": dscope_bad},
+            )
+            h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=c1, expected_parent_revision=h,
+                    actor_entity_id="e_a", permission_id=pid_bad,
+                    entity_updates=[{"entity_id": "e_del", "status": "active"}],
+                )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_comma_all", "holder_entity_id": "e_a", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "weather, all"},
+        )
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        r_rev_ok = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="e_a", permission_id="p_comma_all",
+            entity_updates=[{"entity_id": "e_del", "status": "active"}],
+        )
+        self.assertTrue(r_rev_ok["revision_id"])
+
+        # 4. Guardrail 0 observer spoof while possessing a DEAD host MUST NOT bypass inanimate T4 vessel block!
+        self.db.apply_outchat_command(conversation_id=c1, command_type="start_possession", payload={"host_entity_id": "e_dead_host", "possession_mode": "T1"})
+        self.db.apply_outchat_command(conversation_id=c1, command_type="edit_entity", payload={"entity_id": "e_dead_host", "status": "dead"})
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="observer",
+                events=[{"summary": "Giả observer điều khiển vỏ rỗng", "actor_entity_ids": ["e_vessel"]}],
+            )
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h,
+                actor_entity_id="e_dead_host",
+                events=[{"summary": "Nhét observer vào event vỏ rỗng", "actor_entity_ids": ["observer", "e_vessel"]}],
+            )
+        # Back in genuine Observer mode -> moving inanimate T4 vessel still succeeds cleanly!
+        self.db.apply_outchat_command(conversation_id=c1, command_type="detach_possession", payload={"return_mode": "observer"})
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        r_obs_v = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h,
+            actor_entity_id="observer",
+            events=[{"summary": "Quan sát viên dịch chuyển vỏ rỗng sang sân", "actor_entity_ids": ["observer", "e_vessel"]}],
+            entity_updates=[{"entity_id": "e_vessel", "location_ref": "garden"}],
+        )
+        self.assertTrue(r_obs_v["revision_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

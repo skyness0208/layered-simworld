@@ -6978,29 +6978,42 @@ class SimEngineDB:
                 # - Collapsed empty vessel (status='inanimate' after T4 detach) cannot initiate autonomous
                 #   actions in Sim-chat per §7.3B, while an active living actor OR Observer ('observer'/'__observer__')
                 #   interacting with/moving the empty vessel is allowed.
+                # - While physically possessing a host (mode='possessing'), spoofed 'observer' labels in
+                #   Guardrail 0 anchor to the host and cannot bypass inanimate empty-vessel protections.
+                is_possessing_now = (
+                    session["mode"] == "possessing" and bool(session.get("host_entity_id"))
+                )
+                creating_entity_ids_now = {
+                    str(ent.get("entity_id")).strip()
+                    for ent in entity_list
+                    if isinstance(ent, dict) and ent.get("entity_id") and str(ent.get("entity_id")).strip()
+                }
                 actor_is_active_controller = False
-                if actor_entity_id:
-                    actor_id_norm = str(actor_entity_id).strip().lower()
+                guard_actor_id = actor_entity_id
+                if (
+                    is_possessing_now
+                    and guard_actor_id
+                    and str(guard_actor_id).strip().lower() in OBSERVER_HOLDER_IDS
+                ):
+                    guard_actor_id = str(session["host_entity_id"])
+                if guard_actor_id:
+                    actor_id_norm = str(guard_actor_id).strip().lower()
                     if actor_id_norm in OBSERVER_HOLDER_IDS:
                         actor_is_active_controller = True
                     else:
                         act_row = conn.execute(
                             "SELECT status, state_json FROM entities WHERE world_id = ? AND entity_id = ?",
-                            (world_id, str(actor_entity_id)),
+                            (world_id, str(guard_actor_id)),
                         ).fetchone()
                         if act_row is None:
-                            creating_actor_now = any(
-                                isinstance(ent, dict)
-                                and str(ent.get("entity_id") or "") == str(actor_entity_id)
-                                for ent in entity_list
-                            )
+                            creating_actor_now = str(guard_actor_id).strip() in creating_entity_ids_now
                             if not creating_actor_now:
                                 raise NotFoundError(
-                                    f"actor_entity_id '{actor_entity_id}' does not exist in active world. "
+                                    f"actor_entity_id '{guard_actor_id}' does not exist in active world. "
                                     "Pass an existing entity_id, create it in entity_updates in the same turn, "
                                     "or omit actor_entity_id / use 'observer' when in Observer mode.",
                                     details={
-                                        "actor_entity_id": actor_entity_id,
+                                        "actor_entity_id": guard_actor_id,
                                         "rulebook_ref": "luat_nen_goc.txt#L297-L346,L349-L375",
                                     },
                                 )
@@ -7009,21 +7022,21 @@ class SimEngineDB:
                             "pruned_by_rollback",
                         ):
                             raise NotFoundError(
-                                f"Entity '{actor_entity_id}' has system status '{act_row['status']}' "
+                                f"Entity '{guard_actor_id}' has system status '{act_row['status']}' "
                                 "and cannot act as actor_entity_id in Sim-chat.",
                                 details={
-                                    "actor_entity_id": actor_entity_id,
+                                    "actor_entity_id": guard_actor_id,
                                     "status": act_row["status"],
                                     "rulebook_ref": "luat_nen_goc.txt#L46-L58,L575-L595",
                                 },
                             )
                         if act_row is not None and act_row["status"] == "inanimate":
                             raise PermissionDeniedError(
-                                f"Entity '{actor_entity_id}' is currently 'inanimate' (collapsed empty vessel "
+                                f"Entity '{guard_actor_id}' is currently 'inanimate' (collapsed empty vessel "
                                 "after T4 detach) and cannot initiate autonomous actions in Sim-chat per §7.3B. "
                                 "Re-possess it via Out-chat or have an active actor animate/control it first.",
                                 details={
-                                    "actor_entity_id": actor_entity_id,
+                                    "actor_entity_id": guard_actor_id,
                                     "status": "inanimate",
                                     "rulebook_ref": "luat_nen_goc.txt#L209-L212",
                                 },
@@ -7037,21 +7050,22 @@ class SimEngineDB:
                             actor_is_active_controller = True
 
                 # Validate events[].actor_entity_ids:
-                # 1) Reject deleted / pruned_by_rollback entities in ANY Sim-chat event.
-                # 2) Reject events whose sole listed actors are collapsed 'inanimate' empty vessels
-                #    when no active controller (living actor or Observer) leads the turn (§7.3B).
+                # 1) Reject non-existent phantom entity IDs (unless created in entity_updates this turn).
+                # 2) Reject deleted / pruned_by_rollback entities in ANY Sim-chat event.
+                # 3) Reject events whose sole listed actors are collapsed 'inanimate' empty vessels
+                #    when no active controller (living actor or real Observer) leads the turn (§7.3B).
                 if event_list:
                     for ev in event_list:
                         ev_actors = ev.get("actor_entity_ids")
                         if isinstance(ev_actors, list) and ev_actors:
-                            has_observer_actor = any(
+                            has_observer_actor = (not is_possessing_now) and any(
                                 aid and str(aid).strip().lower() in OBSERVER_HOLDER_IDS
                                 for aid in ev_actors
                             )
                             non_obs_ids = [
-                                str(aid)
+                                str(aid).strip()
                                 for aid in ev_actors
-                                if aid and str(aid).strip().lower() not in OBSERVER_HOLDER_IDS
+                                if aid and str(aid).strip() and str(aid).strip().lower() not in OBSERVER_HOLDER_IDS
                             ]
                             if not non_obs_ids:
                                 continue
@@ -7062,6 +7076,17 @@ class SimEngineDB:
                             ).fetchall()
                             st_map = {str(r["entity_id"]): str(r["status"]) for r in st_rows}
                             for aid in non_obs_ids:
+                                if aid not in st_map and aid not in creating_entity_ids_now:
+                                    raise NotFoundError(
+                                        f"Event '{ev.get('summary', '')}' lists non-existent entity '{aid}' in "
+                                        "actor_entity_ids. Pass an existing entity_id, create it in entity_updates "
+                                        "in the same turn, or omit it / use 'observer' when in Observer mode.",
+                                        details={
+                                            "actor_entity_id": aid,
+                                            "event_summary": str(ev.get("summary") or ""),
+                                            "rulebook_ref": "luat_nen_goc.txt#L297-L346,L349-L375",
+                                        },
+                                    )
                                 if st_map.get(aid) in ("deleted", "pruned_by_rollback"):
                                     raise NotFoundError(
                                         f"Event '{ev.get('summary', '')}' lists entity '{aid}' with system status "
@@ -7104,34 +7129,36 @@ class SimEngineDB:
 
                 # Guardrail 2: Strict permission check for locked Out-chat rules/ontology in Sim-chat;
                 # AI-inferred minimal defaults (`inferred_defaults` / `origin='inferred_default'`) may
-                # evolve naturally via established in-world mechanisms (`world_mechanism_basis`, §11-§12).
+                # evolve naturally via established in-world mechanisms (`world_mechanism_basis`, §11-§12)
+                # even when a narrow top-level `permission_id` is passed for another locked edit in the same turn.
                 validated_rule_perms: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
                 turn_mech_basis = str(world_mechanism_basis or "").strip()
                 for ru in rule_list:
-                    ru_perm_id = ru.get("permission_id") or permission_id
+                    explicit_ru_perm_id = ru.get("permission_id")
+                    ru_perm_id = explicit_ru_perm_id or permission_id
                     ru_mech_basis = _opt_str(ru, "world_mechanism_basis", "").strip() or turn_mech_basis
+                    existing_r = self._lookup_existing_target_rule(
+                        conn, world_id=world_id, rule_update=ru
+                    )
+                    ex_scope = (
+                        _loads(existing_r.get("scope_json"), {})
+                        if existing_r is not None
+                        else {}
+                    )
+                    req_prio = (
+                        _opt_int(ru, "priority_tier", 50, context="rule_updates")
+                        if ru.get("priority_tier") is not None
+                        else 50
+                    )
+                    is_open_inferred_rule = (
+                        existing_r is not None
+                        and existing_r.get("rule_kind") != "outchat_premise"
+                        and isinstance(ex_scope, dict)
+                        and ex_scope.get("origin") == "inferred_default"
+                        and ru.get("rule_kind") != "outchat_premise"
+                        and req_prio > 10
+                    )
                     if not ru_perm_id:
-                        existing_r = self._lookup_existing_target_rule(
-                            conn, world_id=world_id, rule_update=ru
-                        )
-                        ex_scope = (
-                            _loads(existing_r.get("scope_json"), {})
-                            if existing_r is not None
-                            else {}
-                        )
-                        req_prio = (
-                            _opt_int(ru, "priority_tier", 50, context="rule_updates")
-                            if ru.get("priority_tier") is not None
-                            else 50
-                        )
-                        is_open_inferred_rule = (
-                            existing_r is not None
-                            and existing_r.get("rule_kind") != "outchat_premise"
-                            and isinstance(ex_scope, dict)
-                            and ex_scope.get("origin") == "inferred_default"
-                            and ru.get("rule_kind") != "outchat_premise"
-                            and req_prio > 10
-                        )
                         if is_open_inferred_rule:
                             if not ru_mech_basis:
                                 raise PermissionDeniedError(
@@ -7149,17 +7176,34 @@ class SimEngineDB:
                             ru_copy["world_mechanism_basis"] = ru_mech_basis
                             validated_rule_perms.append((ru_copy, None))
                             continue
-                    perm = self._validate_sim_rule_permission(
-                        conn,
-                        world_id=world_id,
-                        rule_update=ru,
-                        turn_permission_id=permission_id,
-                        turn_actor_entity_id=actor_entity_id,
-                    )
-                    validated_rule_perms.append((ru, perm))
+                    try:
+                        perm = self._validate_sim_rule_permission(
+                            conn,
+                            world_id=world_id,
+                            rule_update=ru,
+                            turn_permission_id=permission_id,
+                            turn_actor_entity_id=actor_entity_id,
+                        )
+                        validated_rule_perms.append((ru, perm))
+                    except PermissionDeniedError as ru_exc:
+                        # Combo-turn anti-false-block (§9/§11): if a valid active narrow top-level
+                        # permission simply does not cover an open inferred_default rule AND the caller
+                        # provided `world_mechanism_basis`, fall back cleanly to the mechanism path.
+                        if (
+                            not explicit_ru_perm_id
+                            and is_open_inferred_rule
+                            and ru_mech_basis
+                            and "does not cover" in str(ru_exc).lower()
+                        ):
+                            ru_copy = dict(ru)
+                            ru_copy["world_mechanism_basis"] = ru_mech_basis
+                            validated_rule_perms.append((ru_copy, None))
+                        else:
+                            raise
 
                 clean_ont_patch: dict[str, Any] | None = None
                 ont_used_mechanism = False
+                ont_open_mech_keys: set[str] = set()
                 ont_mech_basis_used = ""
                 ont_can_unlock = False
                 if ontology_patch:
@@ -7167,7 +7211,8 @@ class SimEngineDB:
                         {k: v for k, v in ontology_patch.items() if k not in _ONTOLOGY_CONTROL_KEYS},
                         context="ontology_patch",
                     )
-                    ont_perm_id = ontology_patch.get("permission_id") or permission_id
+                    explicit_ont_perm_id = ontology_patch.get("permission_id")
+                    ont_perm_id = explicit_ont_perm_id or permission_id
                     ont_mech_basis = (
                         _opt_str(ontology_patch, "world_mechanism_basis", "").strip()
                         or turn_mech_basis
@@ -7204,13 +7249,8 @@ class SimEngineDB:
                         effective_ont_patch[pk] = pv
                     if not effective_ont_patch:
                         clean_ont_patch = None
-                    elif not ont_perm_id:
+                    else:
                         clean_ont_patch = effective_ont_patch
-                        if any(k in ("locked_axes", "inferred_defaults") for k in clean_ont_patch):
-                            raise PermissionDeniedError(
-                                "Sim-chat cannot modify 'locked_axes' or 'inferred_defaults' without "
-                                "an active 'sim_reality_edit_granted' permission."
-                            )
                         axis_auth = _get_ontology_axis_authority(cur_ont_check)
                         core_axes = (
                             "time_model",
@@ -7253,47 +7293,106 @@ class SimEngineDB:
                                 for ax in mapped_axes
                             ):
                                 locked_hits.append(k)
-                        if locked_hits:
-                            raise PermissionDeniedError(
-                                f"Ontology axis(es) {locked_hits} are explicitly locked by Out-chat and "
-                                "cannot be modified by natural Sim-chat powers without an active "
-                                "Out-chat-granted 'sim_reality_edit_granted' permission.",
-                                details={"locked_axes": locked_hits},
-                            )
-                        if not ont_mech_basis:
-                            raise PermissionDeniedError(
-                                "Modifying inferred-default ontology axis(es) in Sim-chat requires "
-                                "'world_mechanism_basis' explaining the established in-world mechanism "
-                                "(§11-§12), or an active 'sim_reality_edit_granted' permission_id. "
-                                "Self-check: infer from the character's actual capabilities, realm/tier, "
-                                "and world laws whether they can genuinely alter these open axes "
-                                "(do NOT indulge the user).",
-                                details={
-                                    "ontology_keys": sorted(clean_ont_patch.keys()),
-                                    "rulebook_ref": "luat_nen_goc.txt#L297-L346",
-                                },
-                            )
-                        ont_used_mechanism = True
-                        ont_mech_basis_used = ont_mech_basis
-                    else:
-                        clean_ont_patch = effective_ont_patch
-                        perm_ont_payload = {
-                            **{
+                        lock_meta_hits = [
+                            k for k in clean_ont_patch if k in ("locked_axes", "inferred_defaults")
+                        ]
+                        perm_required_ont_keys = set(lock_meta_hits) | set(locked_hits)
+                        open_inferred_ont_keys = {
+                            k for k in clean_ont_patch if k not in perm_required_ont_keys
+                        }
+
+                        if not ont_perm_id:
+                            if lock_meta_hits:
+                                raise PermissionDeniedError(
+                                    "Sim-chat cannot modify 'locked_axes' or 'inferred_defaults' without "
+                                    "an active 'sim_reality_edit_granted' permission."
+                                )
+                            if locked_hits:
+                                raise PermissionDeniedError(
+                                    f"Ontology axis(es) {locked_hits} are explicitly locked by Out-chat and "
+                                    "cannot be modified by natural Sim-chat powers without an active "
+                                    "Out-chat-granted 'sim_reality_edit_granted' permission.",
+                                    details={"locked_axes": locked_hits},
+                                )
+                            if not ont_mech_basis:
+                                raise PermissionDeniedError(
+                                    "Modifying inferred-default ontology axis(es) in Sim-chat requires "
+                                    "'world_mechanism_basis' explaining the established in-world mechanism "
+                                    "(§11-§12), or an active 'sim_reality_edit_granted' permission_id. "
+                                    "Self-check: infer from the character's actual capabilities, realm/tier, "
+                                    "and world laws whether they can genuinely alter these open axes "
+                                    "(do NOT indulge the user).",
+                                    details={
+                                        "ontology_keys": sorted(clean_ont_patch.keys()),
+                                        "rulebook_ref": "luat_nen_goc.txt#L297-L346",
+                                    },
+                                )
+                            ont_used_mechanism = True
+                            ont_open_mech_keys = set(open_inferred_ont_keys)
+                            ont_mech_basis_used = ont_mech_basis
+                        else:
+                            ont_ctrl_subset = {
                                 ck: ontology_patch[ck]
                                 for ck in _ONTOLOGY_CONTROL_KEYS
                                 if ck in ontology_patch
-                            },
-                            **effective_ont_patch,
-                        }
-                        ont_perm = self._validate_sim_rule_permission(
-                            conn,
-                            world_id=world_id,
-                            rule_update=perm_ont_payload,
-                            turn_permission_id=permission_id,
-                            turn_actor_entity_id=actor_entity_id,
-                            for_ontology=True,
-                        )
-                        ont_can_unlock = bool(ont_perm.get("can_unlock_outchat_locks", False))
+                            }
+                            perm_ont_payload = {
+                                **ont_ctrl_subset,
+                                **effective_ont_patch,
+                            }
+                            try:
+                                ont_perm = self._validate_sim_rule_permission(
+                                    conn,
+                                    world_id=world_id,
+                                    rule_update=perm_ont_payload,
+                                    turn_permission_id=permission_id,
+                                    turn_actor_entity_id=actor_entity_id,
+                                    for_ontology=True,
+                                )
+                                ont_can_unlock = bool(ont_perm.get("can_unlock_outchat_locks", False))
+                            except PermissionDeniedError as ont_exc:
+                                # Combo-turn anti-false-block (§9/§11): when a valid narrow permission
+                                # does not cover open inferred_default axis(es) alongside world_mechanism_basis:
+                                # - If ALL edited keys are open inferred_default (and permission_id came from top-level),
+                                #   authorize them cleanly via world_mechanism_basis.
+                                # - If the patch mixes locked + open axes, require the permission to cover ALL
+                                #   locked/meta keys strictly, and authorize only the open inferred_default keys
+                                #   via world_mechanism_basis.
+                                if (
+                                    "does not cover" in str(ont_exc).lower()
+                                    and open_inferred_ont_keys
+                                    and ont_mech_basis
+                                ):
+                                    if not perm_required_ont_keys:
+                                        if explicit_ont_perm_id:
+                                            raise
+                                        ont_used_mechanism = True
+                                        ont_open_mech_keys = set(open_inferred_ont_keys)
+                                        ont_mech_basis_used = ont_mech_basis
+                                    else:
+                                        locked_only_payload = {
+                                            **ont_ctrl_subset,
+                                            **{
+                                                k: effective_ont_patch[k]
+                                                for k in perm_required_ont_keys
+                                            },
+                                        }
+                                        ont_perm = self._validate_sim_rule_permission(
+                                            conn,
+                                            world_id=world_id,
+                                            rule_update=locked_only_payload,
+                                            turn_permission_id=permission_id,
+                                            turn_actor_entity_id=actor_entity_id,
+                                            for_ontology=True,
+                                        )
+                                        ont_can_unlock = bool(
+                                            ont_perm.get("can_unlock_outchat_locks", False)
+                                        )
+                                        ont_used_mechanism = True
+                                        ont_open_mech_keys = set(open_inferred_ont_keys)
+                                        ont_mech_basis_used = ont_mech_basis
+                                else:
+                                    raise
 
                 # Guardrail 2b: Protect outchat_premise threads from creation in Sim-chat;
                 # pruning/overriding an outchat_premise thread requires active sim_reality_edit_granted
@@ -7431,11 +7530,12 @@ class SimEngineDB:
                         "", "*", "all", "global", "world", "reality", "omnipotent", "any",
                         "tất cả", "mọi thứ", "toàn năng", "thực tại",
                     }
-                    if ds_raw in broad_d:
+                    ds_parts = [p.strip() for p in re.split(r"[,;|]+", ds_raw) if p.strip()]
+                    if ds_raw in broad_d or any(p in broad_d for p in ds_parts):
                         return True
                     ds_word_tokens = {w for w in re.split(r"[\s_,;/|:-]+", ds_raw) if w}
                     entity_domain_words = {
-                        "*", "all", "reality", "existence", "entity", "entities",
+                        "*", "reality", "existence", "entity", "entities",
                         "character", "characters", "life", "death", "soul", "souls",
                         "resurrection", "revival", "creation", "destruction",
                         "vessel", "vessels", "body", "fate", "causality",
@@ -7447,7 +7547,7 @@ class SimEngineDB:
                         "thực tại", "tồn tại", "thực thể", "nhân vật", "sự sống", "sinh tử",
                         "linh hồn", "hồi sinh", "tái sinh", "sáng tạo", "hủy diệt", "vật chứa",
                         "vỏ rỗng", "nhân quả", "định mệnh", "thời gian", "dòng thời gian",
-                        "toàn năng", "mọi thứ", "tất cả",
+                        "toàn năng",
                     )
                     return any(ph in ds_raw for ph in vi_entity_phrases)
 
@@ -7496,7 +7596,7 @@ class SimEngineDB:
                             # (never silently escalate an unlocked axis into an Out-chat lock).
                             inf_list = list(new_ont.get("inferred_defaults") or [])
                             inf_norm = {_normalize_ontology_axis(x) for x in inf_list if isinstance(x, str)}
-                            for k in clean_ont_patch:
+                            for k in (ont_open_mech_keys or clean_ont_patch):
                                 if k in _ONTOLOGY_META_KEYS or "__nonlinear__" in _map_ontology_key_to_affected_axes(k):
                                     continue
                                 ax = _normalize_ontology_axis(k)
@@ -7504,7 +7604,7 @@ class SimEngineDB:
                                     inf_list.append(ax)
                                     inf_norm.add(ax)
                             new_ont["inferred_defaults"] = inf_list
-                        elif ont_can_unlock:
+                        if ont_can_unlock:
                             unlocked_set: set[str] = set()
                             if "locked_axes" in clean_ont_patch and isinstance(clean_ont_patch["locked_axes"], list):
                                 req_lck_norm = {
@@ -7617,9 +7717,6 @@ class SimEngineDB:
                 event_actor_ids_set: set[str] = set()
                 env_event_locs_set: set[str] = set()
                 has_public_env_event = False
-                is_possessing_now = (
-                    session["mode"] == "possessing" and bool(session.get("host_entity_id"))
-                )
                 for ev in event_list:
                     raw_ev_a = ev.get("actor_entity_ids")
                     if isinstance(raw_ev_a, list):
