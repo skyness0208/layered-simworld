@@ -9861,6 +9861,107 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertTrue(r_obs_v["revision_id"])
 
+    def test_40_audit_v12_rule_target_confusion_restore_schema_and_t3_reimplant(self) -> None:
+        """Verify Audit V12 fixes:
+        1) Block rule_updates identifier confusion (open rule_id paired with locked supersedes_rule_id
+           or locked/premise rule_key, zero-perm or narrow-perm) while preserving legitimate open rule edits.
+        2) Ensure restore_world validates full SimWorld schema & wraps sqlite3.DatabaseError into
+           ValidationError BEFORE touching the live DB (zero corruption/data loss).
+        3) Reject start_possession(T3, implanted_memories=[...]) when already possessing the same host
+           in T3 (respecting §7.3 [T3] frozen cutoff instead of silently hiding the new memory).
+        """
+        import hashlib
+        import sqlite3
+
+        c1 = "conv_v12_fixes"
+        self.db.init_sim_session(
+            conversation_id=c1,
+            world_name="V12 Security World",
+            initial_entities=[{"entity_id": "e_a", "name": "An", "location_ref": "hall"}],
+            initial_rules=[
+                {"rule_id": "r_open_grav", "rule_key": "grav_law", "rule_kind": "world_law", "title": "Trọng lực", "content": "1G", "scope": {"origin": "inferred_default", "domain": "gravity"}},
+                {"rule_id": "r_locked_magic", "rule_key": "magic_law", "rule_kind": "world_law", "title": "Luật Phép", "content": "Cấm phép cao", "scope": {"origin": "locked_outchat", "domain": "magic"}},
+            ],
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="set_outchat_premise",
+            payload={"rule_id": "r_premise", "rule_key": "destiny_ab", "title": "Định mệnh A-B", "content": "Luôn tương phùng", "create_thread": True},
+        )
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={"permission_id": "p_grav_star", "holder_entity_id": "e_a", "effective_layer": "sim_reality_edit_granted", "target_scope": "*", "domain_scope": "gravity"},
+        )
+        h = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+
+        # 1a-1d. Rule identifier confusion attacks (zero-perm & narrow-perm) MUST ALL BE REJECTED!
+        confusion_cases = [
+            (None, {"rule_id": "r_open_grav", "supersedes_rule_id": "r_premise", "rule_key": "destiny_ab", "content": "Xóa định mệnh"}),
+            (None, {"rule_id": "r_open_grav", "rule_key": "magic_law", "content": "Phá luật phép"}),
+            (None, {"rule_id": "r_open_grav", "rule_key": "destiny_ab", "status": "revoked"}),
+            ("p_grav_star", {"rule_id": "r_open_grav", "supersedes_rule_id": "r_premise", "content": "Đè định mệnh không cần premise_override_basis"}),
+            ("p_grav_star", {"rule_id": "r_brand_new_id", "supersedes_rule_id": "r_premise", "content": "ID mới nhưng supersede tiền đề"}),
+        ]
+        for pid, ru_bad in confusion_cases:
+            with self.assertRaises((ValidationError, PermissionDeniedError)):
+                self.db.commit_sim_turn(
+                    conversation_id=c1, expected_parent_revision=h,
+                    actor_entity_id="e_a", permission_id=pid,
+                    world_mechanism_basis="Cố lách bằng trộn định danh luật",
+                    rule_updates=[ru_bad],
+                )
+        # Verify premise and locked rule remained 100% active & untouched!
+        ctx_chk = self.db.load_turn_context(conversation_id=c1)
+        active_rids = {r["rule_id"] for r in ctx_chk["world_rules"]}
+        self.assertIn("r_premise", active_rids)
+        self.assertIn("r_locked_magic", active_rids)
+
+        # Anti-false-block: legitimate edit of open rule by rule_id, rule_key, or matching pair succeeds!
+        r_ok1 = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h, actor_entity_id="e_a",
+            world_mechanism_basis="Biến đổi trọng lực vùng",
+            rule_updates=[{"rule_id": "r_open_grav", "rule_key": "grav_law", "content": "0.7G"}],
+        )
+        h = r_ok1["revision_id"]
+
+        # 2. restore_world schema pre-flight check & DatabaseError wrapping (ZERO corruption of live DB!)
+        live_db_path = self.db.get_db_path(c1)
+        orig_sha = hashlib.sha256(live_db_path.read_bytes()).hexdigest()
+
+        garbage_f = live_db_path.parent / "v12_garbage.db"
+        garbage_f.write_text("NOT A SQLITE DATABASE", encoding="utf-8")
+        incomplete_f = live_db_path.parent / "v12_incomplete.db"
+        ic = sqlite3.connect(incomplete_f)
+        try:
+            ic.execute("CREATE TABLE worlds (world_id TEXT PRIMARY KEY)")
+            ic.commit()
+        finally:
+            ic.close()
+
+        for bad_src in (garbage_f, incomplete_f):
+            with self.assertRaises(ValidationError):
+                self.db.restore_world(input_path=bad_src, target_conversation_id=c1)
+            self.assertEqual(hashlib.sha256(live_db_path.read_bytes()).hexdigest(), orig_sha)
+
+        # 3. Calling start_possession(T3, implanted_memories=[...]) while ALREADY possessing same host in T3 raises ValidationError!
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="start_possession",
+            payload={"host_entity_id": "e_a", "possession_mode": "T3", "implanted_memories": [{"memory_id": "m_t3_init", "content": "Bản sao T3 ban đầu"}]},
+        )
+        with self.assertRaises(ValidationError) as ctx_t3dup:
+            self.db.apply_outchat_command(
+                conversation_id=c1, command_type="start_possession",
+                payload={"host_entity_id": "e_a", "possession_mode": "T3", "implanted_memories": [{"memory_id": "m_t3_dup", "content": "Cấy thêm giữa chừng"}]},
+            )
+        self.assertEqual(ctx_t3dup.exception.details.get("rulebook_ref"), "luat_nen_goc.txt#L201-L207")
+        # After detaching and re-possessing in T3, fresh implanted_memories work cleanly!
+        self.db.apply_outchat_command(conversation_id=c1, command_type="detach_possession", payload={"return_mode": "observer"})
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="start_possession",
+            payload={"host_entity_id": "e_a", "possession_mode": "T3", "implanted_memories": [{"memory_id": "m_t3_fresh", "content": "Bản sao T3 mới sau khi thoát"}]},
+        )
+        ctx_t3f = self.db.load_turn_context(conversation_id=c1, active_entity_ids=["e_a"])
+        self.assertTrue(any(m["memory_id"] == "m_t3_fresh" for m in ctx_t3f["memories_by_entity"].get("e_a", [])))
+
 
 if __name__ == "__main__":
     unittest.main()

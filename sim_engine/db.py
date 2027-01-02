@@ -6069,20 +6069,18 @@ class SimEngineDB:
         world_id: str,
         rule_update: dict[str, Any],
     ) -> dict[str, Any] | None:
-        if rule_update.get("rule_id"):
-            r = conn.execute(
-                "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
-                (world_id, str(rule_update["rule_id"])),
-            ).fetchone()
-            if r is not None:
-                return dict(r)
+        action = _opt_str(rule_update, "action", "upsert").lower()
+        by_sup: dict[str, Any] | None = None
+        by_key: dict[str, Any] | None = None
+        by_id: dict[str, Any] | None = None
+
         if rule_update.get("supersedes_rule_id"):
             r = conn.execute(
                 "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
                 (world_id, str(rule_update["supersedes_rule_id"])),
             ).fetchone()
             if r is not None:
-                return dict(r)
+                by_sup = dict(r)
         if rule_update.get("rule_key"):
             r = conn.execute(
                 """
@@ -6093,8 +6091,60 @@ class SimEngineDB:
                 (world_id, str(rule_update["rule_key"])),
             ).fetchone()
             if r is not None:
-                return dict(r)
-        return None
+                by_key = dict(r)
+        if rule_update.get("rule_id"):
+            r = conn.execute(
+                "SELECT * FROM world_rules WHERE world_id = ? AND rule_id = ?",
+                (world_id, str(rule_update["rule_id"])),
+            ).fetchone()
+            if r is not None:
+                by_id = dict(r)
+
+        # Reject conflicting rule identifiers targeting different rules (prevents passing an open
+        # rule_id alongside a locked rule's supersedes_rule_id / rule_key to bypass Guardrail 2!).
+        if by_id is not None and by_sup is not None:
+            if by_id["rule_id"] != by_sup["rule_id"] and by_id["rule_key"] != by_sup["rule_key"]:
+                raise PermissionDeniedError(
+                    f"Conflicting rule identifiers in rule_updates: 'rule_id' ('{by_id['rule_id']}', "
+                    f"rule_key='{by_id['rule_key']}') refers to a different rule than 'supersedes_rule_id' "
+                    f"('{by_sup['rule_id']}', rule_key='{by_sup['rule_key']}'). Pass a single consistent target.",
+                    details={
+                        "rule_id": by_id["rule_id"],
+                        "supersedes_rule_id": by_sup["rule_id"],
+                        "rulebook_ref": "luat_nen_goc.txt#L111-L128,L575-L595",
+                    },
+                )
+        if by_id is not None and by_key is not None:
+            if by_id["rule_key"] != by_key["rule_key"]:
+                raise PermissionDeniedError(
+                    f"Conflicting rule identifiers in rule_updates: 'rule_id' ('{by_id['rule_id']}', "
+                    f"rule_key='{by_id['rule_key']}') refers to a different rule than 'rule_key' "
+                    f"('{by_key['rule_key']}', rule_id='{by_key['rule_id']}'). Pass a single consistent target.",
+                    details={
+                        "rule_id": by_id["rule_id"],
+                        "rule_key": by_key["rule_key"],
+                        "rulebook_ref": "luat_nen_goc.txt#L111-L128,L575-L595",
+                    },
+                )
+        if by_sup is not None and by_key is not None:
+            if by_sup["rule_key"] != by_key["rule_key"]:
+                raise PermissionDeniedError(
+                    f"Conflicting rule identifiers in rule_updates: 'supersedes_rule_id' ('{by_sup['rule_id']}', "
+                    f"rule_key='{by_sup['rule_key']}') refers to a different rule than 'rule_key' "
+                    f"('{by_key['rule_key']}', rule_id='{by_key['rule_id']}'). Pass a single consistent target.",
+                    details={
+                        "supersedes_rule_id": by_sup["rule_id"],
+                        "rule_key": by_key["rule_key"],
+                        "rulebook_ref": "luat_nen_goc.txt#L111-L128,L575-L595",
+                    },
+                )
+
+        # Match _upsert_rule's exact target resolution precedence:
+        # - action='revoke': rule_id -> rule_key
+        # - action='upsert': supersedes_rule_id -> rule_key -> rule_id
+        if action == "revoke":
+            return by_id or by_key
+        return by_sup or by_key or by_id
 
     def _lookup_permission_record(
         self,
@@ -8762,6 +8812,27 @@ class SimEngineDB:
                         details={
                             "command_type": command_type,
                             "current_mode": prev_session["mode"],
+                        },
+                    )
+                if (
+                    command_type == "start_possession"
+                    and session_cfg is not None
+                    and session_cfg.get("possession_mode") == "T3"
+                    and mem_list
+                    and prev_session["mode"] == "possessing"
+                    and prev_session["possession_mode"] == "T3"
+                    and prev_session["host_entity_id"] == session_cfg.get("host_entity_id")
+                ):
+                    raise ValidationError(
+                        f"Host '{prev_session['host_entity_id']}' is already in active T3 possession with a "
+                        "frozen implanted_meta_cutoff_revision (§7.3 [T3] forbids updating new meta memories "
+                        "onto an active T3 host). Detach and re-possess in T3 for a fresh meta snapshot, "
+                        "or use 'add_memory' without meta tags for non-meta in-world memories.",
+                        details={
+                            "command_type": command_type,
+                            "host_entity_id": prev_session["host_entity_id"],
+                            "implanted_meta_cutoff_revision": prev_session["implanted_meta_cutoff_revision"],
+                            "rulebook_ref": "luat_nen_goc.txt#L201-L207",
                         },
                     )
 
@@ -12975,20 +13046,55 @@ class SimEngineDB:
         elif manifest_path:
             raise NotFoundError(f"Specified manifest not found: {m_path}")
 
+        required_tables = frozenset(
+            {
+                "worlds",
+                "revisions",
+                "world_rules",
+                "outchat_audit_log",
+                "entities",
+                "user_session_state",
+                "permissions",
+                "items_and_resources",
+                "memories_and_knowledge",
+                "relationships",
+                "sim_events",
+                "active_threads",
+            }
+        )
         chk_uri = f"{src_db.as_uri()}?mode=ro"
-        chk_conn = sqlite3.connect(chk_uri, uri=True, timeout=5.0)
+        chk_conn: sqlite3.Connection | None = None
         try:
+            chk_conn = sqlite3.connect(chk_uri, uri=True, timeout=5.0)
             chk_conn.execute("PRAGMA query_only = ON;")
             chk = chk_conn.execute("PRAGMA integrity_check").fetchone()
             if not chk or chk[0] != "ok":
                 raise ValidationError(f"Backup SQLite integrity_check failed: {chk}")
-            has_worlds = chk_conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worlds'"
-            ).fetchone()
-            if not has_worlds:
-                raise ValidationError("Backup SQLite file is not a valid SimWorld DB (missing 'worlds' table).")
+            found_tables = {
+                str(r[0])
+                for r in chk_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            missing_tables = sorted(required_tables - found_tables)
+            if missing_tables:
+                raise ValidationError(
+                    "Backup SQLite file is not a valid SimWorld DB "
+                    f"(missing required table(s): {missing_tables}).",
+                    details={"missing_tables": missing_tables},
+                )
+            # Verify expected SimWorld columns on `worlds` before touching the live DB!
+            chk_conn.execute(
+                "SELECT world_id, conversation_id, active_head_revision_id FROM worlds LIMIT 1"
+            ).fetchall()
+        except sqlite3.DatabaseError as exc:
+            raise ValidationError(
+                f"Backup file is not a valid SimWorld SQLite database: {exc}",
+                details={"input_path": str(src_db)},
+            ) from exc
         finally:
-            chk_conn.close()
+            if chk_conn is not None:
+                chk_conn.close()
 
         safety_backup_path: str | None = None
         if dest_db.is_file() and not no_safety_backup:
