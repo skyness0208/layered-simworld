@@ -817,13 +817,21 @@ def _build_rule_alerts(
         for r in active_rules
         if r["rule_kind"] == "outchat_premise"
     ]
+    linked_premise_tids = {
+        str((r.get("scope") or {}).get("_linked_thread_id") or "").strip()
+        for r in active_rules
+        if r["rule_kind"] == "outchat_premise" and isinstance(r.get("scope"), dict)
+    } - {""}
     premise_threads = [
         {"thread_id": t["thread_id"], "title": t["title"]}
         for t in active_threads
         if t["thread_kind"] == "outchat_premise"
     ]
     if premise_rules or premise_threads:
-        total_premises = len(premise_rules) + len(premise_threads)
+        standalone_premise_threads = [
+            t for t in premise_threads if str(t.get("thread_id") or "").strip() not in linked_premise_tids
+        ]
+        total_premises = len(premise_rules) + len(standalone_premise_threads)
         alerts.append(
             {
                 "code": "OUTCHAT_PREMISE_ACTIVE",
