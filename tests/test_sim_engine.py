@@ -9397,6 +9397,158 @@ class SimEngineTestSuite(unittest.TestCase):
         )
         self.assertTrue(r_ms3["revision_id"])
 
+    def test_37_audit_v9_scope_word_boundary_observer_spoof_and_reserved_tags(self) -> None:
+        """Verify Audit V9 fixes: word-boundary entity domain scope (V9-1a), observer spoofing
+        during possessing mode (V9-1b1/1b2), reserved system/T4 memory tags (V9-2c), and
+        Out-chat-reserved details.is_host_blind_spot in Sim-chat events (V9-1e2).
+        """
+        c1 = "conv_v9_hardening"
+        self.db.init_sim_session(
+            conversation_id=c1,
+            world_name="V9 Hardening",
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "hall"},
+                {"entity_id": "e_b", "name": "Bình", "location_ref": "vault"},
+                {"entity_id": "e_c", "name": "Chi", "location_ref": "garden"},
+                {"entity_id": "e_del", "name": "Kẻ Bị Xóa", "location_ref": "hall"},
+            ],
+            initial_items=[
+                {"item_id": "i_a_own", "name": "Kiếm An", "owner_or_holder": "e_a", "quantity": 1},
+                {"item_id": "i_chi_sw", "name": "Kiếm Chi", "owner_or_holder": "e_c", "quantity": 1},
+                {"item_id": "i_chi_pot", "name": "Thuốc Chi", "owner_or_holder": "e_c", "quantity": 2},
+            ],
+        )
+        self.db.apply_outchat_command(conversation_id=c1, command_type="delete_entity", payload={"entity_id": "e_del"})
+
+        # 1. V9-1a: Word-boundary domain_scope check — 'fireball'/'rainfall'/'maritime'/'small_weather'
+        #    MUST NOT match 'all'/'time', while valid 'life_and_death' / 'hồi sinh' MUST succeed!
+        for bad_dom in ("fireball", "rainfall", "maritime", "small_weather"):
+            pid = f"p_v9_{bad_dom}"
+            self.db.apply_outchat_command(
+                conversation_id=c1, command_type="grant_permission",
+                payload={
+                    "permission_id": pid,
+                    "holder_entity_id": "e_a",
+                    "effective_layer": "sim_reality_edit_granted",
+                    "target_scope": "*",
+                    "domain_scope": bad_dom,
+                },
+            )
+            h_cur = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=c1, expected_parent_revision=h_cur,
+                    actor_entity_id="e_a", permission_id=pid,
+                    entity_updates=[{"entity_id": "e_del", "status": "active"}],
+                )
+        # Valid compound domain 'life_and_death' revives e_del cleanly (no false-block!)
+        self.db.apply_outchat_command(
+            conversation_id=c1, command_type="grant_permission",
+            payload={
+                "permission_id": "p_v9_life",
+                "holder_entity_id": "e_a",
+                "effective_layer": "sim_reality_edit_granted",
+                "target_scope": "*",
+                "domain_scope": "life_and_death",
+            },
+        )
+        h_cur = self.db.load_turn_context(conversation_id=c1)["world"]["active_head_revision_id"]
+        r_ok_rev = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h_cur,
+            actor_entity_id="e_a", permission_id="p_v9_life",
+            entity_updates=[{"entity_id": "e_del", "status": "active"}],
+        )
+        self.assertTrue(r_ok_rev["revision_id"])
+
+        # 2. V9-1b1 & V9-1b2: Spoofing 'observer' while possessing host e_a in T1 cannot bypass remote item guards,
+        #    while genuine observer mode AND host's own local item still work without false-block!
+        r_t1 = self.db.apply_outchat_command(
+            conversation_id=c1, command_type="start_possession",
+            payload={"host_entity_id": "e_a", "possession_mode": "T1"},
+        )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=r_t1["revision_id"],
+                actor_entity_id=None,
+                events=[
+                    {"summary": "An ở sảnh", "location_ref": "hall", "actor_entity_ids": ["observer", "e_a"]},
+                    {"summary": "Bình ở hầm", "location_ref": "vault", "actor_entity_ids": ["e_b"]},
+                ],
+                item_updates=[{"item_id": "i_chi_sw", "owner_or_holder": None}],
+            )
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=r_t1["revision_id"],
+                actor_entity_id="observer",
+                item_usages=[{"item_id": "i_chi_pot", "consume_quantity": 1}],
+            )
+        # Host's own local item at hall still works smoothly!
+        r_own_ok = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=r_t1["revision_id"],
+            actor_entity_id="e_a",
+            item_usages=[{"item_id": "i_a_own", "consume_quantity": 0}],
+        )
+        # Detach to genuine observer mode -> observer acting on remote item works cleanly!
+        r_obs = self.db.apply_outchat_command(
+            conversation_id=c1, command_type="detach_possession", payload={"return_mode": "observer"},
+        )
+        r_obs_ok = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=r_obs["revision_id"],
+            actor_entity_id="observer",
+            item_usages=[{"item_id": "i_chi_pot", "consume_quantity": 0}],
+        )
+        h_cur = r_obs_ok["revision_id"]
+        self.assertTrue(r_own_ok["revision_id"])
+
+        # 3. V9-2c: Reserved system/T4 memory tags blocked in Sim-chat memories AND memory_updates,
+        #    while normal user tags (e.g. 'clue', 'convinced') succeed cleanly!
+        for bad_tag in ("_erased_by_outchat", "erased_by_T4_detach", "pruned_by_rollback", "_custom_sys"):
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=c1, expected_parent_revision=h_cur, actor_entity_id="e_a",
+                    memories=[{
+                        "memory_id": f"m_bad_{bad_tag}",
+                        "owner_entity_id": "e_a",
+                        "content": "Ký ức giả mạo thẻ hệ thống",
+                        "source_basis": "direct_experience",
+                        "tags": [bad_tag],
+                    }],
+                )
+        r_m_norm = self.db.commit_sim_turn(
+            conversation_id=c1, expected_parent_revision=h_cur, actor_entity_id="e_a",
+            memories=[{
+                "memory_id": "m_v9_ok",
+                "owner_entity_id": "e_a",
+                "content": "Ký ức bình thường",
+                "source_basis": "direct_experience",
+                "tags": ["clue", "convinced"],
+            }],
+        )
+        h_cur = r_m_norm["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h_cur, actor_entity_id="e_a",
+                memory_updates=[{"memory_id": "m_v9_ok", "tags": ["erased_by_T4_detach"]}],
+            )
+
+        # 4. V9-1e2: Out-chat-reserved details.is_host_blind_spot blocked in Sim-chat events,
+        #    while Out-chat record_event can still set it cleanly!
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=c1, expected_parent_revision=h_cur, actor_entity_id="e_a",
+                events=[{
+                    "summary": "Thử gắn điểm mù từ Sim-chat",
+                    "location_ref": "hall",
+                    "actor_entity_ids": ["e_a"],
+                    "details": {"is_host_blind_spot": True},
+                }],
+            )
+        r_oc_bs = self.db.apply_outchat_command(
+            conversation_id=c1, command_type="record_event",
+            payload={"summary": "Lệnh ngầm Out-chat", "details": {"is_host_blind_spot": True}},
+        )
+        self.assertTrue(r_oc_bs["revision_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

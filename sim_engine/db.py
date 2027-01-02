@@ -32,6 +32,26 @@ ERASED_SIM_TAG = "__erased_sim__"
 _INTERNAL_ERASED_TAGS = frozenset(
     {ERASED_MEMORY_TAG, ERASED_OUTCHAT_TAG, ERASED_SIM_TAG}
 )
+_RESERVED_SYSTEM_MEMORY_TAG_NAMES = frozenset(
+    {
+        "erased_by_t4_detach",
+        "pruned_by_rollback",
+        "erased_by_outchat",
+        "erased_by_sim",
+        "t4_detach_erased",
+    }
+)
+
+
+def _is_reserved_sim_memory_tag(tag: Any) -> bool:
+    t_str = str(tag).strip()
+    if not t_str:
+        return False
+    return (
+        t_str in _INTERNAL_ERASED_TAGS
+        or t_str.startswith("_")
+        or t_str.lower() in _RESERVED_SYSTEM_MEMORY_TAG_NAMES
+    )
 INTERNAL_RESET_FLOOR_KEY = "_reset_floor_seq"
 INTERNAL_EVENT_VISIBILITY_KEY = "_visibility_scope"
 INTERNAL_EVENT_WITNESSES_KEY = "_witness_entity_ids"
@@ -4840,9 +4860,9 @@ class SimEngineDB:
                     "only Out-chat rollback_to_revision may grant paradox memory visibility.",
                     details={"paradox_visible_to": paradox_list},
                 )
-            if any(str(t) in _INTERNAL_ERASED_TAGS for t in tags):
+            if any(_is_reserved_sim_memory_tag(t) for t in tags):
                 raise PermissionDeniedError(
-                    "Sim-chat cannot directly attach internal erased sentinel tags "
+                    "Sim-chat cannot directly attach internal/reserved system erasure or T4 sentinel tags "
                     "when creating a new memory (use memory_updates with erased=true on existing memories).",
                     details={
                         "tags": tags,
@@ -4976,11 +4996,11 @@ class SimEngineDB:
                 raise ValidationError("Memory 'tags' must be a list of strings.")
             tags = [str(t) for t in data["tags"]]
             if not allow_system_visibility and any(
-                str(t) in _INTERNAL_ERASED_TAGS for t in tags
+                _is_reserved_sim_memory_tag(t) for t in tags
             ):
                 raise PermissionDeniedError(
-                    "Sim-chat cannot directly manipulate internal erased sentinel tags in 'tags' "
-                    "(use the boolean 'erased' field instead).",
+                    "Sim-chat cannot directly manipulate internal/reserved system erasure or T4 sentinel tags "
+                    "in 'tags' (use the boolean 'erased' field instead).",
                     details={
                         "memory_id": memory_id,
                         "rulebook_ref": "luat_nen_goc.txt#L268-L294",
@@ -5583,6 +5603,15 @@ class SimEngineDB:
         details = dict(raw_details) if isinstance(raw_details, dict) else {}
         if from_sim:
             _reject_internal_underscore_keys(details, context=f"{context}.details")
+            if "is_host_blind_spot" in details:
+                raise PermissionDeniedError(
+                    "Sim-chat cannot set Out-chat-reserved 'details.is_host_blind_spot' on events "
+                    "(only Out-chat/system may mark T3 host blind spots per §7.3 [T3]/§22).",
+                    details={
+                        "key": "is_host_blind_spot",
+                        "rulebook_ref": "luat_nen_goc.txt#L201-L207,L575-L595",
+                    },
+                )
         raw_actors = data.get("actor_entity_ids")
         actors = [] if raw_actors is None else raw_actors
         if not isinstance(actors, list):
@@ -7343,20 +7372,23 @@ class SimEngineDB:
                     }
                     if ds_raw in broad_d:
                         return True
-                    entity_domain_kws = (
-                        "*", "all", "reality", "existence", "entity", "entities", "character",
-                        "life", "death", "soul", "resurrection", "revival", "creation", "destruction",
-                        "vessel", "body", "fate", "causality", "timeline", "time",
+                    ds_word_tokens = {w for w in re.split(r"[\s_,;/|:-]+", ds_raw) if w}
+                    entity_domain_words = {
+                        "*", "all", "reality", "existence", "entity", "entities",
+                        "character", "characters", "life", "death", "soul", "souls",
+                        "resurrection", "revival", "creation", "destruction",
+                        "vessel", "vessels", "body", "fate", "causality",
+                        "timeline", "time", "omnipotent",
+                    }
+                    if ds_word_tokens & entity_domain_words:
+                        return True
+                    vi_entity_phrases = (
                         "thực tại", "tồn tại", "thực thể", "nhân vật", "sự sống", "sinh tử",
                         "linh hồn", "hồi sinh", "tái sinh", "sáng tạo", "hủy diệt", "vật chứa",
                         "vỏ rỗng", "nhân quả", "định mệnh", "thời gian", "dòng thời gian",
-                        "mọi", "toàn năng",
+                        "toàn năng", "mọi thứ", "tất cả",
                     )
-                    ds_parts = [p.strip() for p in re.split(r"[,;/|]+", ds_raw) if p.strip()]
-                    return any(
-                        any(kw in part for kw in entity_domain_kws)
-                        for part in ds_parts
-                    )
+                    return any(ph in ds_raw for ph in vi_entity_phrases)
 
                 # Capture pre-commit state for deterministic delta tracking
                 before_state = self._capture_world_state(conn, world_id)
@@ -7524,12 +7556,20 @@ class SimEngineDB:
                 event_actor_ids_set: set[str] = set()
                 env_event_locs_set: set[str] = set()
                 has_public_env_event = False
+                is_possessing_now = (
+                    session["mode"] == "possessing" and bool(session.get("host_entity_id"))
+                )
                 for ev in event_list:
                     raw_ev_a = ev.get("actor_entity_ids")
                     if isinstance(raw_ev_a, list):
                         for a_id in raw_ev_a:
                             if isinstance(a_id, str) and a_id.strip():
-                                event_actor_ids_set.add(a_id.strip())
+                                a_clean = a_id.strip()
+                                # When physically possessing a host (T1-T4), do NOT let a spoofed
+                                # 'observer' tag in events bypass physical item distance guards (§7.3/§13).
+                                if is_possessing_now and a_clean.lower() in OBSERVER_HOLDER_IDS:
+                                    continue
+                                event_actor_ids_set.add(a_clean)
                     ev_cause_n = str(ev.get("cause_source") or "").strip().lower()
                     if ev_cause_n in ("logical_consequence", "world_law"):
                         ev_loc_n = _norm_loc(ev.get("location_ref"))
@@ -7538,6 +7578,14 @@ class SimEngineDB:
                         if str(ev.get("visibility_scope") or "").strip().lower() == "public":
                             has_public_env_event = True
                 effective_turn_actor: str | None = actor_entity_id
+                if (
+                    is_possessing_now
+                    and effective_turn_actor
+                    and str(effective_turn_actor).strip().lower() in OBSERVER_HOLDER_IDS
+                ):
+                    # While bound to a possessed host, passing actor_entity_id='observer' cannot
+                    # bypass physical host location constraints for items/usages (§7.3/§13).
+                    effective_turn_actor = str(session["host_entity_id"])
                 if effective_turn_actor:
                     event_actor_ids_set.add(str(effective_turn_actor).strip())
                 else:
