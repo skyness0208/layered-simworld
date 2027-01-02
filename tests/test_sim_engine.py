@@ -8815,6 +8815,132 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertEqual(child_restored["parent_identity_id"], "e_p")
         self.assertTrue(r_del_p["revision_id"])
 
+    def test_34_audit_v6_t2_to_t1_isolation_dedup_time_and_integrity_safety(self) -> None:
+        """Verify Audit V6 fixes: T2->T1/T3 session_meta isolation (B1b), multi-amend rule_id safety (D1),
+        clean ValidationError on duplicate memory_id/event_id (A4), relationship dedup (A5),
+        Sim-chat time jump & past-due due_trigger alerts (C1), same-day HH:MM delta (C2),
+        and soft backward linear-time warning (C3).
+        """
+        # 1. B1b: Switching T2 -> T1 or T3 MUST hide previous T2 cross-host memories from user_session_state.session_meta
+        c_sw = "conv_v6_t2_to_t1"
+        init_sw = self.db.init_sim_session(
+            conversation_id=c_sw,
+            world_name="V6 T2 Isolation",
+            initial_entities=[
+                {"entity_id": "e1", "name": "Một", "location_ref": "r1"},
+                {"entity_id": "e2", "name": "Hai", "location_ref": "r2"},
+            ],
+        )
+        r = self.db.apply_outchat_command(
+            conversation_id=c_sw, command_type="start_possession",
+            payload={"host_entity_id": "e1", "possession_mode": "T2"},
+            expected_parent_revision=init_sw["active_head_revision_id"],
+        )
+        r = self.db.commit_sim_turn(
+            conversation_id=c_sw, expected_parent_revision=r["revision_id"], actor_entity_id="e1",
+            memories=[{"memory_id": "m_t2_x", "owner_entity_id": "e1", "content": "SecretT2CrossHost99", "source_basis": "direct_experience"}],
+        )
+        r = self.db.apply_outchat_command(
+            conversation_id=c_sw, command_type="set_session_state",
+            payload={"mode": "possessing", "host_entity_id": "e2", "possession_mode": "T1"},
+            expected_parent_revision=r["revision_id"],
+        )
+        ctx_t1 = self.db.load_turn_context(conversation_id=c_sw, active_entity_ids=["e2"])
+        self.assertNotIn("SecretT2CrossHost99", json.dumps(ctx_t1, ensure_ascii=False))
+        self.assertNotIn("t2_observer_memories", ctx_t1["user_session_state"].get("session_meta", {}))
+
+        # 2. A4 & A5: Clean ValidationError on duplicate memory_id/event_id & in-place relationship dedup
+        h_sw = r["revision_id"]
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=c_sw, expected_parent_revision=h_sw, actor_entity_id="e2",
+                memories=[{"memory_id": "m_t2_x", "owner_entity_id": "e2", "content": "Dup", "source_basis": "direct_experience"}],
+            )
+        with self.assertRaises(ValidationError):
+            self.db.commit_sim_turn(
+                conversation_id=c_sw, expected_parent_revision=h_sw, actor_entity_id="e2",
+                events=[
+                    {"event_id": "ev_dup_6", "summary": "Ev 1", "actor_entity_ids": ["e2"]},
+                    {"event_id": "ev_dup_6", "summary": "Ev 2", "actor_entity_ids": ["e2"]},
+                ],
+            )
+        r_rel1 = self.db.commit_sim_turn(
+            conversation_id=c_sw, expected_parent_revision=h_sw, actor_entity_id="e2",
+            relationships=[{"from_entity_id": "e1", "to_entity_id": "e2", "relation_type": "ally", "strength": 0.3}],
+        )
+        r_rel2 = self.db.commit_sim_turn(
+            conversation_id=c_sw, expected_parent_revision=r_rel1["revision_id"], actor_entity_id="e2",
+            relationships=[{"from_entity_id": "e1", "to_entity_id": "e2", "relation_type": "ally", "strength": 0.85}],
+        )
+        rels = [
+            x for x in self.db.load_turn_context(conversation_id=c_sw)["relationships"]
+            if x["from_entity_id"] == "e1" and x["to_entity_id"] == "e2" and x["relation_type"] == "ally"
+        ]
+        self.assertEqual(len(rels), 1)
+        self.assertAlmostEqual(rels[0]["strength"], 0.85)
+        self.assertTrue(r_rel2["revision_id"])
+
+        # 3. D1: Amending a rule twice while re-passing original v1 rule_id never crashes with IntegrityError
+        c_rl = "conv_v6_rule_re_amend"
+        init_rl = self.db.init_sim_session(
+            conversation_id=c_rl,
+            world_name="V6 Rule Re-Amend",
+            initial_entities=[{"entity_id": "e_g", "name": "Thần", "location_ref": "sky"}],
+            initial_rules=[
+                {"rule_id": "r_g", "rule_key": "law_g", "title": "Trọng lực", "content": "1G", "scope": {"origin": "locked_outchat"}},
+            ],
+        )
+        rp = self.db.apply_outchat_command(
+            conversation_id=c_rl, command_type="grant_permission",
+            payload={"permission_id": "p_g", "holder_entity_id": "e_g", "target_scope": "*", "domain_scope": "*", "effective_layer": "sim_reality_edit_granted"},
+            expected_parent_revision=init_rl["active_head_revision_id"],
+        )
+        ra1 = self.db.commit_sim_turn(
+            conversation_id=c_rl, expected_parent_revision=rp["revision_id"], actor_entity_id="e_g", permission_id="p_g",
+            rule_updates=[{"rule_id": "r_g", "rule_key": "law_g", "content": "0.5G"}],
+        )
+        ra2 = self.db.commit_sim_turn(
+            conversation_id=c_rl, expected_parent_revision=ra1["revision_id"], actor_entity_id="e_g", permission_id="p_g",
+            rule_updates=[{"rule_id": "r_g", "rule_key": "law_g", "content": "0.2G"}],
+        )
+        active_laws = [x for x in self.db.load_turn_context(conversation_id=c_rl)["world_rules"] if x["rule_key"] == "law_g"]
+        self.assertEqual(len(active_laws), 1)
+        self.assertEqual(active_laws[0]["content"], "0.2G")
+        self.assertTrue(ra2["revision_id"])
+
+        # 4. C1, C2, C3: Same-day HH:MM delta, Sim-chat time-jump TIME_JUMP_DUE_THREADS, and backward time warning
+        self.assertEqual(
+            SimEngineDB._compute_linear_time_delta("Ngày 1 - 08:00", "Ngày 1 - 20:00"),
+            {"value": 12, "unit": "hours"},
+        )
+        c_tm = "conv_v6_time"
+        init_tm = self.db.init_sim_session(
+            conversation_id=c_tm,
+            world_name="V6 Time",
+            ontology_schema={"time_model": "tuyến tính", "locked_axes": ["time_model"]},
+            metadata={"world_time": "Ngày 1 - 08:00"},
+            initial_entities=[{"entity_id": "e_a", "name": "An", "location_ref": "cave"}],
+            initial_threads=[{"thread_id": "th_d5", "thread_kind": "pending_consequence", "title": "Hạn Ngày 5", "due_trigger": "Ngày 5 - 12:00"}],
+        )
+        rt1 = self.db.commit_sim_turn(
+            conversation_id=c_tm, expected_parent_revision=init_tm["active_head_revision_id"], actor_entity_id="e_a",
+            world_time="Ngày 1 - 08:00",
+            events=[{"summary": "Bắt đầu bế quan", "location_ref": "cave", "actor_entity_ids": ["e_a"]}],
+        )
+        rt2 = self.db.commit_sim_turn(
+            conversation_id=c_tm, expected_parent_revision=rt1["revision_id"], actor_entity_id="e_a",
+            world_time="Ngày 10 - 08:00",
+            events=[{"summary": "Xuất quan sau 9 ngày", "location_ref": "cave", "actor_entity_ids": ["e_a"]}],
+        )
+        ctx_tm = self.db.load_turn_context(conversation_id=c_tm, active_entity_ids=["e_a"])
+        self.assertIn("TIME_JUMP_DUE_THREADS", {a["code"] for a in ctx_tm["active_rule_alerts"]})
+        rt_back = self.db.commit_sim_turn(
+            conversation_id=c_tm, expected_parent_revision=rt2["revision_id"], actor_entity_id="e_a",
+            world_time="Ngày 3 - 08:00",
+            events=[{"summary": "Ghi nhầm lùi ngày", "location_ref": "cave", "actor_entity_ids": ["e_a"]}],
+        )
+        self.assertIn("LINEAR_TIME_MOVED_BACKWARD", {w["code"] for w in rt_back.get("warnings", [])})
+
 
 if __name__ == "__main__":
     unittest.main()

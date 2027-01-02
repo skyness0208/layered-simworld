@@ -48,6 +48,7 @@ _COMPOUND_PREFIXED_NUM_TIME_RE = re.compile(
     re.IGNORECASE,
 )
 _ISO_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CLOCK_HHMM_RE = re.compile(r"\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b")
 
 
 def _norm_loc(val: Any) -> str:
@@ -2963,11 +2964,37 @@ class SimEngineDB:
             )
 
         requested_rule_id = data.get("rule_id")
-        if requested_rule_id and prev_row is not None and requested_rule_id == prev_row["rule_id"]:
-            # Avoid primary key collision when caller passes the same rule_id to amend
-            rule_id = f"{requested_rule_id}_v{rule_version}"
+        if requested_rule_id:
+            id_in_use = (
+                conn.execute(
+                    "SELECT 1 FROM world_rules WHERE rule_id = ?",
+                    (str(requested_rule_id),),
+                ).fetchone()
+                is not None
+            )
+            if id_in_use:
+                if prev_row is not None:
+                    # Avoid primary key collision when caller passes an older or current rule_id to amend
+                    cand_id = f"{requested_rule_id}_v{rule_version}"
+                    while (
+                        conn.execute(
+                            "SELECT 1 FROM world_rules WHERE rule_id = ?",
+                            (cand_id,),
+                        ).fetchone()
+                        is not None
+                    ):
+                        cand_id = f"{requested_rule_id}_v{rule_version}_{uuid.uuid4().hex[:6]}"
+                    rule_id = cand_id
+                else:
+                    raise ValidationError(
+                        f"Rule ID '{requested_rule_id}' already exists; pass its 'rule_key' or "
+                        "'supersedes_rule_id' to amend it, or omit 'rule_id' to auto-generate.",
+                        details={"rule_id": str(requested_rule_id)},
+                    )
+            else:
+                rule_id = str(requested_rule_id)
         else:
-            rule_id = requested_rule_id or _new_id("rule")
+            rule_id = _new_id("rule")
 
         title = data.get("title") or (prev_row["title"] if prev_row else rule_key)
         content = data.get("content")
@@ -4421,6 +4448,17 @@ class SimEngineDB:
     ) -> str:
         _validate_dict_keys(data, MEMORY_KEYS, context=context)
         memory_id = data.get("memory_id") or _new_id("mem")
+        if data.get("memory_id"):
+            dup_mem = conn.execute(
+                "SELECT 1 FROM memories_and_knowledge WHERE memory_id = ?",
+                (str(memory_id),),
+            ).fetchone()
+            if dup_mem is not None:
+                raise ValidationError(
+                    f"Memory ID '{memory_id}' already exists; use 'memory_updates' (or edit_memory) "
+                    "to modify an existing memory, or omit 'memory_id' to auto-generate a unique ID.",
+                    details={"memory_id": str(memory_id)},
+                )
         owner_entity_id = data.get("owner_entity_id")
         if not owner_entity_id:
             raise ValidationError("Memory record requires 'owner_entity_id'.")
@@ -5015,6 +5053,26 @@ class SimEngineDB:
             "SELECT * FROM relationships WHERE world_id = ? AND relationship_id = ?",
             (world_id, rel_id),
         ).fetchone()
+        if existing is None and not data.get("relationship_id") and from_id and to_id and rel_type:
+            # Avoid duplicate active relationship rows when caller updates (from, to, relation_type)
+            # without repeating relationship_id.
+            rel_type_norm = unicodedata.normalize("NFC", str(rel_type).strip()).casefold()
+            cand_rels = conn.execute(
+                """
+                SELECT * FROM relationships
+                WHERE world_id = ? AND from_entity_id = ? AND to_entity_id = ? AND status = 'active'
+                ORDER BY updated_at DESC, rowid DESC
+                """,
+                (world_id, str(from_id), str(to_id)),
+            ).fetchall()
+            for cr in cand_rels:
+                if (
+                    unicodedata.normalize("NFC", str(cr["relation_type"] or "").strip()).casefold()
+                    == rel_type_norm
+                ):
+                    existing = cr
+                    rel_id = str(cr["relationship_id"])
+                    break
         if existing is None:
             if not from_id or not to_id or not rel_type:
                 raise ValidationError(
@@ -5121,6 +5179,16 @@ class SimEngineDB:
                 details={"context": context},
             )
         event_id = data.get("event_id") or _new_id("evt")
+        if data.get("event_id"):
+            dup_ev = conn.execute(
+                "SELECT 1 FROM sim_events WHERE event_id = ?",
+                (str(event_id),),
+            ).fetchone()
+            if dup_ev is not None:
+                raise ValidationError(
+                    f"Event ID '{event_id}' already exists; omit 'event_id' to auto-generate a unique ID.",
+                    details={"event_id": str(event_id)},
+                )
         summary = data.get("summary")
         if not summary:
             raise ValidationError("Event requires non-empty 'summary'.")
@@ -6886,6 +6954,7 @@ class SimEngineDB:
 
                 # Natural Sim-chat world metadata / clock update (and gated ontology_patch)
                 world_meta_updated = False
+                turn_warnings: list[dict[str, Any]] = []
                 if world_time is not None or world_metadata_patch or ontology_patch:
                     if world_metadata_patch:
                         _reject_internal_underscore_keys(
@@ -6961,6 +7030,30 @@ class SimEngineDB:
                                 new_ont["inferred_defaults"] = inf_list
                     else:
                         new_ont = cur_ont
+                    prev_wt_chk = self._extract_world_time(cur_meta)
+                    new_wt_chk = self._extract_world_time(new_meta)
+                    if (
+                        self._is_linear_time_ontology(new_ont)
+                        and prev_wt_chk is not None
+                        and new_wt_chk is not None
+                    ):
+                        back_delta = self._compute_linear_time_delta(new_wt_chk, prev_wt_chk)
+                        if back_delta is not None:
+                            turn_warnings.append(
+                                {
+                                    "code": "LINEAR_TIME_MOVED_BACKWARD",
+                                    "severity": "medium",
+                                    "message": (
+                                        f"world_time moved backward from {prev_wt_chk!r} to {new_wt_chk!r} "
+                                        f"(by {back_delta['value']} {back_delta['unit']}) on a linear-time world. "
+                                        "Double-check if this was a clock typo (use rollback_to_revision for Out-chat undo, "
+                                        "or ignore if intentionally narrating a flashback)."
+                                    ),
+                                    "previous_world_time": prev_wt_chk,
+                                    "new_world_time": new_wt_chk,
+                                    "rulebook_ref": "luat_nen_goc.txt#L297-L321",
+                                }
+                            )
                     conn.execute(
                         """
                         UPDATE worlds
@@ -7435,7 +7528,7 @@ class SimEngineDB:
                     },
                 )
 
-            return {
+            commit_resp: dict[str, Any] = {
                 "revision_id": new_rev_id,
                 "parent_revision_id": current_head,
                 "branch_id": world["active_branch_id"],
@@ -7455,6 +7548,9 @@ class SimEngineDB:
                     "threads": applied_threads,
                 },
             }
+            if turn_warnings:
+                commit_resp["warnings"] = turn_warnings
+            return commit_resp
 
     @staticmethod
     def _extract_outchat_records(
@@ -10108,11 +10204,49 @@ class SimEngineDB:
             if m_prev and m_cur:
                 p_label, p_num = m_prev.group(1).strip(), float(m_prev.group(2))
                 c_label, c_num = m_cur.group(1).strip(), float(m_cur.group(2))
-                if p_label.lower() == c_label.lower() and c_num > p_num:
-                    return {
-                        "value": cls._format_num(c_num - p_num),
-                        "unit": c_label,
-                    }
+                if p_label.lower() == c_label.lower():
+                    if c_num > p_num:
+                        return {
+                            "value": cls._format_num(c_num - p_num),
+                            "unit": c_label,
+                        }
+                    if c_num == p_num:
+                        mp_clk = _CLOCK_HHMM_RE.search(p_str[m_prev.end(2) :])
+                        mc_clk = _CLOCK_HHMM_RE.search(c_str[m_cur.end(2) :])
+                        if mp_clk and mc_clk:
+                            ph_c, pm_c, ps_c = (
+                                int(mp_clk.group(1)),
+                                int(mp_clk.group(2)),
+                                int(mp_clk.group(3) or 0),
+                            )
+                            ch_c, cm_c, cs_c = (
+                                int(mc_clk.group(1)),
+                                int(mc_clk.group(2)),
+                                int(mc_clk.group(3) or 0),
+                            )
+                            if (
+                                0 <= ph_c <= 23
+                                and 0 <= pm_c <= 59
+                                and 0 <= ps_c <= 59
+                                and 0 <= ch_c <= 23
+                                and 0 <= cm_c <= 59
+                                and 0 <= cs_c <= 59
+                            ):
+                                diff_sec = (ch_c * 3600 + cm_c * 60 + cs_c) - (
+                                    ph_c * 3600 + pm_c * 60 + ps_c
+                                )
+                                if diff_sec > 0:
+                                    if diff_sec >= 3600:
+                                        return {
+                                            "value": cls._format_num(round(diff_sec / 3600.0, 2)),
+                                            "unit": "hours",
+                                        }
+                                    if diff_sec >= 60:
+                                        return {
+                                            "value": cls._format_num(round(diff_sec / 60.0, 2)),
+                                            "unit": "minutes",
+                                        }
+                                    return {"value": diff_sec, "unit": "seconds"}
 
         return None
 
@@ -10389,6 +10523,33 @@ class SimEngineDB:
         }
         if current_world_time is not None:
             continuity["current_world_time"] = current_world_time
+        # Also detect whether the most recent active revision itself jumped world_time forward
+        # (so TIME_JUMP_DUE_THREADS fires even when the actor already logged an event at the new time!).
+        if time_model_linear and current_world_time is not None and head_seq > floor_seq:
+            prev_ev_row = conn.execute(
+                """
+                SELECT e.details_json
+                FROM sim_events e
+                JOIN revisions r ON r.revision_id = e.revision_id
+                WHERE e.world_id = ? AND r.status = 'active' AND r.seq_no >= ? AND r.seq_no < ?
+                ORDER BY r.seq_no DESC, e.created_at DESC
+                LIMIT 1
+                """,
+                (world_id, floor_seq, head_seq),
+            ).fetchone()
+            prev_turn_wt = (
+                self._extract_world_time(_loads(prev_ev_row["details_json"], {}))
+                if prev_ev_row is not None
+                else root_world_time
+            )
+            if prev_turn_wt is not None:
+                recent_jump = self._compute_linear_time_delta(prev_turn_wt, current_world_time)
+                if recent_jump is not None:
+                    continuity["recent_world_time_jump"] = {
+                        "from": prev_turn_wt,
+                        "to": current_world_time,
+                        "elapsed": recent_jump,
+                    }
         return continuity
 
     def load_turn_context(
@@ -10869,6 +11030,17 @@ class SimEngineDB:
                 t2_observer_memories = list(sess_meta["t2_observer_memories"])
 
             world_formatted = self._format_world(world)
+            formatted_session = self._format_session(session)
+            # Enforce §7.3 T1/T3 meta isolation: never leak previous T2 cross-host memories
+            # inside user_session_state.session_meta while actively possessing under T1 or T3.
+            if (
+                session["mode"] == "possessing"
+                and session["possession_mode"] in ("T1", "T3")
+                and isinstance(formatted_session.get("session_meta"), dict)
+            ):
+                smeta_filtered = dict(formatted_session["session_meta"])
+                smeta_filtered.pop("t2_observer_memories", None)
+                formatted_session["session_meta"] = smeta_filtered
             ont_axis_authority = _get_ontology_axis_authority(
                 world_formatted.get("ontology_schema")
             )
@@ -10877,7 +11049,7 @@ class SimEngineDB:
                 "world": world_formatted,
                 "active_head_revision_id": world["active_head_revision_id"],
                 "active_branch_id": world["active_branch_id"],
-                "user_session_state": self._format_session(session),
+                "user_session_state": formatted_session,
                 "world_rules": rules,
                 "entities": entities,
                 "colocated_entities": colocated_entities,
@@ -11212,14 +11384,36 @@ class SimEngineDB:
             isinstance(scene_continuity, dict)
             and scene_continuity.get("time_model_linear") is True
         ):
-            has_time_jump = any(
-                isinstance(v, dict) and v.get("elapsed_world_time") is not None
-                for v in (scene_continuity.get("entities") or {}).values()
-            ) or any(
-                isinstance(v, dict) and v.get("elapsed_world_time") is not None
-                for v in (scene_continuity.get("locations") or {}).values()
+            cur_wt_al = scene_continuity.get("current_world_time")
+            has_time_jump = (
+                any(
+                    isinstance(v, dict) and v.get("elapsed_world_time") is not None
+                    for v in (scene_continuity.get("entities") or {}).values()
+                )
+                or any(
+                    isinstance(v, dict) and v.get("elapsed_world_time") is not None
+                    for v in (scene_continuity.get("locations") or {}).values()
+                )
+                or bool(scene_continuity.get("recent_world_time_jump"))
             )
-            if has_time_jump:
+            matured_due = False
+            if not has_time_jump and cur_wt_al is not None:
+                cur_wt_norm = (
+                    unicodedata.normalize("NFC", str(cur_wt_al).strip()).casefold()
+                    if isinstance(cur_wt_al, str)
+                    else None
+                )
+                for th in active_threads:
+                    dt_str = str(th.get("due_trigger") or "").strip()
+                    if not dt_str:
+                        continue
+                    if (
+                        cur_wt_norm is not None
+                        and unicodedata.normalize("NFC", dt_str).casefold() == cur_wt_norm
+                    ) or (self._compute_linear_time_delta(dt_str, cur_wt_al) is not None):
+                        matured_due = True
+                        break
+            if has_time_jump or matured_due:
                 due_threads = [
                     {
                         "thread_id": th["thread_id"],
