@@ -1366,6 +1366,102 @@ def _normalize_ontology_axis(key: str) -> str:
     return _ONTOLOGY_AXIS_ALIASES.get(k, k)
 
 
+def _ontology_values_equal(cur_val: Any, new_val: Any) -> bool:
+    """Compare two ontology axis values safely (NFC-normalized strings; bool != int)."""
+    if isinstance(cur_val, bool) or isinstance(new_val, bool):
+        return type(cur_val) is type(new_val) and cur_val == new_val
+    if isinstance(cur_val, str) and isinstance(new_val, str):
+        return unicodedata.normalize("NFC", cur_val.strip()) == unicodedata.normalize(
+            "NFC", new_val.strip()
+        )
+    return cur_val == new_val
+
+
+_ONTOLOGY_FLAG_TO_AXES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        (
+            "time",
+            "temporal",
+            "timeloop",
+            "timeless",
+            "loop",
+            "chronolog",
+            "present",
+            "thoi_gian",
+            "thời gian",
+            "vong_lap",
+            "vòng lặp",
+        ),
+        "time_model",
+    ),
+    (
+        (
+            "space",
+            "spatial",
+            "euclid",
+            "dimension",
+            "khong_gian",
+            "không gian",
+            "chieu",
+            "chiều",
+        ),
+        "space_model",
+    ),
+    (
+        (
+            "causal",
+            "retrocausal",
+            "acausal",
+            "paradox",
+            "nhan_qua",
+            "nhân quả",
+        ),
+        "causality_model",
+    ),
+    (
+        (
+            "identity",
+            "self_",
+            "ego",
+            "ban_nga",
+            "bản ngã",
+            "ban_sac",
+            "bản sắc",
+        ),
+        "identity_model",
+    ),
+    (
+        (
+            "memory",
+            "ky_uc",
+            "ký ức",
+            "tri_nho",
+            "trí nhớ",
+        ),
+        "memory_model",
+    ),
+)
+
+
+def _map_ontology_key_to_affected_axes(key: str) -> tuple[str, ...]:
+    """Map an ontology_patch key (including boolean/custom flags like `time_loop` or `nonlinear`)
+    to the canonical ontology axis(es) it governs so locked Out-chat axes cannot be bypassed.
+    """
+    k_norm = unicodedata.normalize("NFC", str(key).strip()).lower()
+    canon = _normalize_ontology_axis(k_norm)
+    if canon in ("time_model", "space_model", "causality_model", "identity_model", "memory_model"):
+        return (canon,)
+    if k_norm in ("nonlinear", "non_linear", "non-linear", "phi_tuyen", "phi tuyến"):
+        return ("__nonlinear__",)
+    matched: list[str] = []
+    for markers, target_ax in _ONTOLOGY_FLAG_TO_AXES:
+        if any(m in k_norm for m in markers):
+            matched.append(target_ax)
+    if matched:
+        return tuple(matched)
+    return (canon,)
+
+
 def _canonicalize_ontology_schema(ontology: Any) -> dict[str, Any]:
     """Normalize ontology_schema so nested dict forms of `inferred_defaults` or `locked_axes`
     (e.g. `{"inferred_defaults": {"space_model": "Phi Euclid", ...}}`) are cleanly hoisted to
@@ -3386,6 +3482,8 @@ class SimEngineDB:
         from_sim: bool = False,
         actor_entity_id: str | None = None,
         event_actor_ids: set[str] | None = None,
+        env_event_locs: set[str] | None = None,
+        has_public_env_event: bool = False,
         before_entity_locs: dict[str, str] | None = None,
         before_item_states: dict[str, tuple[Any, str]] | None = None,
     ) -> str:
@@ -3534,7 +3632,14 @@ class SimEngineDB:
             ):
                 act_id_c = str(actor_entity_id).strip()
                 ch_id_c = str(create_holder).strip()
-                if ch_id_c != act_id_c and not (event_actor_ids and ch_id_c in event_actor_ids):
+                ch_is_new_entity = (
+                    before_entity_locs is not None and ch_id_c not in before_entity_locs
+                )
+                if (
+                    ch_id_c != act_id_c
+                    and not ch_is_new_entity
+                    and not (event_actor_ids and ch_id_c in event_actor_ids)
+                ):
                     act_row_c = conn.execute(
                         "SELECT location_ref FROM entities WHERE world_id = ? AND entity_id = ?",
                         (world_id, act_id_c),
@@ -3903,9 +4008,19 @@ class SimEngineDB:
                 and not old_holder_acted_colocated
             ):
                 any_coloc_ev_actor = False
-                if event_actor_ids:
-                    il_now_n = _norm_loc(item_loc_now)
-                    il_bef_n = _norm_loc(item_loc_before)
+                il_now_n = _norm_loc(item_loc_now)
+                il_bef_n = _norm_loc(item_loc_before)
+                has_matching_env_event = bool(
+                    has_public_env_event
+                    or (
+                        env_event_locs
+                        and (
+                            (il_now_n and il_now_n in env_event_locs)
+                            or (il_bef_n and il_bef_n in env_event_locs)
+                        )
+                    )
+                )
+                if not has_matching_env_event and event_actor_ids:
                     ev_a_list = sorted(a for a in event_actor_ids if a.lower() not in OBSERVER_HOLDER_IDS)
                     if ev_a_list:
                         ph_ev = ",".join("?" for _ in ev_a_list)
@@ -3920,7 +4035,7 @@ class SimEngineDB:
                             if (il_now_n and ea_now == il_now_n) or (il_bef_n and ea_bef == il_bef_n):
                                 any_coloc_ev_actor = True
                                 break
-                if not any_coloc_ev_actor:
+                if not any_coloc_ev_actor and not has_matching_env_event:
                     raise InvalidItemError(
                         f"Cannot modify state/quantity/properties of remote item '{item_id}' ({cur['name']}) at "
                         f"'{item_loc_now}' while actor '{act_id}' is at '{act_loc_now}' in Sim-chat without "
@@ -5079,6 +5194,27 @@ class SimEngineDB:
                 # ∪ actor_entity_ids ∪ explicit witness_entity_ids (e.g. eavesdropping / telepathy).
                 colocated_before = []
                 loc_clean_norm = _norm_loc(loc_clean)
+                if not loc_clean_norm and actor_strs:
+                    # Fallback when AI omits location_ref on a colocated event: infer from actors' shared room
+                    non_obs_actors = [a for a in actor_strs if a.lower() not in OBSERVER_HOLDER_IDS]
+                    inferred_locs: set[str] = set()
+                    if before_entity_locs is not None:
+                        for aid in non_obs_actors:
+                            al = _norm_loc(before_entity_locs.get(aid, ""))
+                            if al:
+                                inferred_locs.add(al)
+                    if not inferred_locs and non_obs_actors:
+                        ph_a = ",".join("?" for _ in non_obs_actors)
+                        a_rows = conn.execute(
+                            f"SELECT location_ref FROM entities WHERE world_id = ? AND entity_id IN ({ph_a})",
+                            (world_id, *non_obs_actors),
+                        ).fetchall()
+                        for ar in a_rows:
+                            al = _norm_loc(ar["location_ref"])
+                            if al:
+                                inferred_locs.add(al)
+                    if len(inferred_locs) == 1:
+                        loc_clean_norm = next(iter(inferred_locs))
                 if loc_clean_norm and before_entity_locs is not None:
                     colocated_before = [
                         eid for eid, eloc in before_entity_locs.items() if _norm_loc(eloc) == loc_clean_norm
@@ -5603,7 +5739,7 @@ class SimEngineDB:
         # Target scope check
         target_scope = str(perm.get("target_scope") or "").strip()
         if for_ontology:
-            wildcard_ont = {"*", "all", "global", "ontology", "world_ontology", "world_rules", "rules"}
+            wildcard_ont = {"*", "all", "global", "ontology", "world_ontology"}
             if target_scope.lower() not in wildcard_ont:
                 allowed_targets = {t.strip().lower() for t in target_scope.split(",") if t.strip()}
                 if not (allowed_targets & {"ontology", "world_ontology", "*"}):
@@ -5621,8 +5757,6 @@ class SimEngineDB:
                 "t3",
                 "t3_implanted",
                 "mind",
-                "world_rules",
-                "rules",
             }
             if target_scope.lower() not in wildcard_mem:
                 allowed_targets = {t.strip().lower() for t in target_scope.split(",") if t.strip()}
@@ -5853,10 +5987,17 @@ class SimEngineDB:
                         details={"permission_id": perm_id, "domain_scope": domain_scope},
                     )
                 if axis_keys and not all(
-                    _domains_match(
-                        _normalize_ontology_axis(k).replace("_model", ""), domain_scope
+                    all(
+                        (
+                            _domains_match("reality", domain_scope)
+                            if mapped_ax == "__nonlinear__"
+                            else (
+                                _domains_match(mapped_ax.replace("_model", ""), domain_scope)
+                                or _domains_match("reality", domain_scope)
+                            )
+                        )
+                        for mapped_ax in _map_ontology_key_to_affected_axes(k)
                     )
-                    or _domains_match("reality", domain_scope)
                     for k in axis_keys
                 ):
                     raise PermissionDeniedError(
@@ -6457,19 +6598,77 @@ class SimEngineDB:
                     cur_ont_check = _canonicalize_ontology_schema(
                         _loads(world["ontology_schema_json"], {})
                     )
-                    if not ont_perm_id:
+                    # Filter out unchanged re-sent axis values (prevents false-blocking when AI
+                    # repeats an unchanged locked axis alongside an open axis edit, and prevents
+                    # unchanged locked axes from ever being appended to inferred_defaults!).
+                    cur_canon_vals: dict[str, Any] = {}
+                    for ck, cv in cur_ont_check.items():
+                        if ck not in _ONTOLOGY_META_KEYS and ck not in _ONTOLOGY_CONTROL_KEYS:
+                            cur_canon_vals[_normalize_ontology_axis(ck)] = cv
+                        else:
+                            cur_canon_vals[ck] = cv
+                    effective_ont_patch: dict[str, Any] = {}
+                    for pk, pv in clean_ont_patch.items():
+                        if pk in ("locked_axes", "inferred_defaults"):
+                            effective_ont_patch[pk] = pv
+                            continue
+                        lookup_k = pk if pk in _ONTOLOGY_META_KEYS else _normalize_ontology_axis(pk)
+                        if lookup_k in cur_canon_vals and _ontology_values_equal(
+                            cur_canon_vals[lookup_k], pv
+                        ):
+                            continue
+                        effective_ont_patch[pk] = pv
+                    if not effective_ont_patch:
+                        clean_ont_patch = None
+                    elif not ont_perm_id:
+                        clean_ont_patch = effective_ont_patch
                         if any(k in ("locked_axes", "inferred_defaults") for k in clean_ont_patch):
                             raise PermissionDeniedError(
                                 "Sim-chat cannot modify 'locked_axes' or 'inferred_defaults' without "
                                 "an active 'sim_reality_edit_granted' permission."
                             )
                         axis_auth = _get_ontology_axis_authority(cur_ont_check)
-                        locked_hits = [
+                        core_axes = (
+                            "time_model",
+                            "space_model",
+                            "causality_model",
+                            "identity_model",
+                            "memory_model",
+                        )
+                        locked_core = [
+                            ax for ax in core_axes if axis_auth.get(ax) == "locked_outchat"
+                        ]
+                        open_axis_changes = [
                             k
                             for k in clean_ont_patch
-                            if axis_auth.get(_normalize_ontology_axis(k), "inferred_default")
-                            == "locked_outchat"
+                            if k not in _ONTOLOGY_META_KEYS
+                            and "__nonlinear__" not in _map_ontology_key_to_affected_axes(k)
+                            and all(
+                                axis_auth.get(ax, "inferred_default") != "locked_outchat"
+                                for ax in _map_ontology_key_to_affected_axes(k)
+                            )
                         ]
+                        locked_hits: list[str] = []
+                        for k, v in clean_ont_patch.items():
+                            if k in _ONTOLOGY_META_KEYS:
+                                continue
+                            mapped_axes = _map_ontology_key_to_affected_axes(k)
+                            if "__nonlinear__" in mapped_axes:
+                                all_primary_locked = all(
+                                    axis_auth.get(ax) == "locked_outchat"
+                                    for ax in ("time_model", "space_model", "causality_model")
+                                )
+                                if (
+                                    v is True
+                                    and locked_core
+                                    and (not open_axis_changes or all_primary_locked)
+                                ) or axis_auth.get(_normalize_ontology_axis(k)) == "locked_outchat":
+                                    locked_hits.append(k)
+                            elif any(
+                                axis_auth.get(ax, "inferred_default") == "locked_outchat"
+                                for ax in mapped_axes
+                            ):
+                                locked_hits.append(k)
                         if locked_hits:
                             raise PermissionDeniedError(
                                 f"Ontology axis(es) {locked_hits} are explicitly locked by Out-chat and "
@@ -6493,10 +6692,19 @@ class SimEngineDB:
                         ont_used_mechanism = True
                         ont_mech_basis_used = ont_mech_basis
                     else:
+                        clean_ont_patch = effective_ont_patch
+                        perm_ont_payload = {
+                            **{
+                                ck: ontology_patch[ck]
+                                for ck in _ONTOLOGY_CONTROL_KEYS
+                                if ck in ontology_patch
+                            },
+                            **effective_ont_patch,
+                        }
                         ont_perm = self._validate_sim_rule_permission(
                             conn,
                             world_id=world_id,
-                            rule_update=ontology_patch,
+                            rule_update=perm_ont_payload,
                             turn_permission_id=permission_id,
                             turn_actor_entity_id=actor_entity_id,
                             for_ontology=True,
@@ -6580,6 +6788,18 @@ class SimEngineDB:
                                 raise PermissionDeniedError(
                                     f"Sim-chat cannot change thread_kind of Out-chat premise thread '{th_id}'."
                                 )
+                        elif th_kind == "outchat_premise":
+                            raise PermissionDeniedError(
+                                f"Sim-chat cannot promote existing thread '{th_id}' "
+                                f"(thread_kind='{existing_th['thread_kind']}') into an 'outchat_premise' thread; "
+                                "use apply_outchat_command.",
+                                details={
+                                    "thread_id": th_id,
+                                    "current_thread_kind": existing_th["thread_kind"],
+                                    "requested_thread_kind": "outchat_premise",
+                                    "rulebook_ref": "luat_nen_goc.txt#L88-L109,L575-L595",
+                                },
+                            )
 
                 # Check whether caller holds an active sim_reality_edit_granted permission
                 # (used for flexible reality-level entity revival when reviving a 'deleted' entity)
@@ -6647,8 +6867,10 @@ class SimEngineDB:
                             inf_list = list(new_ont.get("inferred_defaults") or [])
                             inf_norm = {_normalize_ontology_axis(x) for x in inf_list if isinstance(x, str)}
                             for k in clean_ont_patch:
+                                if k in _ONTOLOGY_META_KEYS or "__nonlinear__" in _map_ontology_key_to_affected_axes(k):
+                                    continue
                                 ax = _normalize_ontology_axis(k)
-                                if ax not in inf_norm:
+                                if ax not in inf_norm and ax not in prev_locked_norm_sim:
                                     inf_list.append(ax)
                                     inf_norm.add(ax)
                             new_ont["inferred_defaults"] = inf_list
@@ -6737,12 +6959,21 @@ class SimEngineDB:
                 # Infer effective turn actor cleanly when top-level actor_entity_id is omitted
                 # (prevents bypassing remote-item checks simply by omitting actor_entity_id!).
                 event_actor_ids_set: set[str] = set()
+                env_event_locs_set: set[str] = set()
+                has_public_env_event = False
                 for ev in event_list:
                     raw_ev_a = ev.get("actor_entity_ids")
                     if isinstance(raw_ev_a, list):
                         for a_id in raw_ev_a:
                             if isinstance(a_id, str) and a_id.strip():
                                 event_actor_ids_set.add(a_id.strip())
+                    ev_cause_n = str(ev.get("cause_source") or "").strip().lower()
+                    if ev_cause_n in ("logical_consequence", "world_law"):
+                        ev_loc_n = _norm_loc(ev.get("location_ref"))
+                        if ev_loc_n:
+                            env_event_locs_set.add(ev_loc_n)
+                        if str(ev.get("visibility_scope") or "").strip().lower() == "public":
+                            has_public_env_event = True
                 effective_turn_actor: str | None = actor_entity_id
                 if effective_turn_actor:
                     event_actor_ids_set.add(str(effective_turn_actor).strip())
@@ -6866,6 +7097,8 @@ class SimEngineDB:
                                 from_sim=True,
                                 actor_entity_id=effective_turn_actor,
                                 event_actor_ids=event_actor_ids_set,
+                                env_event_locs=env_event_locs_set,
+                                has_public_env_event=has_public_env_event,
                                 before_entity_locs=before_entity_locs,
                                 before_item_states=before_item_states,
                             )
@@ -9232,6 +9465,16 @@ class SimEngineDB:
         if not paradox_grants:
             return {}
 
+        session = self._get_session_row(conn, world_id)
+        t3_cutoff_by_entity = self._get_t3_cutoff_map(conn, world_id, session)
+        active_t1_host_id = (
+            str(session["host_entity_id"])
+            if session["mode"] == "possessing"
+            and session["possession_mode"] == "T1"
+            and session.get("host_entity_id")
+            else None
+        )
+
         granted_by_entity: dict[str, list[str]] = {}
         for idx, grant in enumerate(paradox_grants):
             grant_ctx = f"paradox_grants[{idx}]"
@@ -9317,29 +9560,43 @@ class SimEngineDB:
                 if scope in ("all_pruned", "all_pruned_memories", "branch"):
                     rows = conn.execute(
                         f"""
-                        SELECT memory_id, paradox_visible_to_json
-                        FROM memories_and_knowledge
-                        WHERE world_id = ?
-                          AND visibility_status = 'pruned_by_rollback'
-                          AND created_at_revision IN ({ph})
+                        SELECT m.memory_id, m.owner_entity_id, m.source_basis,
+                               m.tags_json, m.paradox_visible_to_json,
+                               r.seq_no AS revision_seq_no
+                        FROM memories_and_knowledge m
+                        JOIN revisions r ON r.revision_id = m.created_at_revision
+                        WHERE m.world_id = ?
+                          AND m.visibility_status = 'pruned_by_rollback'
+                          AND m.created_at_revision IN ({ph})
                         """,
                         (world_id, *target_revs),
                     ).fetchall()
                 else:
                     rows = conn.execute(
                         f"""
-                        SELECT memory_id, paradox_visible_to_json
-                        FROM memories_and_knowledge
-                        WHERE world_id = ?
-                          AND visibility_status = 'pruned_by_rollback'
-                          AND owner_entity_id = ?
-                          AND created_at_revision IN ({ph})
+                        SELECT m.memory_id, m.owner_entity_id, m.source_basis,
+                               m.tags_json, m.paradox_visible_to_json,
+                               r.seq_no AS revision_seq_no
+                        FROM memories_and_knowledge m
+                        JOIN revisions r ON r.revision_id = m.created_at_revision
+                        WHERE m.world_id = ?
+                          AND m.visibility_status = 'pruned_by_rollback'
+                          AND m.owner_entity_id = ?
+                          AND m.created_at_revision IN ({ph})
                         """,
                         (world_id, entity_id, *target_revs),
                     ).fetchall()
 
             granted_ids = granted_by_entity.setdefault(entity_id, [])
             for row in rows:
+                # For bulk grants (own_memories/all_pruned), never auto-leak T1/T3 meta memories
+                if memory_ids_filter is None and self._is_paradox_memory_hidden_for_viewer(
+                    dict(row),
+                    viewer_entity_id=entity_id,
+                    t3_cutoff_by_entity=t3_cutoff_by_entity,
+                    active_t1_host_id=active_t1_host_id,
+                ):
+                    continue
                 mem_id = str(row["memory_id"])
                 vis_list = _loads(row["paradox_visible_to_json"], [])
                 if entity_id not in vis_list:
@@ -9355,6 +9612,35 @@ class SimEngineDB:
                 if mem_id not in granted_ids:
                     granted_ids.append(mem_id)
         return granted_by_entity
+
+    @staticmethod
+    def _is_paradox_memory_hidden_for_viewer(
+        mem_row: dict[str, Any],
+        *,
+        viewer_entity_id: str,
+        t3_cutoff_by_entity: dict[str, int],
+        active_t1_host_id: str | None,
+    ) -> bool:
+        """Enforce T1 meta-lock and T3 post-cutoff meta freeze on paradox memories for a viewer (§7.3)."""
+        m_tags = _loads(mem_row.get("tags_json"), [])
+        src = mem_row.get("source_basis")
+        if not _is_meta_memory(m_tags, src):
+            return False
+        m_seq = mem_row.get("revision_seq_no")
+        viewer_t3_cut = t3_cutoff_by_entity.get(viewer_entity_id)
+        if active_t1_host_id and viewer_entity_id == active_t1_host_id:
+            is_own_t3_implant = (
+                viewer_t3_cut is not None
+                and str(mem_row.get("owner_entity_id") or "") == viewer_entity_id
+                and _is_t3_implanted_memory(m_tags, src)
+                and m_seq is not None
+                and int(m_seq) <= viewer_t3_cut
+            )
+            if not is_own_t3_implant:
+                return True
+        if viewer_t3_cut is not None and m_seq is not None and int(m_seq) > viewer_t3_cut:
+            return True
+        return False
 
     def _get_t3_cutoff_map(
         self, conn: sqlite3.Connection, world_id: str, session: dict[str, Any]
@@ -10067,7 +10353,8 @@ class SimEngineDB:
             floor_seq = _get_reset_floor_seq(world)
             pruned_mem_rows = conn.execute(
                 """
-                SELECT m.* FROM memories_and_knowledge m
+                SELECT m.*, r.seq_no AS revision_seq_no
+                FROM memories_and_knowledge m
                 JOIN revisions r ON r.revision_id = m.created_at_revision
                 WHERE m.world_id = ? AND m.visibility_status = 'pruned_by_rollback'
                   AND r.seq_no >= ?
@@ -10127,13 +10414,22 @@ class SimEngineDB:
                     memories_truncated_counts[eid] = omitted_count
 
                 # 2. Paradox memories ONLY if eid is explicitly present in paradox_visible_to_json
+                #    and not blocked by T1 meta lock or T3 post-cutoff meta freeze (§7.3)
                 p_list: list[dict[str, Any]] = []
                 for pm in pruned_mem_rows:
                     if _is_erased_memory(pm["tags_json"]):
                         continue
                     vis_to = _loads(pm["paradox_visible_to_json"], [])
                     if eid in vis_to:
-                        formatted_pm = self._format_memory(dict(pm))
+                        pm_d = dict(pm)
+                        if self._is_paradox_memory_hidden_for_viewer(
+                            pm_d,
+                            viewer_entity_id=eid,
+                            t3_cutoff_by_entity=t3_cutoff_by_entity,
+                            active_t1_host_id=active_t1_host_id,
+                        ):
+                            continue
+                        formatted_pm = self._format_memory(pm_d)
                         formatted_pm["is_paradox_memory"] = True
                         p_list.append(formatted_pm)
                 paradox_memories_by_entity[eid] = p_list
@@ -10939,6 +11235,8 @@ class SimEngineDB:
                         viewer_entity_ids=viewer_set,
                         limit=lim,
                         floor_seq=floor_seq,
+                        t3_cutoff_by_entity=t3_cutoff_by_entity,
+                        active_t1_host_id=active_t1_host_id,
                     )
 
             if not empty_scene_filter and record_scope in ("all", "events"):
@@ -11167,6 +11465,8 @@ class SimEngineDB:
         viewer_entity_ids: set[str] | None = None,
         limit: int,
         floor_seq: int = 0,
+        t3_cutoff_by_entity: dict[str, int] | None = None,
+        active_t1_host_id: str | None = None,
     ) -> list[dict[str, Any]]:
         tokens = [t.lower() for t in _TOKEN_RE.findall(query)]
         if not tokens:
@@ -11178,7 +11478,8 @@ class SimEngineDB:
             return []
         rows = conn.execute(
             """
-            SELECT m.* FROM memories_and_knowledge m
+            SELECT m.*, r.seq_no AS revision_seq_no
+            FROM memories_and_knowledge m
             JOIN revisions r ON r.revision_id = m.created_at_revision
             WHERE m.world_id = ? AND m.visibility_status = 'pruned_by_rollback'
               AND r.seq_no >= ?
@@ -11186,18 +11487,33 @@ class SimEngineDB:
             """,
             (world_id, floor_seq),
         ).fetchall()
+        t3_map = t3_cutoff_by_entity or {}
         matched: list[dict[str, Any]] = []
         for row in rows:
             if _is_erased_memory(row["tags_json"]):
                 continue
             vis_to = _loads(row["paradox_visible_to_json"], [])
-            if not isinstance(vis_to, list) or not (set(vis_to) & v_set):
+            if not isinstance(vis_to, list):
+                continue
+            row_d = dict(row)
+            allowed_viewers = [
+                str(v)
+                for v in vis_to
+                if str(v) in v_set
+                and not self._is_paradox_memory_hidden_for_viewer(
+                    row_d,
+                    viewer_entity_id=str(v),
+                    t3_cutoff_by_entity=t3_map,
+                    active_t1_host_id=active_t1_host_id,
+                )
+            ]
+            if not allowed_viewers:
                 continue
             haystack = (
                 f"{row['content']} {row['source_basis']} {row['tags_json']}"
             ).lower()
             if all(tok in haystack for tok in tokens):
-                item = self._format_memory(dict(row))
+                item = self._format_memory(row_d)
                 item["is_paradox_memory"] = True
                 matched.append(item)
                 if len(matched) >= limit:

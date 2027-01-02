@@ -1759,11 +1759,6 @@ def load_world_snapshot(
                 paradox_to = _safe_json_loads(md["paradox_visible_to_json"], [])
                 vis = md["visibility_status"]
                 ep = md["epistemic_status"]
-                is_paradox = isinstance(paradox_to, list) and len(paradox_to) > 0
-                status_tags = [vis]
-                if is_paradox and "paradox" not in status_tags:
-                    status_tags.append("paradox")
-                display_status = "paradox" if is_paradox else vis
 
                 src_lower = str(md["source_basis"] or "").strip().lower()
                 is_meta = (
@@ -1780,6 +1775,39 @@ def load_world_snapshot(
                     }
                     or "meta" in src_lower
                 )
+                is_t3_implant_tag = (
+                    isinstance(tags, list)
+                    and any(str(t).strip().lower() == "t3_implanted" for t in tags)
+                ) or src_lower in {"t3_implanted", "t3_implanted_meta"}
+                effective_paradox_to: list[str] = []
+                if isinstance(paradox_to, list):
+                    for viewer_id in paradox_to:
+                        vid_s = str(viewer_id)
+                        if is_meta:
+                            v_t3_cut = t3_cutoff_by_entity.get(vid_s)
+                            if active_t1_host_id is not None and vid_s == active_t1_host_id:
+                                is_own_t3_imp = (
+                                    v_t3_cut is not None
+                                    and str(md["owner_entity_id"]) == vid_s
+                                    and is_t3_implant_tag
+                                    and rev_seq is not None
+                                    and int(rev_seq) <= v_t3_cut
+                                )
+                                if not is_own_t3_imp:
+                                    continue
+                            if (
+                                v_t3_cut is not None
+                                and rev_seq is not None
+                                and int(rev_seq) > v_t3_cut
+                            ):
+                                continue
+                        effective_paradox_to.append(vid_s)
+                is_paradox = len(effective_paradox_to) > 0
+                status_tags = [vis]
+                if is_paradox and "paradox" not in status_tags:
+                    status_tags.append("paradox")
+                display_status = "paradox" if is_paradox else vis
+
                 owner_t3_cutoff = t3_cutoff_by_entity.get(md["owner_entity_id"])
                 t3_hidden = bool(
                     owner_t3_cutoff is not None
@@ -1788,11 +1816,18 @@ def load_world_snapshot(
                     and rev_seq is not None
                     and int(rev_seq) > owner_t3_cutoff
                 )
+                owner_own_t3_implant = bool(
+                    owner_t3_cutoff is not None
+                    and is_t3_implant_tag
+                    and rev_seq is not None
+                    and int(rev_seq) <= owner_t3_cutoff
+                )
                 t1_hidden = bool(
                     active_t1_host_id is not None
                     and md["owner_entity_id"] == active_t1_host_id
                     and vis == "active"
                     and is_meta
+                    and not owner_own_t3_implant
                 )
 
                 mem_item = {
@@ -1814,10 +1849,10 @@ def load_world_snapshot(
                     "display_status": display_status,
                     "status_tags": status_tags,
                     "is_paradox": is_paradox,
-                    "paradox_visible_to": paradox_to if isinstance(paradox_to, list) else [],
+                    "paradox_visible_to": effective_paradox_to,
                     "paradox_visible_to_names": [
                         entity_name_map.get(eid, eid)
-                        for eid in (paradox_to if isinstance(paradox_to, list) else [])
+                        for eid in effective_paradox_to
                     ],
                     "t3_hidden_post_cutoff": t3_hidden,
                     "t1_hidden_meta": t1_hidden,

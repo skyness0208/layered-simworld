@@ -8264,6 +8264,325 @@ class SimEngineTestSuite(unittest.TestCase):
         self.assertEqual(len(sr_t3d["events"]), 1)
         self.assertTrue(sr_t3d["events"][0].get("is_host_blind_spot"))
 
+    def test_32_audit_v4_false_block_prevention_and_stratification_hardening(self) -> None:
+        """Verify Audit V4 balance: zero false-blocks (FB1a/FB3/FB7/X5f) and zero bypasses (X1a/X1b/X2a/X2f/X5a)."""
+        from viewer.server import load_world_snapshot
+
+        # --- Part A: Everyday natural worldbuilding ("Không chặn oan") ---
+        cf = "conv_v4_anti_false_block"
+        init_f = self.db.init_sim_session(
+            conversation_id=cf,
+            world_name="V4 Everyday World",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3D chuẩn",
+                "causality_model": "nhân quả thông thường",
+                "locked_axes": ["space_model"],
+                "inferred_defaults": ["time_model", "causality_model"],
+            },
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "tower"},
+                {"entity_id": "e_b", "name": "Bình", "location_ref": "vault"},
+                {"entity_id": "e_c", "name": "Cường", "location_ref": "tower"},
+            ],
+            initial_items=[
+                {"item_id": "i_torch_v", "name": "Đuốc Hầm", "location_ref": "vault", "quantity": 1},
+            ],
+        )
+        hf = init_f["active_head_revision_id"]
+
+        # 1. FB1a: Introducing brand-new NPC in another room holding a minor prop succeeds
+        r1 = self.db.commit_sim_turn(
+            conversation_id=cf,
+            expected_parent_revision=hf,
+            actor_entity_id="e_a",
+            entity_updates=[{"entity_id": "e_smith", "name": "Thợ Rèn", "location_ref": "forge"}],
+            item_updates=[
+                {
+                    "name": "Búa rèn cũ",
+                    "owner_or_holder": "e_smith",
+                    "acquisition_basis": "neutral_minor_detail",
+                    "acquisition_reason": "Thợ rèn vốn cầm búa tại lò rèn",
+                }
+            ],
+        )
+        hf = r1["revision_id"]
+
+        # While planting an item into an EXISTING remote NPC's pocket still stays blocked
+        with self.assertRaises(InvalidItemError):
+            self.db.commit_sim_turn(
+                conversation_id=cf,
+                expected_parent_revision=hf,
+                actor_entity_id="e_a",
+                item_updates=[
+                    {
+                        "name": "Bom lén nhét",
+                        "owner_or_holder": "e_b",
+                        "acquisition_basis": "crafted_or_manifested",
+                        "acquisition_reason": "Thử nhét vào túi Bình ở hầm",
+                    }
+                ],
+            )
+
+        # 2. FB3: Natural environmental decay at vault with logical_consequence event succeeds
+        r2 = self.db.commit_sim_turn(
+            conversation_id=cf,
+            expected_parent_revision=hf,
+            actor_entity_id="e_a",
+            events=[
+                {
+                    "summary": "Ngọn đuốc bỏ lại trong hầm cháy cạn dầu",
+                    "location_ref": "vault",
+                    "cause_source": "logical_consequence",
+                }
+            ],
+            item_updates=[{"item_id": "i_torch_v", "operational_state": "depleted", "quantity": 0}],
+        )
+        hf = r2["revision_id"]
+
+        # 3. FB7: Re-sending unchanged locked axis alongside open inferred_default edit succeeds & stays locked
+        r3 = self.db.commit_sim_turn(
+            conversation_id=cf,
+            expected_parent_revision=hf,
+            actor_entity_id="e_a",
+            world_mechanism_basis="Đại năng bẻ nhánh dòng thời gian",
+            ontology_patch={
+                "space_model": "3D chuẩn",
+                "time_model": "branching_time",
+            },
+        )
+        hf = r3["revision_id"]
+        ont_after = self.db.load_turn_context(conversation_id=cf)["world"]["ontology_schema"]
+        self.assertEqual(ont_after["time_model"], "branching_time")
+        self.assertIn("space_model", ont_after.get("locked_axes") or [])
+        self.assertNotIn("space_model", ont_after.get("inferred_defaults") or [])
+
+        # Setting time_loop=True on an OPEN (inferred_default) time_model succeeds (zero false-block)
+        r3b = self.db.commit_sim_turn(
+            conversation_id=cf,
+            expected_parent_revision=hf,
+            actor_entity_id="e_a",
+            world_mechanism_basis="Đại năng kích hoạt vòng lặp trên trục mở",
+            ontology_patch={"time_loop": True},
+        )
+        hf = r3b["revision_id"]
+
+        # 4. X5f: Colocated event omitting location_ref infers actors' shared location for same-room witnesses
+        r4 = self.db.commit_sim_turn(
+            conversation_id=cf,
+            expected_parent_revision=hf,
+            actor_entity_id="e_a",
+            events=[{"summary": "An gọi Cường ngay trong tháp không ghi location_ref", "actor_entity_ids": ["e_a"]}],
+        )
+        hf = r4["revision_id"]
+        ctx_c = self.db.load_turn_context(conversation_id=cf, active_entity_ids=["e_c"])
+        ctx_b = self.db.load_turn_context(conversation_id=cf, active_entity_ids=["e_b"])
+        self.assertTrue(any("gọi Cường" in e["summary"] for e in ctx_c["recent_events"]))
+        self.assertFalse(any("gọi Cường" in e["summary"] for e in ctx_b["recent_events"]))
+
+        # --- Part B: Deep stratification hardening ("Không hở logic") ---
+        cx = "conv_v4_stratification"
+        init_x = self.db.init_sim_session(
+            conversation_id=cx,
+            world_name="V4 Hardening World",
+            ontology_schema={
+                "time_model": "tuyến tính",
+                "space_model": "3D chuẩn",
+                "causality_model": "nhân quả thông thường",
+                "locked_axes": ["time_model", "space_model", "causality_model"],
+            },
+            initial_entities=[
+                {"entity_id": "e_a", "name": "An", "location_ref": "hall"},
+                {"entity_id": "e_t3", "name": "Vật Chủ T3", "location_ref": "hall"},
+            ],
+            initial_threads=[
+                {"thread_id": "th_norm", "thread_kind": "entity_plan", "title": "Kế hoạch thường"},
+            ],
+        )
+        hx = init_x["active_head_revision_id"]
+
+        # 5. X5a: Sim-chat cannot promote a normal thread into thread_kind='outchat_premise'
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=cx,
+                expected_parent_revision=hx,
+                actor_entity_id="e_a",
+                thread_updates=[{"thread_id": "th_norm", "thread_kind": "outchat_premise"}],
+            )
+
+        # 6. X2f: Boolean flags (time_loop / nonlinear / non_linear) cannot bypass locked axes
+        for sneak_ont in ({"time_loop": True}, {"nonlinear": True}, {"non_linear": True}):
+            with self.assertRaises(PermissionDeniedError):
+                self.db.commit_sim_turn(
+                    conversation_id=cx,
+                    expected_parent_revision=hx,
+                    actor_entity_id="e_a",
+                    world_mechanism_basis="Cố lách trục khóa bằng cờ boolean",
+                    ontology_patch=sneak_ont,
+                )
+
+        # 7. X1a: T3 host + rollback paradox_grants excludes post-cutoff meta across load/search/viewer
+        r_t3 = self.db.apply_outchat_command(
+            conversation_id=cx,
+            command_type="start_possession",
+            payload={
+                "host_entity_id": "e_t3",
+                "possession_mode": "T3",
+                "implanted_memories": [{"memory_id": "m_t3_root", "content": "Ký ức cấy T3 gốc"}],
+            },
+            expected_parent_revision=hx,
+        )
+        r_t3_pre = r_t3["revision_id"]
+        r_t3_m = self.db.apply_outchat_command(
+            conversation_id=cx,
+            command_type="add_memory",
+            payload={
+                "memory_id": "m_t3_post_meta_px",
+                "owner_entity_id": "e_t3",
+                "content": "Bí mật meta hậu T3 nhánh hủy",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=r_t3_pre,
+        )
+        self.db.commit_sim_turn(
+            conversation_id=cx,
+            expected_parent_revision=r_t3_m["revision_id"],
+            actor_entity_id="e_t3",
+            memories=[
+                {
+                    "memory_id": "m_t3_inw_px",
+                    "owner_entity_id": "e_t3",
+                    "content": "Thấy chim lửa nhánh hủy",
+                    "source_basis": "direct_experience",
+                }
+            ],
+        )
+        rb_t3 = self.db.rollback_to_revision(
+            conversation_id=cx,
+            target_revision_id=r_t3_pre,
+            reason="Tua ngược kiểm tra cách ly meta nghịch lý T3",
+            paradox_grants=[{"entity_id": "e_t3", "scope": "own_memories"}],
+        )
+        hx = rb_t3["active_head_revision_id"]
+        px_t3_ctx = {
+            m["memory_id"]
+            for m in self.db.load_turn_context(conversation_id=cx, active_entity_ids=["e_t3"])[
+                "paradox_memories_by_entity"
+            ].get("e_t3", [])
+        }
+        px_t3_sr = {
+            m["memory_id"]
+            for m in self.db.search_world_records(
+                conversation_id=cx, query="nhánh hủy", owner_entity_id="e_t3", include_paradox=True
+            )["paradox_memories"]
+        }
+        px_t3_vw = {
+            m["memory_id"]
+            for m in load_world_snapshot(self.worlds_dir, cx)["paradox_memories_by_viewer"].get("e_t3", [])
+        }
+        self.assertEqual(px_t3_ctx, {"m_t3_inw_px"})
+        self.assertEqual(px_t3_sr, {"m_t3_inw_px"})
+        self.assertEqual(px_t3_vw, {"m_t3_inw_px"})
+
+        # 8. X2a: target_scope='world_rules' ONLY cannot touch ontology_patch or t3_implanted memories
+        r_det = self.db.apply_outchat_command(
+            conversation_id=cx,
+            command_type="detach_possession",
+            payload={"return_mode": "observer"},
+            expected_parent_revision=hx,
+        )
+        r_pr = self.db.apply_outchat_command(
+            conversation_id=cx,
+            command_type="grant_permission",
+            payload={
+                "permission_id": "p_rules_only_v4",
+                "holder_entity_id": "e_a",
+                "target_scope": "world_rules",
+                "domain_scope": "*",
+                "effective_layer": "sim_reality_edit_granted",
+            },
+            expected_parent_revision=r_det["revision_id"],
+        )
+        hx = r_pr["revision_id"]
+        with self.assertRaises(PermissionDeniedError):
+            self.db.commit_sim_turn(
+                conversation_id=cx,
+                expected_parent_revision=hx,
+                actor_entity_id="e_a",
+                permission_id="p_rules_only_v4",
+                ontology_patch={"time_model": "branching_time"},
+            )
+        with self.assertRaises(T3GuardrailError):
+            self.db.commit_sim_turn(
+                conversation_id=cx,
+                expected_parent_revision=hx,
+                actor_entity_id="e_a",
+                permission_id="p_rules_only_v4",
+                memory_updates=[
+                    {"memory_id": "m_t3_root", "erased": True, "alteration_reason": "cố dùng quyền world_rules xóa T3"}
+                ],
+            )
+
+        # 9. X1b/X5e: Active T1 host + rollback paradox_grants excludes meta across load/search/viewer
+        r_t1 = self.db.apply_outchat_command(
+            conversation_id=cx,
+            command_type="start_possession",
+            payload={"host_entity_id": "e_a", "possession_mode": "T1"},
+            expected_parent_revision=hx,
+        )
+        r_t1_pre = r_t1["revision_id"]
+        r_t1_m = self.db.apply_outchat_command(
+            conversation_id=cx,
+            command_type="add_memory",
+            payload={
+                "memory_id": "m_t1_meta_px",
+                "owner_entity_id": "e_a",
+                "content": "Bí mật meta T1 nhánh hủy",
+                "source_basis": "outchat_meta",
+                "tags": ["meta"],
+            },
+            expected_parent_revision=r_t1_pre,
+        )
+        self.db.commit_sim_turn(
+            conversation_id=cx,
+            expected_parent_revision=r_t1_m["revision_id"],
+            actor_entity_id="e_a",
+            memories=[
+                {
+                    "memory_id": "m_t1_inw_px",
+                    "owner_entity_id": "e_a",
+                    "content": "Trải nghiệm thật T1 nhánh hủy",
+                    "source_basis": "direct_experience",
+                }
+            ],
+        )
+        self.db.rollback_to_revision(
+            conversation_id=cx,
+            target_revision_id=r_t1_pre,
+            reason="Tua ngược kiểm tra cách ly meta nghịch lý T1",
+            paradox_grants=[{"entity_id": "e_a", "scope": "own_memories"}],
+        )
+        px_t1_ctx = {
+            m["memory_id"]
+            for m in self.db.load_turn_context(conversation_id=cx, active_entity_ids=["e_a"])[
+                "paradox_memories_by_entity"
+            ].get("e_a", [])
+        }
+        px_t1_sr = {
+            m["memory_id"]
+            for m in self.db.search_world_records(
+                conversation_id=cx, query="nhánh hủy", owner_entity_id="e_a", include_paradox=True
+            )["paradox_memories"]
+        }
+        px_t1_vw = {
+            m["memory_id"]
+            for m in load_world_snapshot(self.worlds_dir, cx)["paradox_memories_by_viewer"].get("e_a", [])
+        }
+        self.assertEqual(px_t1_ctx, {"m_t1_inw_px"})
+        self.assertEqual(px_t1_sr, {"m_t1_inw_px"})
+        self.assertEqual(px_t1_vw, {"m_t1_inw_px"})
+
 
 if __name__ == "__main__":
     unittest.main()
